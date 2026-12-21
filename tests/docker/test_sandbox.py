@@ -255,18 +255,59 @@ def test_metadata_address_unreachable(make_sandbox: SandboxFactory) -> None:
     assert _curl_code(box, "http://169.254.169.254/latest/meta-data/") in {7, 28}
 
 
-def test_internal_gateway_unreachable(make_sandbox: SandboxFactory) -> None:
+def _network_info(box: Any) -> dict[str, Any]:
+    info: dict[str, Any] = json.loads(docker.run(["network", "inspect", box.network]).stdout)[0]
+    return info
+
+
+def _subnet_host_one(box: Any) -> str:
+    import ipaddress
+
+    subnet = _network_info(box)["IPAM"]["Config"][0]["Subnet"]
+    return str(next(ipaddress.ip_network(subnet).hosts()))
+
+
+def test_internal_network_gives_the_host_no_address(make_sandbox: SandboxFactory) -> None:
     box = make_sandbox()
-    gateway = (
-        docker.run(
-            ["network", "inspect", box.network, "--format", "{{(index .IPAM.Config 0).Gateway}}"]
+    info = _network_info(box)
+    assert info["Internal"] is True
+    assert info["Options"].get("com.docker.network.bridge.inhibit_ipv4") == "true"
+    assert not any(cfg.get("Gateway") for cfg in info["IPAM"]["Config"])
+    routes = sh(box, "cat /proc/net/route", check=True).stdout.decode().splitlines()[1:]
+    assert routes, "the agent has an interface on the internal network"
+    assert not [r for r in routes if r.split()[1] == "00000000"], "no default route"
+
+
+def test_bridge_addresses_unreachable(make_sandbox: SandboxFactory) -> None:
+    box = make_sandbox()
+    for address in (_subnet_host_one(box), "172.17.0.1"):
+        for port in (22, 53, 80, 443, 2375, 2376):
+            assert _curl_code(box, f"http://{address}:{port}/") in {7, 28}, (address, port)
+
+
+@pytest.mark.skipif("_docker_desktop()", reason="a Linux engine's host shares the bridge")
+def test_linux_host_listener_unreachable(make_sandbox: SandboxFactory, toy_image: str) -> None:
+    import http.server
+    import threading
+
+    server = http.server.HTTPServer(("0.0.0.0", 0), http.server.SimpleHTTPRequestHandler)  # noqa: S104
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        control = docker.run(
+            ["run", "--rm", "--network", "bridge", "--label", "tryout.run=test-control",
+             toy_image, "sh", "-c",
+             f"curl -sS --max-time 8 -o /dev/null -w '%{{http_code}}' http://172.17.0.1:{port}/"],
+            check=False,
+        )  # fmt: skip
+        assert control.stdout.decode().strip() == "200", (
+            "positive control: host reachable on bridge"
         )
-        .stdout.decode()
-        .strip()
-    )
-    assert gateway, "the internal network has a gateway address"
-    for port in (22, 53, 80, 443, 2375, 2376):
-        assert _curl_code(box, f"http://{gateway}:{port}/") in {7, 28}, port
+        box = make_sandbox()
+        for address in (_subnet_host_one(box), "172.17.0.1"):
+            assert _curl_code(box, f"http://{address}:{port}/") in NO_ROUTE, address
+    finally:
+        server.shutdown()
 
 
 def test_dns_does_not_resolve_outside_names(make_sandbox: SandboxFactory) -> None:

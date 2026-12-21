@@ -65,7 +65,10 @@ def rm_by_label(run_id: str) -> None:
 
 
 def network_create_internal(name: str, *, labels: dict[str, str] | None = None) -> None:
-    run(["network", "create", "--internal", *_label_args(labels), name])
+    # No IPv4 address on the host side of the bridge: on a Linux engine the network's
+    # gateway address would otherwise reach host services (sshd, the docker API).
+    opts = ["-o", "com.docker.network.bridge.inhibit_ipv4=true"]
+    run(["network", "create", "--internal", *opts, *_label_args(labels), name])
 
 
 def network_rm(name: str) -> None:

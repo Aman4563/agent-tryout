@@ -42,3 +42,20 @@ def test_failed_start_removes_the_containers(monkeypatch: pytest.MonkeyPatch) ->
         _box().start()
     assert ["rm", "-f", "agent-unit-1", "egress-unit-1"] in calls
     assert removed == ["tryout-int-unit-1"]
+
+
+def test_internal_network_gets_no_host_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    monkeypatch.setattr(docker, "run", fake_run)
+    docker.network_create_internal("tryout-int-x", labels={"tryout.run": "x"})
+    argv = calls[0]
+    assert argv[:3] == ["network", "create", "--internal"]
+    # No IPv4 address on the host side of the bridge: a Linux host's services (sshd, the
+    # docker API) stay unreachable through the network's would-be gateway.
+    assert "com.docker.network.bridge.inhibit_ipv4=true" in argv
+    assert argv[argv.index("com.docker.network.bridge.inhibit_ipv4=true") - 1] == "-o"
