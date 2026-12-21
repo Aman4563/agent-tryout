@@ -1,0 +1,9 @@
+agent-tryout
+Copyright (c) 2026 Aman Yadav
+
+This project is licensed under the MIT License (see LICENSE).
+
+agent-tryout runs third-party command-line tools and builds tasks from third-party
+open-source repositories. It does not include or redistribute those tools. Code and tests
+taken from a mined repository keep that repository's own license and copyright notices.
+Product names mentioned in this repository are trademarks of their respective owners.
