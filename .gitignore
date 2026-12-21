@@ -1,0 +1,18 @@
+# Run artifacts (published only as a scanned Release asset)
+runs/
+staging/
+dist/
+# Queue databases
+*.sqlite
+# Local environment and secrets
+.env*
+.venv/
+# Python and tool caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+# Local agent workspace notes
+.superpowers/
