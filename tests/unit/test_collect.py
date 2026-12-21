@@ -1,3 +1,4 @@
+import contextlib
 import io
 import subprocess
 import tarfile
@@ -78,6 +79,15 @@ def test_diff_trees_accepts_tar_files(tmp_path: Path) -> None:
     assert "+two" in diff_trees(base, final)
 
 
+def test_diff_trees_detects_same_size_same_mtime_edit() -> None:
+    # Hand-built tars carry mtime 0; on Linux the re-created file can also reuse the inode,
+    # so a stat-only check would call it unchanged.
+    base = make_tar({"./a.txt": b"one\n"})
+    final = make_tar({"./a.txt": b"two\n"})
+    diff = diff_trees(base, final)
+    assert "-one" in diff and "+two" in diff
+
+
 def test_diff_trees_ignores_tree_gitattributes() -> None:
     base = make_tar({"./a.txt": b"x\r\n"})
     final = make_tar({"./a.txt": b"x\r\ny\r\n", "./.gitattributes": b"* text=auto eol=lf\n"})
@@ -151,12 +161,18 @@ def test_no_hook_runs_during_host_git_on_tree_with_git_like_names(tmp_path: Path
     _hook_tree(tree, sentinel)
     git = collect.HostGit(gitdir, tree)
     git.run("init", "-q", "-b", "base")
-    git.run("add", "-A", "-f")
-    git.run("commit", "-q", "--allow-empty", "-m", "x")
-    (tree / "a.txt").write_text("changed\n")
-    git.run("add", "-A", "-f")
-    git.run("diff", "--cached", "HEAD")
-    git.run("status", "--porcelain")
+    # Linux git refuses to index ".GIT/config" (exit 128); macOS sees one folder. Either
+    # way, what matters is that no hook or fsmonitor command ever runs.
+    for args in (
+        ("add", "-A", "-f"),
+        ("commit", "-q", "--allow-empty", "-m", "x"),
+        ("add", "-A", "-f"),
+        ("diff", "--cached", "HEAD"),
+        ("status", "--porcelain"),
+    ):
+        with contextlib.suppress(subprocess.CalledProcessError):
+            git.run(*args)
+        (tree / "a.txt").write_text("changed\n")
     assert not sentinel.exists()
     assert not (gitdir / "hooks" / "post-commit").exists()
 

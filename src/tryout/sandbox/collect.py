@@ -262,6 +262,9 @@ def diff_trees(base_tar: Path | bytes, final_tar: Path | bytes) -> str:
         git.run("commit", "-q", "--allow-empty", "--no-verify", "--no-gpg-sign", "-m", "base")
         _empty(tree)
         _extract(final_tar, tree)
+        # Re-hash every file: a same-size edit with the same mtime (and, on Linux, a
+        # reused inode) would look unchanged to the index's stat check.
+        git.run("read-tree", "--empty")
         git.run("add", "-A", "-f")
         diff = git.run("diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD")
     return diff.decode("utf-8", "surrogateescape")
