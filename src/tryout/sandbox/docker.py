@@ -6,8 +6,11 @@ which is merged into the docker CLI's own environment only.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
+import tempfile
+from pathlib import Path
 
 
 def run(
@@ -29,3 +32,74 @@ def run(
         check=check,
         capture_output=capture,
     )
+
+
+def _label_args(labels: dict[str, str] | None) -> list[str]:
+    args: list[str] = []
+    for key, value in (labels or {}).items():
+        args += ["--label", f"{key}={value}"]
+    return args
+
+
+def _lines(args: list[str]) -> list[str]:
+    return [line for line in run(args).stdout.decode().splitlines() if line.strip()]
+
+
+def rm_by_label(run_id: str) -> None:
+    """Remove every container, network and volume labelled ``tryout.run=<run_id>``."""
+    selector = f"label=tryout.run={run_id}"
+    containers = _lines(["ps", "-aq", "--filter", selector])
+    if containers:
+        run(["rm", "-f", *containers], check=False)
+    networks = _lines(["network", "ls", "-q", "--filter", selector])
+    if networks:
+        run(["network", "rm", *networks], check=False)
+    volumes = _lines(["volume", "ls", "-q", "--filter", selector])
+    if volumes:
+        run(["volume", "rm", "-f", *volumes], check=False)
+
+
+def network_create_internal(name: str, *, labels: dict[str, str] | None = None) -> None:
+    run(["network", "create", "--internal", *_label_args(labels), name])
+
+
+def network_rm(name: str) -> None:
+    run(["network", "rm", name], check=False)
+
+
+def volume_create(name: str, *, labels: dict[str, str] | None = None) -> None:
+    run(["volume", "create", *_label_args(labels), name])
+
+
+def volume_rm(name: str) -> None:
+    run(["volume", "rm", "-f", name], check=False)
+
+
+def image_exists(tag: str) -> bool:
+    return run(["image", "inspect", tag], check=False).returncode == 0
+
+
+def build(
+    dockerfile: Path,
+    name: str,
+    build_args: dict[str, str] | None = None,
+    *,
+    timeout: float = 20 * 60,
+) -> str:
+    """Build ``dockerfile`` with an empty context as ``<name>:<sha12>``, or reuse that tag.
+
+    The tag hashes the Dockerfile and the build arguments.
+    """
+    args = build_args or {}
+    digest = hashlib.sha256(dockerfile.read_bytes())
+    for key in sorted(args):
+        digest.update(f"\0{key}={args[key]}".encode())
+    tag = f"{name}:{digest.hexdigest()[:12]}"
+    if image_exists(tag):
+        return tag
+    flags: list[str] = []
+    for key, value in args.items():
+        flags += ["--build-arg", f"{key}={value}"]
+    with tempfile.TemporaryDirectory() as context:
+        run(["build", "-q", "-t", tag, "-f", str(dockerfile), *flags, context], timeout=timeout)
+    return tag

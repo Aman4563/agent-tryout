@@ -1,0 +1,16 @@
+diff --git a/tests/test_calc.py b/tests/test_calc.py
+index 2ec48c2..e9d11ae 100644
+--- a/tests/test_calc.py
++++ b/tests/test_calc.py
+@@ -1,5 +1,10 @@
+-from toy.calc import mul
++from toy.calc import add, mul
+ 
+ 
+ def test_mul() -> None:
+     assert mul(3, 4) == 12
++
++
++def test_add() -> None:
++    assert add(2, 3) == 5
++    assert add(-1, 1) == 0
