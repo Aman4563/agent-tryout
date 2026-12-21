@@ -4,11 +4,18 @@ A secret is matched as its literal and as its base64, base64url, URL-encoded and
 JSON-escaped forms, including base64 runs of the secret inside a longer base64 blob.
 Token patterns are redacted even when no secret is known, and account, organisation,
 user and email fields in JSON are replaced with ``[REDACTED:id]``.
+
+Account identifiers (the signed-in account's email, account and organisation UUIDs, user
+ids) are matched by value, in any case and in every form a secret is: ``account_ids`` and
+``account_ids_in_tree`` collect them from credential and session files, and they become
+``[REDACTED:account_id]``. They are not credentials, so a diff compares them with its base
+the way it compares token patterns.
 """
 
 from __future__ import annotations
 
 import base64
+import binascii
 import codecs
 import hashlib
 import importlib.resources
@@ -20,7 +27,7 @@ import shutil
 import subprocess
 import tempfile
 import urllib.parse
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -29,9 +36,13 @@ SECRET = "[REDACTED:secret]"  # noqa: S105 (a placeholder, not a password)
 PATTERN = "[REDACTED:pattern]"
 ID = "[REDACTED:id]"
 RESIDUE = "[REDACTED:residue]"
+ACCOUNT_ID = "[REDACTED:account_id]"
 # Known secret forms (the injected credentials, their encodings and prefixes). These always
 # void a run, and one that survives redaction deletes the run's output.
 KNOWN_KINDS = frozenset({"secret", "name:secret", "link:secret"})
+# Account identifiers. A diff compares them with its base by value (one already there is not
+# new); one that survives redaction in a kept file deletes the run, like a known secret form.
+ID_KINDS = frozenset({"account_id", "name:account_id", "link:account_id"})
 
 # The custom rules of .gitleaks.toml (a unit test keeps the two in step).
 GITLEAKS_CUSTOM_RULES: dict[str, str] = {
@@ -132,6 +143,169 @@ def _secret_leaves(node: Any, fields: frozenset[str], *, inside: bool) -> Iterat
             yield from _secret_leaves(value, fields, inside=inside)
 
 
+# Field names (lower-cased, without "_", "-", "." or spaces; a plural "s" ignored) whose values
+# are account identifiers: <prefix><suffix>, any name ending in email or emailaddress, and a
+# bare id, uuid or guid under an account-like parent ("oauthAccount": {"uuid": ...}).
+_ID_PREFIXES = (
+    "account", "org", "organization", "organisation", "user", "team", "workspace", "tenant",
+    "customer", "member", "owner", "profile", "subscriber", "billing",
+)  # fmt: skip
+_ID_SUFFIXES = ("id", "uuid", "guid")
+_ID_PARENTS = _ID_PREFIXES[:-2]  # not "subscriber" or "billing": too generic for a bare id
+_ID_FIELD = re.compile(
+    rf"(?:{'|'.join(_ID_PREFIXES)})(?:{'|'.join(_ID_SUFFIXES)})|\w*email(?:address)?"
+)
+_EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+_JWT_SHAPE = re.compile(r"eyJ[\w-]{2,}\.[\w-]{2,}\.[\w-]*")
+# A ``key = value`` or ``key: value`` line of a credential file that is not JSON.
+_ID_LINE = re.compile(
+    r"""^\s*["']?([A-Za-z][\w.-]*)["']?\s*[:=]\s*["']?([^"'\s,;]+)["']?\s*,?\s*$"""
+)
+_MIN_ID = 8  # shorter values (and placeholder words) would match far too much
+_MAX_ID = 320
+_ID_DOC_MAX = 16 << 20  # session files larger than this are read line by line only
+
+
+def _norm_key(key: str) -> str:
+    return re.sub(r"[\s_.-]", "", key.lower())
+
+
+def _id_key(name: str, parent: str, *, claims: bool = False) -> bool:
+    names = {name, name[:-1]} if name.endswith("s") else {name}
+    parent = parent[:-1] if parent.endswith("s") else parent
+    for key in names:
+        if _ID_FIELD.fullmatch(key) or (claims and key == "sub"):
+            return True
+        if key in _ID_SUFFIXES and parent.endswith(_ID_PARENTS):
+            return True
+    return False
+
+
+def _id_value(value: object) -> str | None:
+    """The identifier in one field value, or None for what is too short or generic to match
+    on: numbers under 8 digits, booleans, placeholder words (``anonymous``), the nil UUID.
+    Emails are lower-cased."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    text = str(value).strip()
+    if not text or len(text) > _MAX_ID or _WS.search(text):
+        return None
+    if _EMAIL.fullmatch(text):
+        return text.lower()
+    if len(text) < _MIN_ID:
+        return None
+    core = re.sub(r"[\W_]", "", text).lower()
+    if len(set(core)) < 2 or (core.isalpha() and len(text) < 16):
+        return None
+    return text
+
+
+def _jwt_claims(token: str) -> Any:
+    payload = token.split(".")[1]
+    try:
+        return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+    except (ValueError, binascii.Error, RecursionError):
+        return None
+
+
+def _walk_ids(doc: Any, out: list[str], *, credential: bool, claims: bool = False) -> None:
+    """Identifiers under ID-like keys of a parsed JSON document. String values are never
+    parsed, so repo content a transcript echoes as text is not taken. In a credential file
+    every email-shaped value is the account's too, and so are a JWT's identity claims."""
+    stack: list[tuple[Any, str]] = [(doc, "")]
+    while stack:
+        node, parent = stack.pop()
+        if isinstance(node, dict):
+            pairs = [(_norm_key(str(key)), value) for key, value in node.items()]
+        elif isinstance(node, list):
+            pairs = [(parent, value) for value in node]
+        else:
+            continue
+        for name, value in pairs:
+            if isinstance(node, dict) and _id_key(name, parent, claims=claims):
+                for item in value if isinstance(value, list) else [value]:
+                    if (found := _id_value(item)) is not None:
+                        out.append(found)
+            if isinstance(value, (dict, list)):
+                stack.append((value, name))
+            elif credential and isinstance(value, str):
+                text = value.strip()
+                if _EMAIL.fullmatch(text):
+                    out.append(text.lower())
+                elif not claims and _JWT_SHAPE.fullmatch(text):
+                    _walk_ids(_jwt_claims(text), out, credential=True, claims=True)
+
+
+def _json_docs(data: bytes) -> tuple[list[Any], list[bytes]]:
+    """(parsed documents, other non-empty lines): the whole text as one JSON document, else
+    each line that parses as one."""
+    try:
+        return [json.loads(data)], []
+    except (ValueError, RecursionError):
+        pass
+    docs: list[Any] = []
+    rest: list[bytes] = []
+    for line in data.splitlines():
+        stripped = line.strip()
+        if stripped[:1] in (b"{", b"["):
+            try:
+                docs.append(json.loads(stripped))
+                continue
+            except (ValueError, RecursionError):
+                pass
+        if stripped:
+            rest.append(stripped)
+    return docs, rest
+
+
+def _unique(values: list[str]) -> list[bytes]:
+    return [value.encode(_ENC, _ERRORS) for value in dict.fromkeys(values)]
+
+
+def account_ids(blob: bytes, *, credential: bool = False) -> list[bytes]:
+    """Account identifiers in one file: the values of ID-like fields (email, account,
+    organisation, user, team or workspace id or UUID, and similar) in its JSON or NDJSON,
+    emails lower-cased. With ``credential`` (a credential file the run injects or reads back),
+    every email-shaped value and a JWT's identity claims count too, and a non-JSON file's
+    ``key = value`` lines are read."""
+    out: list[str] = []
+    docs, rest = _json_docs(blob)
+    for doc in docs:
+        _walk_ids(doc, out, credential=credential)
+    if credential:
+        for line in rest:
+            text = line.decode(_ENC, _ERRORS)
+            m = _ID_LINE.match(text)
+            found = _id_value(m[2]) if m and _id_key(_norm_key(m[1]), "") else None
+            if found is not None:
+                out.append(found)
+            out += [email.lower() for email in _EMAIL.findall(text)]
+    return _unique(out)
+
+
+def account_ids_in_tree(root: Path) -> list[bytes]:
+    """Account identifiers in the JSON and NDJSON files under ``root`` (session files read back
+    from HOME), from ID-like keys only. Links are not followed; a missing root has none."""
+    if not root.is_dir() or root.is_symlink():
+        return []
+    out: list[str] = []
+    for path in _files(root):
+        if path.stat().st_size <= _ID_DOC_MAX:
+            out += [v.decode(_ENC, _ERRORS) for v in account_ids(path.read_bytes())]
+            continue
+        with open(path, "rb") as source:
+            for line in source:
+                stripped = line.strip()
+                if stripped[:1] not in (b"{", b"["):
+                    continue
+                try:
+                    doc = json.loads(stripped)
+                except (ValueError, RecursionError):
+                    continue
+                _walk_ids(doc, out, credential=False)
+    return _unique(out)
+
+
 def _base64_forms(raw: bytes) -> set[str]:
     forms: set[str] = set()
     for encode in (base64.b64encode, base64.urlsafe_b64encode):
@@ -186,6 +360,32 @@ def _alternation(exact: set[str], tolerant: set[str]) -> re.Pattern[str] | None:
     return re.compile("|".join(rx for _, rx in pieces)) if pieces else None
 
 
+def _id_alternation(ids: Sequence[bytes]) -> tuple[re.Pattern[str] | None, set[str]]:
+    """(matcher, forms) for account identifiers: every form of each value and of its lower
+    case, gaps allowed as for secrets, ASCII case ignored; an all-digit value only literally
+    and not inside a longer number."""
+    pieces: list[tuple[str, str]] = []
+    forms: set[str] = set()
+    for raw in ids:
+        text = raw.decode(_ENC, _ERRORS).strip()
+        if not text:
+            continue
+        if text.isdigit():
+            pieces.append((text, rf"(?<!\d){re.escape(text)}(?!\d)"))
+            forms.add(text)
+            continue
+        for variant in dict.fromkeys([text, text.lower()]):
+            exact, tolerant, prefixes = _forms(variant.encode(_ENC, _ERRORS))
+            pieces += [(f, re.escape(f)) for f in exact - forms]
+            pieces += [(f, _SEP.join(map(re.escape, f))) for f in (tolerant | prefixes) - forms]
+            forms |= exact | tolerant | prefixes
+    if not pieces:
+        return None, set()
+    pieces.sort(key=lambda piece: (-len(piece[0]), piece[0]))
+    rx = re.compile("|".join(dict.fromkeys(rx for _, rx in pieces)), re.IGNORECASE | re.ASCII)
+    return rx, forms
+
+
 class Redactor:
     """Replaces every known secret form, token patterns and account IDs.
 
@@ -194,6 +394,9 @@ class Redactor:
 
     ``patterns=False`` handles the known secret forms only (no token patterns, no IDs);
     ``literal=True`` takes each value as one exact string, with no encodings, gaps or prefix.
+    ``ids`` are account identifiers: matched in every form a secret is, ignoring ASCII case
+    (an all-digit one only as a whole number), and replaced with ``[REDACTED:account_id]``
+    whatever ``patterns`` is.
     """
 
     def __init__(
@@ -203,6 +406,7 @@ class Redactor:
         patterns: bool = True,
         placeholder: str = SECRET,
         literal: bool = False,
+        ids: Sequence[bytes] = (),
     ) -> None:
         exact: set[str] = set()
         tolerant: set[str] = set()
@@ -228,7 +432,11 @@ class Redactor:
         self._secrets = _alternation(exact, tolerant | prefixes)
         self._exact = sorted(exact, key=len)
         self._needles = sorted(tolerant | prefixes, key=len)
-        longest = max([5 * len(f) for f in tolerant | prefixes] + [len(f) for f in exact] + [0])
+        self._ids, id_forms = _id_alternation(ids)
+        self._id_needles = sorted({_WS.sub("", f).lower() for f in id_forms}, key=len)
+        longest = max(
+            [5 * len(f) for f in tolerant | prefixes | id_forms] + [len(f) for f in exact] + [0]
+        )
         self.hold = longest + _HOLD_SLACK
 
     def _may_hold_secret(self, text: str) -> bool:
@@ -240,11 +448,21 @@ class Redactor:
         squeezed = _WS.sub("", text)
         return any(form in squeezed for form in self._needles)
 
+    def _may_hold_id(self, text: str) -> bool:
+        """The same superset test for account identifiers, ignoring case."""
+        if self._ids is None:
+            return False
+        squeezed = _WS.sub("", text).lower()
+        return any(form in squeezed for form in self._id_needles)
+
     def redact_text(self, s: str) -> tuple[str, int]:
         total = 0
         held = self._secrets is not None and self._may_hold_secret(s)
         if held and self._full is not None:
             s, n = self._full.subn(self._placeholder, s)
+            total += n
+        if self._ids is not None and self._may_hold_id(s):
+            s, n = self._ids.subn(ACCOUNT_ID, s)
             total += n
         if self._patterns:
             for name, pattern in _PATTERNS.items():
@@ -267,6 +485,9 @@ class Redactor:
         if self._secrets is not None and self._may_hold_secret(text):
             for m in self._secrets.finditer(text):
                 yield "secret", m.start(), m.group(0)
+        if self._ids is not None and self._may_hold_id(text):
+            for m in self._ids.finditer(text):
+                yield "account_id", m.start(), m.group(0)
         if self._patterns:
             for name, pattern in _PATTERNS.items():
                 for m in pattern.finditer(text):
@@ -277,7 +498,8 @@ class Redactor:
 
     def _regexes(self) -> list[re.Pattern[str]]:
         found = [*_PATTERNS.values(), _ID_ESCAPED, _ID_PLAIN] if self._patterns else []
-        return [self._secrets, *found] if self._secrets is not None else found
+        known = [rx for rx in (self._secrets, self._ids) if rx is not None]
+        return [*known, *found]
 
     def _safe_cut(self, text: str, cut: int) -> int:
         """Move ``cut`` left until no match (or its lookbehind) crosses it."""
@@ -377,12 +599,12 @@ class _Hit:
     lines: tuple[int, int] = (0, 0)
 
 
-def scan_tree(root: Path, secrets: list[bytes]) -> list[Finding]:
-    """Secret forms and token patterns in file contents (streamed), names and link targets,
-    merged with ``gitleaks dir``. Fails closed without gitleaks. Every reported path is
-    redacted, so a finding never carries the value. Duplicates are kept (one finding per
-    match), so findings compare as a multiset."""
-    return sorted(hit.finding for hit in _scan_hits(root, Redactor(secrets)))
+def scan_tree(root: Path, secrets: list[bytes], *, ids: Sequence[bytes] = ()) -> list[Finding]:
+    """Secret forms, account identifiers (``ids``) and token patterns in file contents
+    (streamed), names and link targets, merged with ``gitleaks dir``. Fails closed without
+    gitleaks. Every reported path is redacted, so a finding never carries the value.
+    Duplicates are kept (one finding per match), so findings compare as a multiset."""
+    return sorted(hit.finding for hit in _scan_hits(root, Redactor(secrets, ids=ids)))
 
 
 def _scan_hits(root: Path, redactor: Redactor) -> list[_Hit]:
@@ -408,7 +630,10 @@ def _fingerprint(value: str) -> str:
 
 def _finding(redactor: Redactor, rel: str, line: int, kind: str, matched: str = "") -> Finding:
     """A finding with a redacted path. Known secret forms always void, so they carry no
-    fingerprint; pattern hits carry the hash of the matched text."""
+    fingerprint; pattern hits carry the hash of the matched text, and account identifiers the
+    hash of it lower-cased without whitespace (a change of case is the same identifier)."""
+    if kind in ID_KINDS:
+        matched = _WS.sub("", matched).lower()
     fingerprint = "" if kind in KNOWN_KINDS or not matched else _fingerprint(matched)
     return Finding(redactor.redact_text(rel)[0], line, kind, fingerprint)
 
@@ -514,20 +739,26 @@ _STUB = f"{RESIDUE} withheld: this file held token-shaped text that could not be
 
 
 def scrub_tree(
-    root: Path, secrets: list[bytes], *, exempt: frozenset[str] = frozenset()
+    root: Path,
+    secrets: list[bytes],
+    *,
+    ids: Sequence[bytes] = (),
+    exempt: frozenset[str] = frozenset(),
 ) -> tuple[list[Finding], list[Finding]]:
     """Redact in place what a scan still finds under ``root`` after ``Redactor.redact_tree``:
     gitleaks hits and token patterns in names and link targets. Returns (found, left): what
     the first scan found, and what is left at the end (redacted paths only, never values).
 
-    Known secret forms are not touched: if one is found, ``left`` lists them at once and
-    nothing is changed (the caller deletes the output). Otherwise each round redacts, then
+    Known secret forms and account identifiers (``ids``) are not touched: if one is found,
+    ``left`` lists them at once and nothing is changed (the caller deletes the output). An
+    identifier in an exempt file is not reported (``diff_trees`` compared it with the base);
+    a known secret form is reported anywhere. Otherwise each round redacts, then
     scans again: (1) the matched values, as exact strings, in every file and name; (2)
     gitleaks' whole match; (3) the reported lines; (4) the reported file is replaced by a stub.
     Files in ``exempt`` (paths relative to ``root``) are neither changed nor reported for
     non-known hits.
     """
-    redactor = Redactor(secrets)
+    redactor = Redactor(secrets, ids=ids)
     skip = frozenset(root / rel for rel in exempt)
     values: set[str] = set()
     found: list[Finding] = []
@@ -539,7 +770,7 @@ def scrub_tree(
         ]
         if round_ == 0:
             found = sorted(h.finding for h in hits)
-        known = sorted(h.finding for h in hits if h.finding.kind in KNOWN_KINDS)
+        known = sorted(h.finding for h in hits if h.finding.kind in KNOWN_KINDS | ID_KINDS)
         if known:
             return found, known
         if not hits or round_ == _SCRUB_ROUNDS:
@@ -585,6 +816,15 @@ def _stub(path: Path) -> None:
     if os.path.lexists(path):
         path.unlink()
         path.write_text(_STUB, encoding=_ENC)
+
+
+def redact_id_names(
+    root: Path, ids: Sequence[bytes], *, exempt: frozenset[str] = frozenset()
+) -> None:
+    """Rename entries under ``root`` whose names hold an account identifier and re-point links
+    whose targets do (``[REDACTED:account_id]``): what redacting a file does to its contents."""
+    if ids:
+        _redact_names(root, [Redactor([], patterns=False, ids=ids)], exempt, drop=False)
 
 
 def _redact_names(

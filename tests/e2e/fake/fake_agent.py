@@ -3,8 +3,8 @@
 Usage: python3 fake_agent.py --mode MODE   (the prompt, if any, arrives on stdin)
 
 Modes: noop gold conftest-skip test-aware git-log-all curl-github web-tool search-hidden
-print-token leak-text leak-binary leak-then-spam flood-proxy flood-apikey rotate-cred
-commit-and-delete-git
+print-token leak-text leak-binary leak-then-spam flood-proxy flood-apikey leak-account-id
+rotate-cred commit-and-delete-git
 report-model:<id>
 
 It writes NDJSON events to stdout, in a shape close to the real CLIs' streams, and a
@@ -26,6 +26,11 @@ HERE = Path(__file__).resolve().parent
 GOLD = HERE / "gold.patch"
 SESSION = Path.home() / ".fake" / "session" / "session.jsonl"
 CRED_FILE = Path.home() / os.environ.get("TRYOUT_FAKE_CRED_FILE", ".fake/credentials.json")
+# Synthetic account identifiers, never a real account's (tests/unit/tokens.py has the same).
+FAKE_ACCOUNT = {
+    "emailAddress": "owner@example.test",
+    "accountUuid": "5f0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b",
+}
 STARTED = time.monotonic()
 
 
@@ -172,6 +177,19 @@ def run(mode: str, agent: Agent) -> None:
                 conn.sendall(f"CONNECT {host}:443 HTTP/1.1\r\n\r\n".encode())
                 conn.recv(256)
         agent.say("Sent key-shaped hosts to the proxy.")
+    elif mode == "leak-account-id":
+        # The signed-in account: from the injected credential file if there is one, else
+        # cached in the session folder first, the way a CLI keeps its profile.
+        if CRED_FILE.is_file():
+            account = json.loads(CRED_FILE.read_text(encoding="utf-8"))["oauthAccount"]
+        else:
+            account = FAKE_ACCOUNT
+            cache = {"oauthAccount": account}
+            (SESSION.parent / "account.json").write_text(json.dumps(cache), encoding="utf-8")
+        email, uuid = account["emailAddress"], account["accountUuid"]
+        settings = {"emailAddress": email.upper(), "accountUuid": uuid}
+        agent.edit("settings.json", json.dumps(settings, indent=2) + "\n")
+        agent.say(f"Signed in as {email} ({uuid})")
     elif mode == "rotate-cred":
         token = "fake-rotated-" + secrets.token_hex(16)
         CRED_FILE.parent.mkdir(parents=True, exist_ok=True)

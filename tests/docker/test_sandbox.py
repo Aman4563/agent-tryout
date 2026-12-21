@@ -108,7 +108,7 @@ def test_diff_survives_agent_commit_and_git_delete(
     base = tar_workspace(box.volume, toy_image, [], tmp_path / "base.tar")
     sh(box, AGENT_ACTIONS[case], check=True)
     final = tar_workspace(box.volume, toy_image, [], tmp_path / "final.tar")
-    diff = diff_trees(base, final, secrets=[])
+    diff = diff_trees(base, final, secrets=[], ids=[])
     assert "-    return a - b" in diff and "+    return a + b" in diff
     if case == "gitignore":
         assert "toy/new.py" in diff and "+X = 1" in diff

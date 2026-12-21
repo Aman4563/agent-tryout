@@ -532,3 +532,184 @@ def test_scrub_leaves_known_forms_for_the_caller_and_exempt_files_alone(tmp_path
     found, left = redact.scrub_tree(tmp_path, [FAKE_OAUTH.encode()])
     assert [f.kind for f in left] == ["name:secret"]
     assert (tmp_path / "log.txt").read_text() == before, "nothing touched when a known form is left"
+
+
+# --- Fix round 4: account identifiers, matched by value (synthetic values only) ---
+
+from tests.unit.tokens import (  # noqa: E402
+    FAKE_ACCOUNT_UUID,
+    FAKE_EMAIL,
+    FAKE_ORG_UUID,
+    fake_account_blob,
+)
+
+IDS = [FAKE_EMAIL.encode(), FAKE_ACCOUNT_UUID.encode()]
+
+
+def _unsigned_jwt(claims: dict[str, object]) -> str:
+    def part(obj: object) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+    return f"{part({'alg': 'none'})}.{part(claims)}.{'s' * 24}"
+
+
+def test_account_ids_from_a_credential_blob() -> None:
+    assert sorted(redact.account_ids(fake_account_blob(), credential=True)) == sorted(
+        [FAKE_EMAIL.encode(), FAKE_ACCOUNT_UUID.encode(), FAKE_ORG_UUID.encode()]
+    )
+    blob = json.dumps(
+        {
+            "tokens": {"access_token": FAKE_OAUTH, "token_type": "bearer"},
+            "user": {"id": "user_7Hq2mZ9x", "login": "Second@Example.test"},
+            "id_token": _unsigned_jwt({"sub": "auth0|5551234abc", "email": "third@example.test"}),
+        }
+    ).encode()
+    # ID-like keys, an ``id`` under an account-like parent, every email-shaped value of the
+    # credential file (lower-cased) and the identity claims of a JWT inside it.
+    assert sorted(redact.account_ids(blob, credential=True)) == sorted(
+        [b"user_7Hq2mZ9x", b"second@example.test", b"auth0|5551234abc", b"third@example.test"]
+    )
+    toml = f'access_token = "{FAKE_OAUTH}"\nemail = "{FAKE_EMAIL.upper()}"\n'.encode()
+    assert redact.account_ids(toml, credential=True) == [FAKE_EMAIL.encode()]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [42, 1234567, True, None, "", "anonymous", "personal", "short1", "--------",
+     "00000000-0000-0000-0000-000000000000", "has space 12345678", "x1" * 200],
+)  # fmt: skip
+def test_account_id_floor_skips_placeholders_and_short_values(value: object) -> None:
+    blob = json.dumps({"account": {"user_id": value, "id": value}, "email": value}).encode()
+    assert redact.account_ids(blob, credential=True) == []
+
+
+def test_account_ids_in_session_files_come_from_json_keys_only(tmp_path: Path) -> None:
+    session = tmp_path / "session"
+    session.mkdir()
+    lines = [
+        {"type": "system", "account": {"emailAddress": FAKE_EMAIL.upper()}},
+        # Repo content echoed in tool output is a string: never parsed, never harvested.
+        {"type": "tool_result", "output": json.dumps({"email": "someone@else.test",
+                                                       "user_id": "u-123456789"})},
+        {"type": "assistant", "text": "write to another@else.test", "sessionId": "s-123456789",
+         "uuid": "1b4e28ba-2fa1-41d2-883f-0016d3cca427"},
+    ]  # fmt: skip
+    (session / "s.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+    profile = {"oauthAccount": {"accountUuid": FAKE_ACCOUNT_UUID}}
+    (session / "profile.json").write_text(json.dumps(profile, indent=2))
+    (session / "notes.toml").write_text('email = "toml@else.test"\n')
+    (session / "link.json").symlink_to("profile.json")
+    assert sorted(redact.account_ids_in_tree(session)) == sorted(IDS)
+    assert redact.account_ids_in_tree(tmp_path / "missing") == []
+
+
+def test_numeric_account_id_matches_only_as_a_whole_number() -> None:
+    blob = json.dumps({"user_id": 123456789}).encode()
+    assert redact.account_ids(blob, credential=True) == [b"123456789"]
+    out, count = Redactor([], ids=[b"123456789"]).redact_text("id 123456789; ts 91234567890")
+    assert count == 1 and out == "id [REDACTED:account_id]; ts 91234567890"
+
+
+def test_redactor_redacts_account_ids_in_any_case_and_encoding() -> None:
+    forms = [
+        FAKE_EMAIL,
+        FAKE_EMAIL.upper(),
+        "Owner@Example.Test",
+        urllib.parse.quote(FAKE_EMAIL, safe=""),
+        base64.b64encode(FAKE_EMAIL.encode()).decode(),
+        FAKE_ACCOUNT_UUID.upper(),
+    ]
+    text = "".join(f"seen {form} here\n" for form in forms) + "keep someone@else.test\n"
+    out, count = Redactor([], ids=IDS).redact_text(text)
+    assert count == len(forms) and out.count("[REDACTED:account_id]") == len(forms)
+    assert "someone@else.test" in out
+    assert "owner" not in out.lower() and FAKE_ACCOUNT_UUID not in out.lower()
+    assert Redactor([], ids=IDS, patterns=False).redact_text(FAKE_EMAIL) == (
+        "[REDACTED:account_id]",
+        1,
+    )
+    assert Redactor([FAKE_OAUTH.encode()], patterns=False).redact_text(FAKE_EMAIL) == (
+        FAKE_EMAIL,
+        0,
+    ), "identifiers are only matched when given"
+
+
+def test_account_id_findings_carry_a_case_folded_fingerprint(tmp_path: Path) -> None:
+    (tmp_path / "a.json").write_text(json.dumps({"e": FAKE_EMAIL}))
+    (tmp_path / "b.json").write_text(json.dumps({"e": FAKE_EMAIL.upper()}))
+    (tmp_path / f"{FAKE_ACCOUNT_UUID}.json").write_text("{}")
+    found = scan_tree(tmp_path, [], ids=IDS)
+    contents = [f for f in found if f.kind == "account_id"]
+    assert len(contents) == 2 and contents[0].fingerprint == contents[1].fingerprint != ""
+    names = [f for f in found if f.kind == "name:account_id"]
+    assert len(names) == 1 and names[0].path == "[REDACTED:account_id].json"
+    assert names[0].fingerprint == redact._fingerprint(FAKE_ACCOUNT_UUID)
+    assert not any(FAKE_EMAIL in f.path or FAKE_ACCOUNT_UUID in f.path for f in found)
+    assert scan_tree(tmp_path, []) == [], "no identifiers given, no account_id findings"
+
+
+def test_account_id_redaction_holds_across_streaming_cuts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(redact, "_STREAM_CHUNK", 97)
+    monkeypatch.setattr(redact, "_HOLD_SLACK", 8)
+    redactor = Redactor([], ids=IDS, patterns=False)
+    pieces = [f"line {i} " + "x" * (i % 11) + "\n" for i in range(300)]
+    pieces.insert(150, f"{FAKE_EMAIL.upper()} {FAKE_ACCOUNT_UUID}\n")
+    text = "".join(pieces)
+    for offset in range(0, 200, 7):
+        path = tmp_path / f"f{offset}.log"
+        path.write_text("y" * offset + text)
+        assert redactor.redact_file(path) == 2
+        assert "owner" not in path.read_text().lower()
+        assert FAKE_ACCOUNT_UUID[:8] not in path.read_text()
+
+
+def test_scrub_reports_a_surviving_account_id_and_ignores_it_in_exempt_files(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "agent.diff").write_text(f' "maintainer": "{FAKE_EMAIL}",\n')
+    found, left = redact.scrub_tree(tmp_path, [], ids=IDS, exempt=frozenset({"agent.diff"}))
+    assert (found, left) == ([], []), "agent.diff was vetted against the base by diff_trees"
+    (tmp_path / f"{FAKE_ACCOUNT_UUID}.log").write_text("x\n")
+    found, left = redact.scrub_tree(tmp_path, [], ids=IDS, exempt=frozenset({"agent.diff"}))
+    assert [f.kind for f in left] == ["name:account_id"]
+    assert (tmp_path / f"{FAKE_ACCOUNT_UUID}.log").exists(), "the caller decides: nothing touched"
+
+
+def test_redact_id_names_renames_entries_and_repoints_links(tmp_path: Path) -> None:
+    folder = tmp_path / "accounts" / FAKE_ACCOUNT_UUID
+    folder.mkdir(parents=True)
+    (folder / f"{FAKE_EMAIL.upper()}.json").write_text("{}\n")
+    (tmp_path / "current").symlink_to(f"accounts/{FAKE_ACCOUNT_UUID}")
+    (tmp_path / "agent.diff").write_text("kept\n")
+    redact.redact_id_names(tmp_path, IDS, exempt=frozenset({"agent.diff"}))
+    names = sorted(p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*"))
+    assert names == [
+        "accounts",
+        "accounts/[REDACTED:account_id]",
+        "accounts/[REDACTED:account_id]/[REDACTED:account_id].json",
+        "agent.diff",
+        "current",
+    ]
+    import os
+
+    assert os.readlink(tmp_path / "current") == "accounts/[REDACTED:account_id]"
+
+
+def test_cli_scan_flags_account_ids_from_stored_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from typer.testing import CliRunner
+
+    from tryout import cli
+    from tryout.secrets import keychain
+
+    # A stand-in Keychain holding one synthetic credential file: the real one is never read.
+    monkeypatch.setattr(cli.sys, "platform", "darwin")
+    monkeypatch.setattr(keychain, "has", lambda name: name == "grok-credentials")
+    monkeypatch.setattr(keychain, "get", lambda name: fake_account_blob())
+    (tmp_path / "fixture.json").write_text(json.dumps({"who": FAKE_EMAIL.upper()}) + "\n")
+    result = CliRunner().invoke(cli.app, ["secrets", "scan", str(tmp_path)])
+    assert result.exit_code == 1
+    assert result.output == "fixture.json:1:account_id\n"

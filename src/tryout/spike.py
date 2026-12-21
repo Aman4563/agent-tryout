@@ -1,8 +1,9 @@
 """The spike: run one agent once on the toy repo in the sandbox and record what it did.
 
 Raw output lands in ``STAGING/<run_id>/``. It is redacted (every injected credential,
-read before and after the run, plus token patterns) and scanned before anything else
-reads it. With ``record``, the redacted copy is written as a CLI fixture.
+read before and after the run, the account identifiers found in those credentials and in the
+session files, plus token patterns) and scanned before anything else reads it. With
+``record``, the redacted copy is written as a CLI fixture.
 """
 
 from __future__ import annotations
@@ -22,7 +23,15 @@ from tryout.sandbox.container import AgentSandbox
 from tryout.sandbox.workspace import populate
 from tryout.schema import AgentConfig
 from tryout.secrets import keychain
-from tryout.secrets.redact import Finding, Redactor, scrub_tree, secret_values
+from tryout.secrets.redact import (
+    Finding,
+    Redactor,
+    account_ids,
+    account_ids_in_tree,
+    redact_id_names,
+    scrub_tree,
+    secret_values,
+)
 
 Prompt = Literal["trivial", "web", "curl"]
 EgressMode = Literal["log-only", "enforce"]
@@ -112,33 +121,80 @@ def _known(blobs: list[bytes], cli: str) -> list[bytes]:
     return known
 
 
-def _redacted_failure(exc: BaseException, known: list[bytes]) -> SpikeError:
+def _account_ids(blobs: list[bytes], session: Path | None = None) -> list[bytes]:
+    """The account's identifiers: from the injected credentials (as read before and after the
+    run) and from the session files read back from HOME. Read before anything is redacted."""
+    found: list[bytes] = []
+    for blob in blobs:
+        if blob:
+            found += account_ids(blob, credential=True)
+    if session is not None:
+        found += account_ids_in_tree(session)
+    return list(dict.fromkeys(found))
+
+
+def _redacted_failure(
+    exc: BaseException, known: list[bytes], *, ids: list[bytes] | None = None
+) -> SpikeError:
     """A SpikeError whose text is redacted: tree and tar errors quote agent-chosen names."""
-    text = Redactor(known).redact_text(f"{type(exc).__name__}: {exc}")[0]
+    text = Redactor(known, ids=ids or []).redact_text(f"{type(exc).__name__}: {exc}")[0]
     return SpikeError(f"spike run failed: {text}")
 
 
 DIFF = "agent.diff"
 
 
-def _redact_and_scan(staging: Path, known: list[bytes]) -> list[str]:
+def _record_diff(
+    staging: Path,
+    base_tar: Path | bytes,
+    final_tar: Path | bytes,
+    known: list[bytes],
+    ids: list[bytes],
+) -> list[str]:
+    """Write agent.diff, or write none and return why the run is void: a changed file holds a
+    known secret form, a token-shaped value or an account identifier the base did not
+    (``account_id_in_diff``: the diff is dropped, since redacting it would break the patch),
+    or the diff failed. Reasons are redacted (they may quote file names)."""
+    redact = Redactor(known, ids=ids).redact_text
+    try:
+        diff = collect.diff_trees(base_tar, final_tar, secrets=known, ids=ids)
+    except (collect.UnsafeTreeError, collect.CollectError) as exc:
+        return [redact(f"{exc}")[0]]
+    except Exception as exc:
+        # Any other failure (gitleaks, git) voids the run too: no diff, the redacted evidence
+        # is kept. A broken scanner fails the staging scan as well, and then the run is
+        # deleted (nothing unscanned is kept).
+        return [f"tree diff failed: {redact(f'{type(exc).__name__}: {exc}')[0]}"]
+    (staging / DIFF).write_bytes(diff.encode("utf-8", "surrogateescape"))
+    return []
+
+
+def _redact_and_scan(
+    staging: Path, known: list[bytes], *, ids: list[bytes] | None = None
+) -> list[str]:
     """Redact the staging folder, scan it, and return void reasons for meta.json.
 
-    A known secret form (an injected credential, its encodings or prefix) that survives
-    redaction deletes the folder and raises. Other hits (gitleaks rules, token patterns) are
-    redacted in place and reported as a void reason, so the evidence is kept.
+    A known secret form (an injected credential, its encodings or prefix) or an account
+    identifier (``ids``) that survives redaction deletes the folder and raises. Identifiers
+    are redacted in contents and in file names and link targets first, like the known forms,
+    which do not void a run either. Other hits (gitleaks rules, token patterns) are redacted
+    in place and reported as a void reason, so the evidence is kept.
 
     ``agent.diff`` gets the known secret forms only: ``diff_trees`` already compared every
-    token-shaped value in the changed files with the base, so a repo fixture in a context or
-    moved line stays byte for byte and the diff still applies.
+    token-shaped value and account identifier in the changed files with the base, so a repo
+    fixture, or an identifier the public base holds, in a context or moved line stays byte for
+    byte and the diff still applies.
     """
+    ids = ids or []
     diff = staging / DIFF
-    Redactor(known).redact_tree(staging, skip=frozenset({diff}))
+    exempt = frozenset({DIFF})
+    Redactor(known, ids=ids).redact_tree(staging, skip=frozenset({diff}))
+    redact_id_names(staging, ids, exempt=exempt)
     reasons: list[str] = []
     is_diff = diff.is_file() and not diff.is_symlink()
     if is_diff and Redactor(known, patterns=False).redact_file(diff):
         reasons.append(f"{DIFF} held a known secret form, redacted (it may no longer apply)")
-    found, left = scrub_tree(staging, known, exempt=frozenset({DIFF}))
+    found, left = scrub_tree(staging, known, ids=ids, exempt=exempt)
     if left:
         shutil.rmtree(staging)
         where = ", ".join(f"{f.path}:{f.line}:{f.kind}" for f in left[:5])
@@ -207,6 +263,7 @@ def run_spike(
     prompt_text = (config.REPO_ROOT / PROMPTS_DIR / f"{prompt}.md").read_text(encoding="utf-8")
     secret_env, cred_file = _credentials(d, secret_override)
     before = [v.encode() for v in secret_env.values()] + ([cred_file] if cred_file else [])
+    ids = _account_ids(before)
 
     run_id = f"spike-{cli.replace('_', '-')}-{prompt}-{secrets.token_hex(3)}"
     staging = config.STAGING / run_id
@@ -255,6 +312,7 @@ def run_spike(
         proxy_capped = box.save_proxy_log(staging / "proxy.jsonl")
         box.stop()
         known = _known([*before, *after], cli)
+        ids = _account_ids([*before, *after], session)
         # Every reason a run is void, in the order found: a later one never hides an earlier.
         reasons: list[str] = []
         if result.capped:
@@ -264,17 +322,14 @@ def run_spike(
             reasons.append(f"proxy log went over its cap of {limit} bytes, first part kept")
         try:
             final_tar = collect.tar_workspace(volume, image, [], staging / "final.tar")
-            diff = collect.diff_trees(base_tar, final_tar, secrets=known)
-            (staging / DIFF).write_bytes(diff.encode("utf-8", "surrogateescape"))
+            reasons += _record_diff(staging, base_tar, final_tar, known, ids)
         except (collect.UnsafeTreeError, collect.CollectError) as exc:
             # The reason is kept, redacted (it may quote file names).
-            reasons.append(Redactor(known).redact_text(f"{exc}")[0])
+            reasons.append(Redactor(known, ids=ids).redact_text(f"{exc}")[0])
         except Exception as exc:
-            # Any other failure (gitleaks, git) voids the run too: no diff, the redacted
-            # evidence is kept. A broken scanner fails the staging scan below as well, and
-            # then the run is deleted (nothing unscanned is kept).
+            # Collecting the final tree or writing the diff failed: void, no partial diff.
             (staging / DIFF).unlink(missing_ok=True)
-            text = Redactor(known).redact_text(f"{type(exc).__name__}: {exc}")[0]
+            text = Redactor(known, ids=ids).redact_text(f"{type(exc).__name__}: {exc}")[0]
             reasons.append(f"tree diff failed: {text}")
         finally:
             base_tar.unlink(missing_ok=True)
@@ -293,14 +348,14 @@ def run_spike(
         }
         (staging / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         # Inside the try: a crash while redacting or scanning purges staging too.
-        _add_void_reasons(staging / "meta.json", _redact_and_scan(staging, known))
+        _add_void_reasons(staging / "meta.json", _redact_and_scan(staging, known, ids=ids))
     except SpikeError:
         shutil.rmtree(staging, ignore_errors=True)
         raise
     except Exception as exc:
         # Unredacted output never outlives a failed run, and the error text is redacted.
         shutil.rmtree(staging, ignore_errors=True)
-        raise _redacted_failure(exc, _known([*before, *after], cli)) from None
+        raise _redacted_failure(exc, _known([*before, *after], cli), ids=ids) from None
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise

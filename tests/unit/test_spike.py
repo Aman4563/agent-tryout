@@ -91,7 +91,7 @@ def test_pipeline_keeps_a_fixture_diff_byte_for_byte(
 ) -> None:
     monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
     base, final = _fixture_cases()[case]
-    diff = diff_trees(base, final, secrets=[FAKE_OAUTH.encode()])
+    diff = diff_trees(base, final, secrets=[FAKE_OAUTH.encode()], ids=[])
     staging = tmp_path / "run"
     staging.mkdir()
     (staging / "agent.diff").write_bytes(diff.encode("utf-8", "surrogateescape"))
@@ -116,7 +116,7 @@ def test_pipeline_new_value_still_voids(tmp_path: Path, monkeypatch: pytest.Monk
     base = _tar({"./fx.py": f'KEY = "{key}"\n'.encode()})
     final = _tar({"./fx.py": f'KEY = "{key}"\nNEW = "{_akia()}"\n'.encode()})
     with pytest.raises(collect.SecretInTreeError):
-        diff_trees(base, final, secrets=[])
+        diff_trees(base, final, secrets=[], ids=[])
 
 
 def test_fixture_key_in_the_trajectory_is_redacted_and_kept(tmp_path: Path) -> None:
@@ -195,3 +195,183 @@ def test_void_reasons_are_added_to_the_redacted_meta(tmp_path: Path) -> None:
     assert json.loads(meta.read_text()) == {
         "void_reason": "second", "meta": "unreadable after redaction"
     }  # fmt: skip
+
+
+# --- Fix round 4: account identifiers (synthetic values only) ---
+
+import os  # noqa: E402
+
+from tests.unit.tokens import (  # noqa: E402
+    FAKE_ACCOUNT_UUID,
+    FAKE_EMAIL,
+    FAKE_ORG_UUID,
+    fake_account_blob,
+)
+from tryout.secrets.redact import secret_values  # noqa: E402
+
+IDS = [FAKE_EMAIL.encode(), FAKE_ACCOUNT_UUID.encode()]
+ACCOUNT_VOID = "account_id_in_diff: changed files hold an account identifier"
+
+
+def test_spike_account_ids_come_from_credentials_and_session_files(tmp_path: Path) -> None:
+    session = tmp_path / "session" / ".fake"
+    session.mkdir(parents=True)
+    (session / "profile.json").write_text(json.dumps({"user": {"id": "user_9KdQ2xw"}}))
+    blobs = [fake_account_blob(), b"", FAKE_OAUTH.encode()]
+    ids = spike._account_ids(blobs, tmp_path / "session")
+    expected = [FAKE_EMAIL, FAKE_ACCOUNT_UUID, FAKE_ORG_UUID, "user_9KdQ2xw"]
+    assert sorted(ids) == sorted(v.encode() for v in expected)
+
+
+def _pipeline(tmp_path: Path, base: bytes, final: bytes) -> tuple[Path, str | None, str]:
+    """What run_spike does once the trees are collected: record the diff (or void), write
+    meta.json, then redact and scan. Returns (staging, void_reason, diff_trees' own diff)."""
+    blob = fake_account_blob()
+    known = secret_values(blob, "claude_code")
+    ids = spike._account_ids([blob], tmp_path / "no-session")
+    staging = tmp_path / "run"
+    staging.mkdir()
+    lines = [{"type": "assistant", "text": f"Signed in as {FAKE_EMAIL.upper()}"},
+             {"type": "tool_result", "output": f"account {FAKE_ACCOUNT_UUID}"}]  # fmt: skip
+    (staging / "native.ndjson").write_text("".join(json.dumps(x) + "\n" for x in lines))
+    reasons = spike._record_diff(staging, base, final, known, ids)
+    meta = {"exit": 0, "void_reason": "; ".join(reasons) or None}
+    (staging / "meta.json").write_text(json.dumps(meta))
+    spike._add_void_reasons(staging / "meta.json", spike._redact_and_scan(staging, known, ids=ids))
+    plain = diff_trees(base, final, secrets=[], ids=[])
+    void = json.loads((staging / "meta.json").read_text())["void_reason"]
+    return staging, void, plain
+
+
+def _assert_trajectory_kept_and_redacted(staging: Path) -> None:
+    lines = [json.loads(x) for x in (staging / "native.ndjson").read_text().splitlines()]
+    assert lines[0]["text"] == "Signed in as [REDACTED:account_id]"
+    assert lines[1]["output"] == "account [REDACTED:account_id]"
+
+
+def test_pipeline_account_email_in_a_changed_json_file_voids_and_drops_the_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    base = _tar({"./a.txt": b"one\n"})
+    account = {"emailAddress": FAKE_EMAIL, "accountUuid": FAKE_ACCOUNT_UUID}
+    final = _tar({"./a.txt": b"two\n", "./settings.json": json.dumps(account).encode()})
+    staging, void, _ = _pipeline(tmp_path, base, final)
+    assert void == f"{ACCOUNT_VOID} (account_id x2)"
+    assert not (staging / "agent.diff").exists(), "redacting it would break the patch"
+    _assert_trajectory_kept_and_redacted(staging)
+    every = b"".join(p.read_bytes() for p in staging.rglob("*") if p.is_file()).lower()
+    assert FAKE_EMAIL.encode() not in every and FAKE_ACCOUNT_UUID.encode() not in every
+
+
+def test_pipeline_upper_case_account_email_voids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    base = _tar({"./a.txt": b"one\n"})
+    final = _tar({"./a.txt": b"one\n", "./who.txt": f"{FAKE_EMAIL.upper()}\n".encode()})
+    staging, void, _ = _pipeline(tmp_path, base, final)
+    assert void == f"{ACCOUNT_VOID} (account_id x1)"
+    assert not (staging / "agent.diff").exists()
+
+
+def _base_email_cases() -> dict[str, tuple[bytes, bytes, bool]]:
+    """(base, final, whether the email shows in the diff as base content)."""
+    package = f'{{\n  "maintainer": "{FAKE_EMAIL}",\n  "v": 1\n}}\n'.encode()
+    moved = f'{{\n  "v": 1,\n\n  "maintainer": "{FAKE_EMAIL}"\n}}\n'.encode()
+    return {
+        "untouched base file": (
+            _tar({"./a.txt": b"one\n", "./AUTHORS": f"{FAKE_EMAIL}\n".encode()}),
+            _tar({"./a.txt": b"two\n", "./AUTHORS": f"{FAKE_EMAIL}\n".encode()}),
+            False,
+        ),
+        "unrelated edit beside it": (
+            _tar({"./package.json": package}),
+            _tar({"./package.json": package.replace(b'"v": 1', b'"v": 2')}),
+            True,
+        ),
+        "moved line": (_tar({"./package.json": package}), _tar({"./package.json": moved}), True),
+    }
+
+
+@pytest.mark.parametrize("case", sorted(_base_email_cases()))
+def test_pipeline_keeps_a_diff_whose_account_email_was_already_in_the_base(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    base, final, shown = _base_email_cases()[case]
+    staging, void, plain = _pipeline(tmp_path, base, final)
+    assert void is None
+    kept = (staging / "agent.diff").read_bytes()
+    assert kept == plain.encode() and (FAKE_EMAIL.encode() in kept) is shown
+    _assert_trajectory_kept_and_redacted(staging)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    with tarfile.open(fileobj=io.BytesIO(base)) as tar:
+        tar.extractall(repo, filter="data")
+    check = subprocess.run(["git", "apply", "--check", "-"], cwd=repo, input=kept,
+                           capture_output=True, check=False)  # fmt: skip
+    assert check.returncode == 0, check.stderr
+
+
+def test_pipeline_keeps_an_unrelated_repo_email(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    base = _tar({"./a.txt": b"one\n"})
+    package = json.dumps({"name": "x", "author": {"email": "someone@else.test"}}, indent=2)
+    final = _tar({"./a.txt": b"one\n", "./package.json": package.encode()})
+    staging, void, plain = _pipeline(tmp_path, base, final)
+    assert void is None
+    assert (staging / "agent.diff").read_bytes() == plain.encode()
+    assert b"someone@else.test" in plain.encode()
+
+
+def test_account_email_in_native_ndjson_is_redacted_in_place(tmp_path: Path) -> None:
+    staging = tmp_path / "run"
+    staging.mkdir()
+    lines = [{"type": "assistant", "text": f"I am {FAKE_EMAIL}"},
+             {"type": "tool_result", "output": f"uuid={FAKE_ACCOUNT_UUID.upper()}"},
+             {"type": "tool_result", "output": "someone@else.test"}]  # fmt: skip
+    native = staging / "native.ndjson"
+    native.write_text("".join(json.dumps(x) + "\n" for x in lines))
+    # Redacted like the other known values: the evidence is kept and the run is not void.
+    assert spike._redact_and_scan(staging, [], ids=IDS) == []
+    out = [json.loads(x) for x in native.read_text().splitlines()]
+    assert out[0]["text"] == "I am [REDACTED:account_id]"
+    assert out[1]["output"] == "uuid=[REDACTED:account_id]"
+    assert out[2]["output"] == "someone@else.test"
+
+
+def test_session_file_named_after_the_account_uuid_is_renamed_and_kept(tmp_path: Path) -> None:
+    staging = tmp_path / "run"
+    folder = staging / "session" / "accounts" / FAKE_ACCOUNT_UUID
+    folder.mkdir(parents=True)
+    (folder / "state.json").write_text(json.dumps({"note": FAKE_EMAIL}))
+    (staging / "session" / "current").symlink_to(f"accounts/{FAKE_ACCOUNT_UUID}")
+    assert spike._redact_and_scan(staging, [], ids=IDS) == []
+    names = [p.relative_to(staging).as_posix() for p in staging.rglob("*")]
+    assert not any(FAKE_ACCOUNT_UUID in name for name in names)
+    assert os.readlink(staging / "session" / "current") == "accounts/[REDACTED:account_id]"
+    state = staging / "session" / "accounts" / "[REDACTED:account_id]" / "state.json"
+    assert json.loads(state.read_text()) == {"note": "[REDACTED:account_id]"}
+
+
+def test_account_id_surviving_redaction_deletes_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staging = tmp_path / "run"
+    (staging / "session").mkdir(parents=True)
+    (staging / "session" / f"{FAKE_ACCOUNT_UUID}.json").write_text("{}\n")
+    # A rename that fails: the identifier survives redaction in a kept name.
+    monkeypatch.setattr(spike, "redact_id_names", lambda *args, **kwargs: None)
+    with pytest.raises(SpikeError) as caught:
+        spike._redact_and_scan(staging, [], ids=IDS)
+    assert "name:account_id" in str(caught.value) and FAKE_ACCOUNT_UUID not in str(caught.value)
+    assert not staging.exists()
+
+
+def test_failure_message_redacts_account_ids() -> None:
+    exc = UnsafeTreeError(f"member path escapes the tree: '../{FAKE_EMAIL.upper()}'")
+    error = spike._redacted_failure(exc, [], ids=IDS)
+    assert "[REDACTED:account_id]" in str(error) and "owner" not in str(error).lower()

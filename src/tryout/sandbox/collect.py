@@ -63,6 +63,15 @@ class SecretInTreeError(UnsafeTreeError):
     void: a binary patch would carry the secret past redaction. Never names the value."""
 
 
+class AccountIdInTreeError(UnsafeTreeError):
+    """A changed file holds an account identifier the base did not (in its bytes, name or
+    link target). The run is void and has no diff: redacting it would break the patch. The
+    message gives kinds and counts only, never a path or the value."""
+
+
+ACCOUNT_ID_IN_DIFF = "account_id_in_diff"
+
+
 def stream_to_file(
     argv: list[str], dest: Path, *, max_bytes: int, timeout_s: float, keep_partial: bool = False
 ) -> Path:
@@ -325,16 +334,41 @@ def _value_key(finding: Finding) -> tuple[str, str, str]:
     return finding.path, finding.kind, finding.fingerprint
 
 
-def _scan_changed(git: HostGit, tree: Path, work: Path, secrets: Sequence[bytes]) -> None:
-    """Void the diff if an added or modified file holds a secret.
+_Key = tuple[str, str, str]
+
+
+def _new_values(
+    base: list[Finding],
+    final: list[Finding],
+    kinds: frozenset[str] | None,
+    *,
+    exclude: frozenset[str] = frozenset(),
+) -> list[tuple[_Key, int]]:
+    """(path, kind, fingerprint) keys found more often in ``final`` than in ``base``, with how
+    many more: a multiset comparison without line numbers."""
+
+    def wanted(f: Finding) -> bool:
+        return (kinds is None or f.kind in kinds) and f.kind not in exclude
+
+    before = Counter(_value_key(f) for f in base if wanted(f))
+    after = Counter(_value_key(f) for f in final if wanted(f))
+    return sorted((key, n - before[key]) for key, n in after.items() if n > before[key])
+
+
+def _scan_changed(
+    git: HostGit, tree: Path, work: Path, secrets: Sequence[bytes], ids: Sequence[bytes]
+) -> None:
+    """Void the diff if an added or modified file holds a secret or a new account identifier.
 
     Known secret forms (the real values, their encodings and prefixes) always void. Token
     patterns and gitleaks hits void only where the agent added a value: a (path, kind,
     SHA-256 of the matched text) found more often in the final file than in the base file
     (0 for a new file). An existing fixture plus an unrelated edit, or the fixture moved to
-    another line, stays a valid run; a replaced or duplicated value voids it.
+    another line, stays a valid run; a replaced or duplicated value voids it. Account
+    identifiers (``ids``) compare the same way, case-folded, so one the public base already
+    held is not new: the diff can then carry it only as base content.
     """
-    from tryout.secrets.redact import scan_tree
+    from tryout.secrets.redact import ID_KINDS, scan_tree
 
     listed = git.run("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=d")
     changed = [os.fsdecode(raw) for raw in filter(None, listed.split(b"\0"))]
@@ -344,34 +378,51 @@ def _scan_changed(git: HostGit, tree: Path, work: Path, secrets: Sequence[bytes]
     scan_dir.mkdir()
     base_dir.mkdir()
     _copy_changed(tree, scan_dir, changed)
-    final = scan_tree(scan_dir, list(secrets))
+    final = scan_tree(scan_dir, list(secrets), ids=list(ids))
     if not final:
         return
     _copy_base(git, base_dir, set(changed))
-    base = scan_tree(base_dir, list(secrets))
+    base = scan_tree(base_dir, list(secrets), ids=list(ids))
     always = [f for f in final if f.kind in _KNOWN_SECRET_KINDS]
     # Pattern hits compare by value (path, kind, hash of the matched text), as multisets and
     # without line numbers: a moved fixture is fine, a replaced or duplicated value is not.
-    before = Counter(_value_key(f) for f in base if f.kind not in _KNOWN_SECRET_KINDS)
-    after = Counter(_value_key(f) for f in final if f.kind not in _KNOWN_SECRET_KINDS)
-    added = sorted((key, n - before[key]) for key, n in after.items() if n > before[key])
+    added = _new_values(base, final, None, exclude=_KNOWN_SECRET_KINDS | ID_KINDS)
+    new_ids = _new_values(base, final, ID_KINDS)
+    reasons: list[str] = []
     if always or added:
         shown = [f"{f.path}:{f.line}:{f.kind}" for f in always]
         shown += [f"{path}:{kind} (+{n} new value)" for (path, kind, _), n in added]
         more = f" (+{len(shown) - 10} more)" if len(shown) > 10 else ""
-        raise SecretInTreeError(f"changed files hold a secret: {', '.join(shown[:10])}{more}")
+        reasons.append(f"changed files hold a secret: {', '.join(shown[:10])}{more}")
+    if new_ids:
+        counts: Counter[str] = Counter()
+        for (_, kind, _), n in new_ids:
+            counts[kind] += n
+        tally = ", ".join(f"{kind} x{n}" for kind, n in sorted(counts.items()))
+        reasons.append(f"{ACCOUNT_ID_IN_DIFF}: changed files hold an account identifier ({tally})")
+    if reasons:
+        error = SecretInTreeError if always or added else AccountIdInTreeError
+        raise error("; ".join(reasons))
 
 
-def diff_trees(base_tar: Path | bytes, final_tar: Path | bytes, *, secrets: Sequence[bytes]) -> str:
+def diff_trees(
+    base_tar: Path | bytes,
+    final_tar: Path | bytes,
+    *,
+    secrets: Sequence[bytes],
+    ids: Sequence[bytes],
+) -> str:
     """``git diff --cached --binary`` from the base tree to the final tree, built on the host.
 
     Before the diff is produced, every added or modified file is scanned on raw bytes for
-    ``secrets`` (every form the redactor knows) and token patterns: ``git diff --binary``
-    base85-encodes binaries, so redacting the diff text afterwards cannot work. Patterns
-    count only where the agent added them (see ``_scan_changed``).
+    ``secrets`` (every form the redactor knows), account identifiers (``ids``, the same forms,
+    any case) and token patterns: ``git diff --binary`` base85-encodes binaries, so redacting
+    the diff text afterwards cannot work. Patterns and identifiers count only where the agent
+    added them (see ``_scan_changed``). Both keywords are required, so no caller can forget.
 
     Raises UnsafeTreeError if either tree fails the member checks, SecretInTreeError if a
-    changed file holds a secret.
+    changed file holds a secret (its message also names new identifiers, if any), and
+    AccountIdInTreeError if it holds a new account identifier but no secret.
     """
     config.STAGING.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=config.STAGING, prefix="diff-") as tmp:
@@ -388,7 +439,7 @@ def diff_trees(base_tar: Path | bytes, final_tar: Path | bytes, *, secrets: Sequ
         # reused inode) would look unchanged to the index's stat check.
         git.run("read-tree", "--empty")
         git.run("add", "-A", "-f")
-        _scan_changed(git, tree, Path(tmp), secrets)
+        _scan_changed(git, tree, Path(tmp), secrets, ids)
         diff = git.run("diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD")
     return diff.decode("utf-8", "surrogateescape")
 

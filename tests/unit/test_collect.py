@@ -62,7 +62,7 @@ def test_diff_trees_ignores_dotgit_and_forces_ignored_files(staging: Path) -> No
             "./secret/x.py": b"print(1)\n",
         }
     )
-    diff = diff_trees(BASE, final, secrets=[])
+    diff = diff_trees(BASE, final, secrets=[], ids=[])
     assert "+two" in diff
     assert "new.log" in diff and "+hidden by gitignore" in diff
     assert "secret/x.py" in diff
@@ -71,8 +71,8 @@ def test_diff_trees_ignores_dotgit_and_forces_ignored_files(staging: Path) -> No
 
 def test_diff_trees_deletion_and_no_change() -> None:
     base = make_tar({"./a.txt": b"one\n", "./b.txt": b"gone\n"})
-    assert diff_trees(base, base, secrets=[]) == ""
-    diff = diff_trees(base, make_tar({"./a.txt": b"one\n"}), secrets=[])
+    assert diff_trees(base, base, secrets=[], ids=[]) == ""
+    diff = diff_trees(base, make_tar({"./a.txt": b"one\n"}), secrets=[], ids=[])
     assert "deleted file" in diff and "b.txt" in diff
 
 
@@ -80,7 +80,7 @@ def test_diff_trees_accepts_tar_files(tmp_path: Path) -> None:
     base, final = tmp_path / "base.tar", tmp_path / "final.tar"
     base.write_bytes(BASE)
     final.write_bytes(make_tar({"./a.txt": b"two\n", "./.gitignore": b"*.log\nsecret/\n"}))
-    assert "+two" in diff_trees(base, final, secrets=[])
+    assert "+two" in diff_trees(base, final, secrets=[], ids=[])
 
 
 def test_diff_trees_detects_same_size_same_mtime_edit() -> None:
@@ -88,21 +88,21 @@ def test_diff_trees_detects_same_size_same_mtime_edit() -> None:
     # so a stat-only check would call it unchanged.
     base = make_tar({"./a.txt": b"one\n"})
     final = make_tar({"./a.txt": b"two\n"})
-    diff = diff_trees(base, final, secrets=[])
+    diff = diff_trees(base, final, secrets=[], ids=[])
     assert "-one" in diff and "+two" in diff
 
 
 def test_diff_trees_ignores_tree_gitattributes() -> None:
     base = make_tar({"./a.txt": b"x\r\n"})
     final = make_tar({"./a.txt": b"x\r\ny\r\n", "./.gitattributes": b"* text=auto eol=lf\n"})
-    diff = diff_trees(base, final, secrets=[])
+    diff = diff_trees(base, final, secrets=[], ids=[])
     assert "+y\r\n" in diff
 
 
 def test_diff_trees_binary_files_use_binary_patch() -> None:
     base = make_tar({"./a.bin": b"\x00\x01\x02"})
     final = make_tar({"./a.bin": b"\x00\x01\x03\xff"})
-    assert "GIT binary patch" in diff_trees(base, final, secrets=[])
+    assert "GIT binary patch" in diff_trees(base, final, secrets=[], ids=[])
 
 
 @pytest.mark.parametrize(
@@ -125,7 +125,7 @@ def test_diff_trees_binary_files_use_binary_patch() -> None:
 def test_rejects_git_metadata_members(name: str) -> None:
     final = make_tar({"./a.txt": b"one\n", name: b"[core]\n"})
     with pytest.raises(UnsafeTreeError, match="git metadata"):
-        diff_trees(BASE, final, secrets=[])
+        diff_trees(BASE, final, secrets=[], ids=[])
 
 
 def test_normal_dot_files_still_extract() -> None:
@@ -139,7 +139,7 @@ def test_normal_dot_files_still_extract() -> None:
             "./.gitx": b"z\n",
         }
     )
-    diff = diff_trees(BASE, final, secrets=[])
+    diff = diff_trees(BASE, final, secrets=[], ids=[])
     for path in (".github/workflows/ci.yml", ".gitmodules.txt", "git/x.py", ".gitx"):
         assert path in diff
 
@@ -199,7 +199,7 @@ def test_diff_trees_with_hook_member_rejected_and_never_runs(tmp_path: Path) -> 
     hook = f"#!/bin/sh\ntouch {sentinel}\n".encode()
     final = make_tar({"./a.txt": b"two\n", "./.GIT/hooks/post-commit": hook}, mode=0o755)
     with pytest.raises(UnsafeTreeError):
-        diff_trees(BASE, final, secrets=[])
+        diff_trees(BASE, final, secrets=[], ids=[])
     assert not sentinel.exists()
 
 
@@ -212,7 +212,7 @@ def test_every_host_git_call_is_hardened(monkeypatch: pytest.MonkeyPatch) -> Non
         return real(argv, **kwargs)
 
     monkeypatch.setattr(collect.subprocess, "run", spy)
-    diff_trees(BASE, make_tar({"./a.txt": b"two\n"}), secrets=[])
+    diff_trees(BASE, make_tar({"./a.txt": b"two\n"}), secrets=[], ids=[])
     git_calls = [(argv, kw) for argv, kw in calls if argv and argv[0] == "git"]
     assert git_calls
     for argv, kwargs in git_calls:
@@ -232,7 +232,7 @@ def test_extraction_uses_data_filter(monkeypatch: pytest.MonkeyPatch) -> None:
         real(self, *args, **kwargs)
 
     monkeypatch.setattr(tarfile.TarFile, "extractall", spy)
-    diff_trees(BASE, make_tar({"./a.txt": b"two\n"}), secrets=[])
+    diff_trees(BASE, make_tar({"./a.txt": b"two\n"}), secrets=[], ids=[])
     assert filters and all(f == "data" for f in filters)
 
 
@@ -251,34 +251,36 @@ def test_rejects_links_outside_tree(
 ) -> None:
     final = make_tar({"./a.txt": b"one\n"}, links=links, hardlinks=hardlinks)
     with pytest.raises(UnsafeTreeError, match="link"):
-        diff_trees(BASE, final, secrets=[])
+        diff_trees(BASE, final, secrets=[], ids=[])
 
 
 def test_link_inside_tree_allowed() -> None:
     final = make_tar(
         {"./a.txt": b"one\n", "./.gitignore": b"*.log\nsecret/\n"}, links={"./l": "a.txt"}
     )
-    assert "new file mode 120000" in diff_trees(BASE, final, secrets=[])
+    assert "new file mode 120000" in diff_trees(BASE, final, secrets=[], ids=[])
 
 
 def test_rejects_path_escape() -> None:
     with pytest.raises(UnsafeTreeError):
-        diff_trees(BASE, make_tar({"../escape.txt": b"x\n"}), secrets=[])
+        diff_trees(BASE, make_tar({"../escape.txt": b"x\n"}), secrets=[], ids=[])
     with pytest.raises(UnsafeTreeError):
-        diff_trees(BASE, make_tar({"/abs.txt": b"x\n"}), secrets=[])
+        diff_trees(BASE, make_tar({"/abs.txt": b"x\n"}), secrets=[], ids=[])
 
 
 def test_rejects_tree_over_size_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "MAX_TREE_BYTES", 10)
     with pytest.raises(UnsafeTreeError, match=r"exceeds .* bytes"):
-        diff_trees(make_tar({"./a.txt": b"x"}), make_tar({"./a.txt": b"y" * 20}), secrets=[])
+        diff_trees(
+            make_tar({"./a.txt": b"x"}), make_tar({"./a.txt": b"y" * 20}), secrets=[], ids=[]
+        )
 
 
 def test_rejects_tree_over_member_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "MAX_TREE_MEMBERS", 3)
     many = make_tar({f"./f{i}.txt": b"x" for i in range(5)})
     with pytest.raises(UnsafeTreeError, match="more than 3 members"):
-        diff_trees(make_tar({"./a.txt": b"x"}), many, secrets=[])
+        diff_trees(make_tar({"./a.txt": b"x"}), many, secrets=[], ids=[])
 
 
 def test_stream_to_file_caps_bytes(tmp_path: Path) -> None:
@@ -355,7 +357,7 @@ PYC_WITH_TOKEN = b"\x00\x01\x02\x03" + FAKE_OAUTH.encode() + b"\x00" * 64
 def test_token_in_binary_file_voids_the_diff() -> None:
     final = make_tar({"./a.txt": b"one\n", "./__pycache__/m.cpython-312.pyc": PYC_WITH_TOKEN})
     with pytest.raises(collect.SecretInTreeError) as caught:
-        diff_trees(BASE, final, secrets=[FAKE_OAUTH.encode()])
+        diff_trees(BASE, final, secrets=[FAKE_OAUTH.encode()], ids=[])
     message = str(caught.value)
     assert "__pycache__/m.cpython-312.pyc" in message and "secret" in message
     assert FAKE_OAUTH not in message
@@ -365,20 +367,20 @@ def test_opaque_secret_in_binary_voids_even_without_a_pattern() -> None:
     opaque = "c" + pysecrets.token_urlsafe(45)[:59]
     final = make_tar({"./a.txt": b"one\n", "./cache.bin": b"\xff\xfe" + opaque.encode() + b"\x00"})
     with pytest.raises(collect.SecretInTreeError):
-        diff_trees(BASE, final, secrets=[opaque.encode()])
-    assert "cache.bin" in diff_trees(BASE, final, secrets=[]), "no known secret, no pattern"
+        diff_trees(BASE, final, secrets=[opaque.encode()], ids=[])
+    assert "cache.bin" in diff_trees(BASE, final, secrets=[], ids=[]), "no known secret, no pattern"
 
 
 def test_token_pattern_in_changed_text_file_voids_the_diff() -> None:
     final = make_tar({"./a.txt": b"one\n", "./leak.txt": f"token={FAKE_OAUTH}\n".encode()})
     with pytest.raises(collect.SecretInTreeError, match=r"leak\.txt"):
-        diff_trees(BASE, final, secrets=[])
+        diff_trees(BASE, final, secrets=[], ids=[])
 
 
 def test_file_named_after_the_token_voids_without_leaking_it() -> None:
     final = make_tar({"./a.txt": b"one\n", f"./cred-{FAKE_OAUTH}.txt": b"x\n"})
     with pytest.raises(collect.SecretInTreeError) as caught:
-        diff_trees(BASE, final, secrets=[FAKE_OAUTH.encode()])
+        diff_trees(BASE, final, secrets=[FAKE_OAUTH.encode()], ids=[])
     assert FAKE_OAUTH not in str(caught.value) and "name:" in str(caught.value)
 
 
@@ -386,13 +388,13 @@ def test_untouched_token_fixture_does_not_void() -> None:
     fixture = f"TOKEN = '{fake_jwt()}'\n".encode()
     base = make_tar({"./a.txt": b"one\n", "./tests/fixtures/jwt.py": fixture})
     final = make_tar({"./a.txt": b"two\n", "./tests/fixtures/jwt.py": fixture})
-    diff = diff_trees(base, final, secrets=[])
+    diff = diff_trees(base, final, secrets=[], ids=[])
     assert "+two" in diff and "jwt.py" not in diff
 
 
 def test_deleting_a_file_that_held_a_token_does_not_void() -> None:
     base = make_tar({"./a.txt": b"one\n", "./old.txt": f"{FAKE_OAUTH}\n".encode()})
-    diff = diff_trees(base, make_tar({"./a.txt": b"one\n"}), secrets=[FAKE_OAUTH.encode()])
+    diff = diff_trees(base, make_tar({"./a.txt": b"one\n"}), secrets=[FAKE_OAUTH.encode()], ids=[])
     assert "deleted file mode" in diff
 
 
@@ -423,7 +425,7 @@ def test_existing_pattern_fixture_plus_unrelated_edit_does_not_void() -> None:
     final = make_tar(
         {"./a.txt": b"one\n", "./tests/aws_fixture.py": (fixture + "X = 2\n").encode()}
     )
-    diff = diff_trees(base, final, secrets=[])
+    diff = diff_trees(base, final, secrets=[], ids=[])
     assert "+X = 2" in diff
 
 
@@ -433,10 +435,10 @@ def test_agent_adding_a_new_pattern_hit_voids() -> None:
     grown = fixture + f'OTHER = "{_akia()}"\n'
     final = make_tar({"./a.txt": b"one\n", "./tests/aws_fixture.py": grown.encode()})
     with pytest.raises(collect.SecretInTreeError, match="gitleaks:aws-access-token"):
-        diff_trees(base, final, secrets=[])
+        diff_trees(base, final, secrets=[], ids=[])
     new_file = make_tar({"./a.txt": b"one\n", "./new.py": f'K = "{_akia()}"\n'.encode()})
     with pytest.raises(collect.SecretInTreeError, match=r"new\.py"):
-        diff_trees(BASE, new_file, secrets=[])
+        diff_trees(BASE, new_file, secrets=[], ids=[])
 
 
 def test_known_secret_always_voids_even_where_base_had_patterns() -> None:
@@ -447,12 +449,12 @@ def test_known_secret_always_voids_even_where_base_had_patterns() -> None:
         {"./a.txt": b"one\n", "./tests/fx.py": (fixture + f"T = '{opaque}'\n").encode()}
     )
     with pytest.raises(collect.SecretInTreeError, match="secret"):
-        diff_trees(base, final, secrets=[opaque.encode()])
+        diff_trees(base, final, secrets=[opaque.encode()], ids=[])
     # The real token already in the base file still voids once the file changes.
     held = make_tar({"./a.txt": b"one\n", "./cfg.txt": f"{FAKE_OAUTH}\n".encode()})
     edited = make_tar({"./a.txt": b"one\n", "./cfg.txt": f"{FAKE_OAUTH}\nmore\n".encode()})
     with pytest.raises(collect.SecretInTreeError):
-        diff_trees(held, edited, secrets=[FAKE_OAUTH.encode()])
+        diff_trees(held, edited, secrets=[FAKE_OAUTH.encode()], ids=[])
 
 
 def test_gitleaks_allow_comment_does_not_hide_an_added_key() -> None:
@@ -460,7 +462,7 @@ def test_gitleaks_allow_comment_does_not_hide_an_added_key() -> None:
         {"./a.txt": b"one\n", "./k.py": f'K = "{_akia()}"  # gitleaks:allow\n'.encode()}
     )
     with pytest.raises(collect.SecretInTreeError, match="aws-access-token"):
-        diff_trees(BASE, final, secrets=[])
+        diff_trees(BASE, final, secrets=[], ids=[])
 
 
 # --- Fix round 2 (N2, refined): compare value fingerprints, not counts ---
@@ -471,7 +473,7 @@ def test_replacing_a_fixture_key_with_a_different_key_voids() -> None:
     base = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{old}"\n'.encode()})
     final = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{new}"\n'.encode()})
     with pytest.raises(collect.SecretInTreeError, match="aws-access-token") as caught:
-        diff_trees(base, final, secrets=[])
+        diff_trees(base, final, secrets=[], ids=[])
     assert old not in str(caught.value) and new not in str(caught.value)
 
 
@@ -479,7 +481,7 @@ def test_moving_a_fixture_key_to_another_line_does_not_void() -> None:
     key = _akia()
     base = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{key}"\nX = 1\n'.encode()})
     final = make_tar({"./a.txt": b"one\n", "./fx.py": f'X = 1\n\n\nKEY = "{key}"\n'.encode()})
-    assert "fx.py" in diff_trees(base, final, secrets=[])
+    assert "fx.py" in diff_trees(base, final, secrets=[], ids=[])
 
 
 def test_adding_a_second_copy_of_a_fixture_key_voids() -> None:
@@ -487,7 +489,7 @@ def test_adding_a_second_copy_of_a_fixture_key_voids() -> None:
     base = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{key}"\n'.encode()})
     final = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{key}"\nCOPY = "{key}"\n'.encode()})
     with pytest.raises(collect.SecretInTreeError, match="aws-access-token"):
-        diff_trees(base, final, secrets=[])
+        diff_trees(base, final, secrets=[], ids=[])
 
 
 # --- Fix round 3: findings are a true multiset ---
@@ -498,9 +500,108 @@ def test_same_line_duplicate_of_a_fixture_value_voids() -> None:
     base = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{key}"\n'.encode()})
     final = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{key}"; COPY = "{key}"\n'.encode()})
     with pytest.raises(collect.SecretInTreeError, match="aws-access-token"):
-        diff_trees(base, final, secrets=[])
+        diff_trees(base, final, secrets=[], ids=[])
     oat = "sk-ant-" + "oat01-" + pysecrets.token_urlsafe(40)
     base = make_tar({"./a.txt": b"one\n", "./fx.py": f'T = "{oat}"\n'.encode()})
     final = make_tar({"./a.txt": b"one\n", "./fx.py": f'T = "{oat}" + "{oat}"\n'.encode()})
     with pytest.raises(collect.SecretInTreeError, match="anthropic-oauth"):
-        diff_trees(base, final, secrets=[])
+        diff_trees(base, final, secrets=[], ids=[])
+
+
+# --- Fix round 4: an account identifier the agent adds to a changed file voids the diff ---
+
+import json  # noqa: E402
+
+from tests.unit.tokens import FAKE_ACCOUNT_UUID, FAKE_EMAIL  # noqa: E402
+
+IDS = [FAKE_EMAIL.encode(), FAKE_ACCOUNT_UUID.encode()]
+ACCOUNT_VOID = "account_id_in_diff: changed files hold an account identifier"
+
+
+def _account_json(email: str = FAKE_EMAIL) -> bytes:
+    return json.dumps({"emailAddress": email, "accountUuid": FAKE_ACCOUNT_UUID}).encode() + b"\n"
+
+
+def test_account_ids_in_a_changed_json_file_void_the_diff() -> None:
+    final = make_tar({"./a.txt": b"one\n", "./config/account.json": _account_json()})
+    with pytest.raises(collect.AccountIdInTreeError) as caught:
+        diff_trees(BASE, final, secrets=[], ids=IDS)
+    # Kinds and counts only: no path, no value.
+    assert str(caught.value) == f"{ACCOUNT_VOID} (account_id x2)"
+
+
+def test_upper_case_account_email_voids_the_diff() -> None:
+    final = make_tar({"./a.txt": b"one\n", "./who.json": _account_json(FAKE_EMAIL.upper())})
+    with pytest.raises(collect.AccountIdInTreeError, match=r"\(account_id x2\)"):
+        diff_trees(BASE, final, secrets=[], ids=IDS)
+
+
+def test_account_email_in_an_untouched_base_file_gives_no_hit() -> None:
+    authors = f"Owner <{FAKE_EMAIL}>\n".encode()
+    base = make_tar({"./a.txt": b"one\n", "./AUTHORS": authors})
+    final = make_tar({"./a.txt": b"two\n", "./AUTHORS": authors})
+    diff = diff_trees(base, final, secrets=[], ids=IDS)
+    assert "+two" in diff and "AUTHORS" not in diff
+
+
+def _package(email: str, v: int = 1, moved: bool = False) -> str:
+    if moved:
+        return f'{{\n  "v": {v},\n\n  "maintainer": "{email}"\n}}\n'
+    return f'{{\n  "maintainer": "{email}",\n  "v": {v}\n}}\n'
+
+
+@pytest.mark.parametrize(
+    "after",
+    [_package(FAKE_EMAIL, v=2), _package(FAKE_EMAIL, moved=True), _package(FAKE_EMAIL.upper())],
+    ids=["unrelated edit", "moved line", "case changed (the same identifier)"],
+)
+def test_account_email_already_in_a_changed_file_is_not_a_new_hit(after: str) -> None:
+    base = make_tar({"./a.txt": b"one\n", "./package.json": _package(FAKE_EMAIL).encode()})
+    final = make_tar({"./a.txt": b"one\n", "./package.json": after.encode()})
+    assert "package.json" in diff_trees(base, final, secrets=[], ids=IDS)
+
+
+def test_a_new_copy_of_a_base_account_email_voids() -> None:
+    base = make_tar({"./a.txt": b"one\n", "./AUTHORS": f"{FAKE_EMAIL}\n".encode()})
+    twice = make_tar({"./a.txt": b"one\n", "./AUTHORS": f"{FAKE_EMAIL}\n{FAKE_EMAIL}\n".encode()})
+    with pytest.raises(collect.AccountIdInTreeError, match=r"\(account_id x1\)"):
+        diff_trees(base, twice, secrets=[], ids=IDS)
+    elsewhere = make_tar(
+        {"./a.txt": f"{FAKE_EMAIL}\n".encode(), "./AUTHORS": f"{FAKE_EMAIL}\n".encode()}
+    )
+    with pytest.raises(collect.AccountIdInTreeError, match=r"\(account_id x1\)"):
+        diff_trees(base, elsewhere, secrets=[], ids=IDS)
+
+
+def test_an_unrelated_repo_email_key_is_kept() -> None:
+    package = {"name": "x", "author": {"email": "someone@else.test"}, "user_id": "u-123456789"}
+    final = make_tar({"./a.txt": b"one\n", "./package.json": json.dumps(package).encode()})
+    assert "someone@else.test" in diff_trees(BASE, final, secrets=[], ids=IDS)
+
+
+def test_account_uuid_in_a_new_file_name_voids_without_naming_it() -> None:
+    final = make_tar({"./a.txt": b"one\n", f"./cache/{FAKE_ACCOUNT_UUID}.json": b"{}\n"})
+    with pytest.raises(collect.AccountIdInTreeError) as caught:
+        diff_trees(BASE, final, secrets=[], ids=IDS)
+    assert str(caught.value) == f"{ACCOUNT_VOID} (name:account_id x1)"
+
+
+def test_a_secret_and_an_account_id_give_both_reasons() -> None:
+    final = make_tar(
+        {
+            "./a.txt": b"one\n",
+            "./leak.txt": f"{FAKE_OAUTH}\n".encode(),
+            "./who.json": _account_json(),
+        }
+    )
+    with pytest.raises(collect.SecretInTreeError) as caught:
+        diff_trees(BASE, final, secrets=[FAKE_OAUTH.encode()], ids=IDS)
+    message = str(caught.value)
+    assert message.startswith("changed files hold a secret: leak.txt:1:secret")
+    assert message.endswith(f"; {ACCOUNT_VOID} (account_id x2)")
+    assert FAKE_EMAIL not in message and FAKE_OAUTH not in message
+
+
+def test_diff_trees_requires_the_ids_argument() -> None:
+    with pytest.raises(TypeError):
+        diff_trees(BASE, BASE, secrets=[])  # type: ignore[call-arg]

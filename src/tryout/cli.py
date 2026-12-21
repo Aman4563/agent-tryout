@@ -11,7 +11,7 @@ from typing import Annotated
 import typer
 
 from tryout.secrets import keychain
-from tryout.secrets.redact import scan_tree, secret_values
+from tryout.secrets.redact import account_ids, scan_tree, secret_values
 
 app = typer.Typer(
     name="tryout",
@@ -99,16 +99,20 @@ def secrets_scan(
         bool, typer.Option("--keychain/--no-keychain", help="Also look for stored values.")
     ] = True,
 ) -> None:
-    """Scan a tree for stored credentials and token patterns; exit 1 on any finding."""
+    """Scan a tree for stored credentials, their accounts' identifiers and token patterns;
+    exit 1 on any finding."""
     known: list[bytes] = []
+    ids: list[bytes] = []
     if use_keychain:
         if sys.platform != "darwin":
             typer.echo("Keychain unavailable; scanning for patterns only", err=True)
         else:
             for name, cli in keychain.NAME_CLI.items():
                 if keychain.has(name):
-                    known += secret_values(keychain.get(name), cli)
-    findings = scan_tree(path, known)
+                    blob = keychain.get(name)
+                    known += secret_values(blob, cli)
+                    ids += account_ids(blob, credential=True)
+    findings = scan_tree(path, known, ids=ids)
     for finding in findings:
         typer.echo(f"{finding.path}:{finding.line}:{finding.kind}")
     raise typer.Exit(1 if findings else 0)

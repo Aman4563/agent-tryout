@@ -150,7 +150,7 @@ def test_a_crash_while_redacting_purges_the_staging_folder(
 
     _isolated(tmp_path, monkeypatch)
 
-    def crash(staging: Path, known: list[bytes]) -> None:
+    def crash(staging: Path, known: list[bytes], **kwargs: object) -> None:
         raise RuntimeError("gitleaks crashed")
 
     monkeypatch.setattr(spike, "_redact_and_scan", crash)
@@ -199,3 +199,45 @@ def test_an_unexpected_diff_failure_voids_the_run_and_keeps_the_evidence(
     assert not list(folder.glob("*.tar")), "the unredacted tars are purged"
     assert (folder / "native.ndjson").stat().st_size > 0, "the redacted trajectory is kept"
     assert FAKE_OAUTH.encode() not in (folder / "native.ndjson").read_bytes()
+
+
+# --- Fix round 4: an account identifier written to the workspace (synthetic values only) ---
+
+
+@pytest.mark.parametrize("source", ["session file", "credential file"])
+def test_account_id_written_to_the_workspace_voids_the_run_and_keeps_the_trajectory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    from tests.unit.tokens import FAKE_ACCOUNT_UUID, FAKE_EMAIL, fake_account_blob
+    from tryout.agents import fake
+
+    _isolated(tmp_path, monkeypatch)
+    override = {"TRYOUT_FAKE_TOKEN": FAKE_OAUTH}
+    if source == "credential file":
+        # The identifiers come only from the injected credential file (source i); the fake
+        # copies them from it and caches nothing in its session folder.
+        decision = fake.FakeAdapter.decision
+        rel = ".fake/credentials.json"
+
+        def file_auth(self: fake.FakeAdapter) -> object:
+            d = decision(self)
+            auth = d.auth.model_copy(update={"kind": "file", "env_name": None, "file_rel": rel})
+            return d.model_copy(update={"auth": auth})
+
+        monkeypatch.setattr(fake.FakeAdapter, "decision", file_auth)
+        override = {rel: fake_account_blob().decode()}
+    folder = run_spike("fake", "trivial", "enforce", record=True, model="leak-account-id",
+                       secret_override=override, fixtures_root=tmp_path / "fixtures")  # fmt: skip
+    meta = json.loads((folder / "meta.json").read_text())
+    assert meta["void_reason"] == (
+        "account_id_in_diff: changed files hold an account identifier (account_id x2)"
+    )
+    assert not (folder / "agent.diff").exists(), "the diff is dropped, not redacted"
+    native = (folder / "native.ndjson").read_text()
+    assert "Signed in as [REDACTED:account_id] ([REDACTED:account_id])" in native
+    every_byte = b"".join(p.read_bytes() for p in folder.rglob("*") if p.is_file()).lower()
+    assert FAKE_EMAIL.encode() not in every_byte
+    assert FAKE_ACCOUNT_UUID.encode() not in every_byte
+    assert FAKE_OAUTH.encode() not in every_byte
+    cached = [p.name for p in (folder / "session").rglob("account.json")]
+    assert cached == (["account.json"] if source == "session file" else [])

@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+import json
+
 FAKE_OAUTH = "sk-ant-" + "oat01-" + "Q" * 48
+
+# Synthetic account identifiers, never a real account's: an address on the reserved .test
+# domain and made-up UUIDs.
+FAKE_EMAIL = "owner@example.test"
+FAKE_ACCOUNT_UUID = "5f0c1a2b-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+FAKE_ORG_UUID = "9e8d7c6b-5a49-4382-a716-f5e4d3c2b1a0"
 
 
 def fake_jwt() -> str:
@@ -11,3 +19,22 @@ def fake_jwt() -> str:
 
 def fake_bearer_value() -> str:
     return "abc." + "Z" * 30
+
+
+def fake_account_blob() -> bytes:
+    """A credential file shaped like a CLI's OAuth store, holding synthetic values only."""
+    return json.dumps(
+        {
+            "claudeAiOauth": {
+                "accessToken": FAKE_OAUTH,
+                "scopes": ["user:inference"],
+                "subscriptionType": "max",
+            },
+            "oauthAccount": {
+                "emailAddress": FAKE_EMAIL,
+                "accountUuid": FAKE_ACCOUNT_UUID,
+                "organizationUuid": FAKE_ORG_UUID,
+                "organizationRole": "admin",
+            },
+        }
+    ).encode()
