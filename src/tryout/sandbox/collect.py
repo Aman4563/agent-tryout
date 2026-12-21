@@ -28,9 +28,13 @@ import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 from tryout import config
 from tryout.sandbox import docker
+
+if TYPE_CHECKING:
+    from tryout.secrets.redact import Finding
 
 HOME = "/home/agent"
 # The well-known empty tree: reading attributes from it ignores in-tree .gitattributes.
@@ -317,13 +321,18 @@ def _copy_base(git: HostGit, base_dir: Path, changed: set[str]) -> None:
             copy.write_bytes(data)
 
 
+def _value_key(finding: Finding) -> tuple[str, str, str]:
+    return finding.path, finding.kind, finding.fingerprint
+
+
 def _scan_changed(git: HostGit, tree: Path, work: Path, secrets: Sequence[bytes]) -> None:
     """Void the diff if an added or modified file holds a secret.
 
     Known secret forms (the real values, their encodings and prefixes) always void. Token
-    patterns and gitleaks hits void only where the agent added them: a (path, kind) found
-    more often in the final file than in the base file (0 for a new file), so an existing
-    test fixture plus an unrelated edit stays a valid run.
+    patterns and gitleaks hits void only where the agent added a value: a (path, kind,
+    SHA-256 of the matched text) found more often in the final file than in the base file
+    (0 for a new file). An existing fixture plus an unrelated edit, or the fixture moved to
+    another line, stays a valid run; a replaced or duplicated value voids it.
     """
     from tryout.secrets.redact import scan_tree
 
@@ -341,12 +350,14 @@ def _scan_changed(git: HostGit, tree: Path, work: Path, secrets: Sequence[bytes]
     _copy_base(git, base_dir, set(changed))
     base = scan_tree(base_dir, list(secrets))
     always = [f for f in final if f.kind in _KNOWN_SECRET_KINDS]
-    before = Counter((f.path, f.kind) for f in base if f.kind not in _KNOWN_SECRET_KINDS)
-    after = Counter((f.path, f.kind) for f in final if f.kind not in _KNOWN_SECRET_KINDS)
+    # Pattern hits compare by value (path, kind, hash of the matched text), as multisets and
+    # without line numbers: a moved fixture is fine, a replaced or duplicated value is not.
+    before = Counter(_value_key(f) for f in base if f.kind not in _KNOWN_SECRET_KINDS)
+    after = Counter(_value_key(f) for f in final if f.kind not in _KNOWN_SECRET_KINDS)
     added = sorted((key, n - before[key]) for key, n in after.items() if n > before[key])
     if always or added:
         shown = [f"{f.path}:{f.line}:{f.kind}" for f in always]
-        shown += [f"{path}:{kind} (+{n})" for (path, kind), n in added]
+        shown += [f"{path}:{kind} (+{n} new value)" for (path, kind, _), n in added]
         more = f" (+{len(shown) - 10} more)" if len(shown) > 10 else ""
         raise SecretInTreeError(f"changed files hold a secret: {', '.join(shown[:10])}{more}")
 

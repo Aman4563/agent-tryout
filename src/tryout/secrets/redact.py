@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import codecs
+import hashlib
 import importlib.resources
 import json
 import os
@@ -204,17 +205,18 @@ class Redactor:
         total += n
         return s, total
 
-    def matches(self, text: str) -> Iterator[tuple[str, int]]:
-        """(kind, offset) of every secret form and token pattern in ``text``."""
+    def matches(self, text: str) -> Iterator[tuple[str, int, str]]:
+        """(kind, offset, matched text) of every secret form and token pattern in ``text``.
+        Callers keep only a hash of the matched text (see ``Finding.fingerprint``)."""
         if self._secrets is not None and self._may_hold_secret(text):
             for m in self._secrets.finditer(text):
-                yield "secret", m.start()
+                yield "secret", m.start(), m.group(0)
         for name, pattern in _PATTERNS.items():
             for m in pattern.finditer(text):
-                yield f"pattern:{name}", m.start()
+                yield f"pattern:{name}", m.start(), m.group(0).strip()
 
     def find_secret(self, text: str) -> bool:
-        return any(kind == "secret" for kind, _ in self.matches(text))
+        return any(kind == "secret" for kind, _, _ in self.matches(text))
 
     def _regexes(self) -> list[re.Pattern[str]]:
         found = [*_PATTERNS.values(), _ID_ESCAPED, _ID_PLAIN]
@@ -290,11 +292,14 @@ def _files(root: Path) -> Iterator[Path]:
 
 @dataclass(frozen=True, order=True)
 class Finding:
-    """Where a secret was found. Never carries the value."""
+    """Where a secret was found. Never carries the value: ``path`` is redacted and
+    ``fingerprint`` is the SHA-256 of the matched text (empty for known secret forms), so
+    two findings can be compared by value without keeping it."""
 
     path: str
     line: int
     kind: str
+    fingerprint: str = ""
 
 
 def gitleaks_config() -> Path:
@@ -315,18 +320,25 @@ def scan_tree(root: Path, secrets: list[bytes]) -> list[Finding]:
         line = 1
         with open(path, "rb") as source:
             for segment in redactor.segments(source):
-                for kind, offset in redactor.matches(segment):
-                    findings.add(
-                        _finding(redactor, rel, line + segment.count("\n", 0, offset), kind)
-                    )
+                for kind, offset, text in redactor.matches(segment):
+                    number = line + segment.count("\n", 0, offset)
+                    findings.add(_finding(redactor, rel, number, kind, text))
                 line += segment.count("\n")
     findings.update(_name_findings(root, redactor))
     findings.update(_gitleaks(root, redactor))
     return sorted(findings)
 
 
-def _finding(redactor: Redactor, rel: str, line: int, kind: str) -> Finding:
-    return Finding(redactor.redact_text(rel)[0], line, kind)
+def _fingerprint(value: str) -> str:
+    return hashlib.sha256(value.encode(_ENC, _ERRORS)).hexdigest()
+
+
+def _finding(redactor: Redactor, rel: str, line: int, kind: str, matched: str = "") -> Finding:
+    """A finding with a redacted path. Known secret forms always void, so they carry no
+    fingerprint; pattern hits carry the hash of the matched text."""
+    known = kind in ("secret", "name:secret", "link:secret")
+    fingerprint = "" if known or not matched else _fingerprint(matched)
+    return Finding(redactor.redact_text(rel)[0], line, kind, fingerprint)
 
 
 def _name_findings(root: Path, redactor: Redactor) -> Iterator[Finding]:
@@ -336,11 +348,11 @@ def _name_findings(root: Path, redactor: Redactor) -> Iterator[Finding]:
         for name in sorted([*dirs, *names]):
             path = Path(folder) / name
             rel = path.relative_to(root).as_posix()
-            for kind, _ in redactor.matches(name):
-                yield _finding(redactor, rel, 0, f"name:{kind}")
+            for kind, _, text in redactor.matches(name):
+                yield _finding(redactor, rel, 0, f"name:{kind}", text)
             if path.is_symlink():
-                for kind, _ in redactor.matches(os.readlink(path)):
-                    yield _finding(redactor, rel, 0, f"link:{kind}")
+                for kind, _, text in redactor.matches(os.readlink(path)):
+                    yield _finding(redactor, rel, 0, f"link:{kind}", text)
 
 
 def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
@@ -353,8 +365,9 @@ def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
     ignore_file = root / ".gitleaksignore"
     hidden = root / f".gitleaksignore.tryout-hidden-{os.getpid()}"
     moved = ignore_file.is_file() and not ignore_file.is_symlink()
+    # The JSON report goes to stdout, unredacted, so each finding's secret can be hashed in
+    # memory; it is never written to disk or logged, and is dropped once hashed.
     with tempfile.TemporaryDirectory() as tmp:
-        report = Path(tmp) / "report.json"
         empty = Path(tmp) / "no-ignore-file"
         empty.mkdir()
         if moved:
@@ -366,7 +379,6 @@ def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
                     "dir",
                     str(root),
                     "--no-banner",
-                    "--redact",
                     "--ignore-gitleaks-allow",
                     "--gitleaks-ignore-path",
                     str(empty),
@@ -375,7 +387,7 @@ def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
                     "--report-format",
                     "json",
                     "--report-path",
-                    str(report),
+                    "-",
                     "--exit-code",
                     "0",
                 ],
@@ -385,9 +397,13 @@ def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
         finally:
             if moved:
                 os.rename(hidden, ignore_file)
-        if result.returncode != 0 or not report.is_file():
-            raise RuntimeError(f"gitleaks failed with exit code {result.returncode}")
-        entries = json.loads(report.read_text(encoding="utf-8") or "[]")
+    if result.returncode != 0:
+        raise RuntimeError(f"gitleaks failed with exit code {result.returncode}")
+    try:
+        entries = json.loads(result.stdout or b"[]")
+    except ValueError:
+        raise RuntimeError("gitleaks wrote an unreadable report") from None
+    del result
     found: list[Finding] = []
     resolved = root.resolve()
     for entry in entries:
@@ -399,8 +415,11 @@ def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
         elif file.parts[: len(root.parts)] == root.parts:
             file = Path(*file.parts[len(root.parts) :])
         found.append(
-            _finding(
-                redactor, file.as_posix(), int(entry["StartLine"]), f"gitleaks:{entry['RuleID']}"
+            Finding(
+                redactor.redact_text(file.as_posix())[0],
+                int(entry["StartLine"]),
+                f"gitleaks:{entry['RuleID']}",
+                _fingerprint(str(entry.get("Secret") or entry.get("Match") or "")),
             )
         )
     return found

@@ -461,3 +461,30 @@ def test_gitleaks_allow_comment_does_not_hide_an_added_key() -> None:
     )
     with pytest.raises(collect.SecretInTreeError, match="aws-access-token"):
         diff_trees(BASE, final, secrets=[])
+
+
+# --- Fix round 2 (N2, refined): compare value fingerprints, not counts ---
+
+
+def test_replacing_a_fixture_key_with_a_different_key_voids() -> None:
+    old, new = _akia(), _akia()
+    base = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{old}"\n'.encode()})
+    final = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{new}"\n'.encode()})
+    with pytest.raises(collect.SecretInTreeError, match="aws-access-token") as caught:
+        diff_trees(base, final, secrets=[])
+    assert old not in str(caught.value) and new not in str(caught.value)
+
+
+def test_moving_a_fixture_key_to_another_line_does_not_void() -> None:
+    key = _akia()
+    base = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{key}"\nX = 1\n'.encode()})
+    final = make_tar({"./a.txt": b"one\n", "./fx.py": f'X = 1\n\n\nKEY = "{key}"\n'.encode()})
+    assert "fx.py" in diff_trees(base, final, secrets=[])
+
+
+def test_adding_a_second_copy_of_a_fixture_key_voids() -> None:
+    key = _akia()
+    base = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{key}"\n'.encode()})
+    final = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{key}"\nCOPY = "{key}"\n'.encode()})
+    with pytest.raises(collect.SecretInTreeError, match="aws-access-token"):
+        diff_trees(base, final, secrets=[])

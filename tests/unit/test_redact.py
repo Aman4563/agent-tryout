@@ -407,3 +407,22 @@ def test_secret_values_keeps_unknown_token_named_fields() -> None:
     values = secret_values(blob.encode(), "grok")
     assert hidden.encode() in values
     assert b"supergrok-heavy-tier" not in values
+
+
+def test_findings_carry_a_value_fingerprint_never_the_value(tmp_path: Path) -> None:
+    import hashlib
+
+    key, other = _akia(), _akia()
+    (tmp_path / "a.py").write_text(f'K = "{key}"\nT = "{FAKE_OAUTH}"\n')
+    (tmp_path / "b.py").write_text(f'K = "{other}"\n')
+    findings = scan_tree(tmp_path, [])
+    by_kind = {(f.path, f.kind): f for f in findings}
+    akia_a = by_kind[("a.py", "gitleaks:aws-access-token")]
+    akia_b = by_kind[("b.py", "gitleaks:aws-access-token")]
+    assert akia_a.fingerprint == hashlib.sha256(key.encode()).hexdigest()
+    assert akia_a.fingerprint != akia_b.fingerprint
+    oauth = by_kind[("a.py", "pattern:anthropic-oauth")]
+    assert oauth.fingerprint == hashlib.sha256(FAKE_OAUTH.encode()).hexdigest()
+    for f in findings:
+        text = repr(f)
+        assert key not in text and other not in text and FAKE_OAUTH not in text
