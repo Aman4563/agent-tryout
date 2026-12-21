@@ -2,7 +2,15 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
+from pathlib import Path
+from typing import Annotated
+
 import typer
+
+from tryout.secrets import keychain
+from tryout.secrets.redact import scan_tree, secret_values
 
 app = typer.Typer(
     name="tryout",
@@ -37,7 +45,74 @@ for _name, _summary in (
     ("report", "Build the Markdown and SVG results report."),
     ("status", "Show lanes, progress and ETA for a campaign."),
     ("doctor", "Check the machine and setup before a campaign night."),
-    ("secrets", "Store, check and scan subscription credentials."),
     ("spike", "Run one agent once in the sandbox to record its behaviour."),
 ):
     _stub(_name, _summary)
+
+
+secrets_app = typer.Typer(
+    help="Store, check and scan subscription credentials.", no_args_is_help=True
+)
+app.add_typer(secrets_app, name="secrets")
+
+
+@secrets_app.command("put")
+def secrets_put(
+    name: Annotated[str, typer.Argument(help="Credential name, e.g. claude-oauth-token.")],
+    from_clipboard: Annotated[
+        bool, typer.Option("--from-clipboard", help="Read, then clear, the clipboard.")
+    ] = False,
+    from_file: Annotated[Path | None, typer.Option("--from-file", help="Read a file.")] = None,
+    stdin: Annotated[bool, typer.Option("--stdin", help="Read standard input.")] = False,
+) -> None:
+    """Store a credential in the Keychain. Prints only its name and size."""
+    if [from_clipboard, from_file is not None, stdin].count(True) != 1:
+        typer.echo("choose exactly one of --from-clipboard, --from-file, --stdin", err=True)
+        raise typer.Exit(2)
+    if from_clipboard:
+        data = subprocess.run(["pbpaste"], capture_output=True, check=True).stdout.strip()
+        subprocess.run(["pbcopy"], input=b"", check=True)
+    elif from_file is not None:
+        data = from_file.read_bytes()
+    else:
+        data = typer.get_binary_stream("stdin").read().strip()
+    if not data:
+        typer.echo("nothing to store", err=True)
+        raise typer.Exit(1)
+    keychain.put(name, data)
+    typer.echo(f"stored {name} ({len(data)} bytes)")
+
+
+@secrets_app.command("check")
+def secrets_check() -> None:
+    """Print present or missing for each credential name (never the value)."""
+    for name in keychain.NAMES:
+        typer.echo(f"{name} {'present' if keychain.has(name) else 'missing'}")
+
+
+@secrets_app.command("scan")
+def secrets_scan(
+    path: Annotated[Path, typer.Argument(help="File tree to scan.")],
+    use_keychain: Annotated[
+        bool, typer.Option("--keychain/--no-keychain", help="Also look for stored values.")
+    ] = True,
+) -> None:
+    """Scan a tree for stored credentials and token patterns; exit 1 on any finding."""
+    known: list[bytes] = []
+    if use_keychain:
+        if sys.platform != "darwin":
+            typer.echo("Keychain unavailable; scanning for patterns only", err=True)
+        else:
+            for name in keychain.NAMES:
+                if keychain.has(name):
+                    known += secret_values(keychain.get(name))
+    findings = scan_tree(path, known)
+    for finding in findings:
+        typer.echo(f"{finding.path}:{finding.line}:{finding.kind}")
+    raise typer.Exit(1 if findings else 0)
+
+
+@secrets_app.command("login", context_settings=_PASSTHROUGH)
+def secrets_login(ctx: typer.Context) -> None:
+    """Sign a CLI in inside a login container (reads spike/decisions.json)."""
+    _not_implemented("secrets login")
