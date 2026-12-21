@@ -26,6 +26,9 @@ HOME = "/home/agent"
 WORKSPACE = "/workspace"
 PROXY_URL = "http://egress:3128"
 NO_PROXY = "localhost,127.0.0.1,::1"
+# Both containers on the internal network run with IPv6 off in their network namespace (the
+# internal network has no IPv6 either; this holds even if a Docker version gave it some).
+NO_IPV6 = ["--sysctl", "net.ipv6.conf.all.disable_ipv6=1"]
 HARDENING = [
     "--user",
     "1000:1000",
@@ -127,6 +130,7 @@ class AgentSandbox:
                 self.proxy,
                 *self._label,
                 *EGRESS_LIMITS,
+                *NO_IPV6,
                 "--network",
                 "bridge",
                 "-e",
@@ -163,6 +167,7 @@ class AgentSandbox:
                 self.agent,
                 *self._label,
                 *HARDENING,
+                *NO_IPV6,
                 "--network",
                 self.network,
                 *env_args,

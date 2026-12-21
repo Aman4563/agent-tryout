@@ -86,3 +86,28 @@ def test_start_refuses_an_internal_network_with_a_gateway(monkeypatch: pytest.Mo
         _box().start()
     assert not any(a[:2] == ["run", "-d"] for a in calls), "no container starts"
     assert ["rm", "-f", "agent-unit-1", "egress-unit-1"] in calls
+
+
+def test_both_containers_start_with_ipv6_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(args))
+        if args[:1] == ["logs"]:
+            return subprocess.CompletedProcess(args, 0, b"", b"egress listening\n")
+        if args[:2] == ["network", "inspect"]:
+            return subprocess.CompletedProcess(args, 0, NO_GATEWAY, b"")
+        return subprocess.CompletedProcess(args, 0, b"", b"")
+
+    monkeypatch.setattr(docker, "run", fake_run)
+    monkeypatch.setattr(container, "egress_image", lambda: "egress:x")
+    monkeypatch.setattr(docker, "network_create_internal", lambda name, labels: None)
+    monkeypatch.setattr(container.AgentSandbox, "_wait_for_proxy", lambda self: None)
+    _box().start()
+    started = [a for a in calls if a[:2] == ["run", "-d"]]
+    assert len(started) == 2
+    for argv in started:
+        assert "net.ipv6.conf.all.disable_ipv6=1" in argv, argv[:4]
+        assert argv[argv.index("net.ipv6.conf.all.disable_ipv6=1") - 1] == "--sysctl"
+        image = argv.index("egress:x") if "egress:x" in argv else argv.index("img")
+        assert argv.index("--sysctl") < image, "a docker option, not a container argument"

@@ -227,6 +227,10 @@ def test_agent_has_no_ipv6_address_but_loopback(make_sandbox: SandboxFactory) ->
     lines = sh(box, "cat /proc/net/if_inet6", check=True).stdout.decode().splitlines()
     interfaces = {line.split()[-1] for line in lines if line.strip()}
     assert interfaces <= {"lo"}, lines
+    off = "cat /proc/sys/net/ipv6/conf/all/disable_ipv6 /proc/sys/net/ipv6/conf/eth0/disable_ipv6"
+    assert sh(box, off, check=True).stdout.split() == [b"1", b"1"]
+    proxy = docker.run(["exec", box.proxy, "sh", "-c", off.replace("eth0", "default")])
+    assert proxy.stdout.split() == [b"1", b"1"], "the egress container too"
 
 
 def test_hardening_flags_hold_at_runtime(make_sandbox: SandboxFactory) -> None:

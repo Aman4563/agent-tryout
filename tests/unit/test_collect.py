@@ -488,3 +488,19 @@ def test_adding_a_second_copy_of_a_fixture_key_voids() -> None:
     final = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{key}"\nCOPY = "{key}"\n'.encode()})
     with pytest.raises(collect.SecretInTreeError, match="aws-access-token"):
         diff_trees(base, final, secrets=[])
+
+
+# --- Fix round 3: findings are a true multiset ---
+
+
+def test_same_line_duplicate_of_a_fixture_value_voids() -> None:
+    key = _akia()
+    base = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{key}"\n'.encode()})
+    final = make_tar({"./a.txt": b"one\n", "./fx.py": f'KEY = "{key}"; COPY = "{key}"\n'.encode()})
+    with pytest.raises(collect.SecretInTreeError, match="aws-access-token"):
+        diff_trees(base, final, secrets=[])
+    oat = "sk-ant-" + "oat01-" + pysecrets.token_urlsafe(40)
+    base = make_tar({"./a.txt": b"one\n", "./fx.py": f'T = "{oat}"\n'.encode()})
+    final = make_tar({"./a.txt": b"one\n", "./fx.py": f'T = "{oat}" + "{oat}"\n'.encode()})
+    with pytest.raises(collect.SecretInTreeError, match="anthropic-oauth"):
+        diff_trees(base, final, secrets=[])

@@ -426,3 +426,109 @@ def test_findings_carry_a_value_fingerprint_never_the_value(tmp_path: Path) -> N
     for f in findings:
         text = repr(f)
         assert key not in text and other not in text and FAKE_OAUTH not in text
+
+
+# --- Fix round 3 ---
+
+
+def test_symlinked_gitleaksignore_is_moved_aside_too(tmp_path: Path) -> None:
+    import os
+
+    root = (tmp_path / "tree").resolve()
+    root.mkdir()
+    (root / "a.py").write_text(f'A = "{_akia()}"\n')
+    (root / "ignore.txt").write_text(f"{root}/a.py:aws-access-token:1\na.py:aws-access-token:1\n")
+    os.symlink("ignore.txt", root / ".gitleaksignore")
+    found = {(f.path, f.kind) for f in scan_tree(root, [])}
+    assert ("a.py", "gitleaks:aws-access-token") in found
+    assert (root / ".gitleaksignore").is_symlink(), "restored as it was"
+    assert os.readlink(root / ".gitleaksignore") == "ignore.txt"
+
+
+def test_truncated_known_token_leaves_no_tail() -> None:
+    real = "sk-ant-" + "oat01-" + pysecrets.token_urlsafe(70)
+    # From 33 characters on the token pattern matches the cut token whole; the prefix form
+    # (24 characters) must not eat the pattern's head first and leave the tail behind.
+    for cut in (33, 40, 53, 70):
+        out, _ = Redactor([real.encode()]).redact_text(f'"host":"aaaaaaaaaa{real[:cut]}"')
+        assert real[13:cut] not in out, cut
+        assert real[:24] not in out
+    out, _ = Redactor([real.encode()]).redact_text(f"x {real} y")
+    assert out == "x [REDACTED:secret] y", "a whole known token keeps the secret label"
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "privateKey", "private_key", "secretKey", "secret_key", "sessionKey", "session_key",
+        "accessKey", "access_key", "credential", "credentials", "cookie", "session_cookie",
+        "jwt", "id_jwt",
+    ],
+)  # fmt: skip
+def test_secret_values_fallback_field_names(key: str) -> None:
+    value = _tok()
+    blob = json.dumps({"x": {key: value, "tier": "some-public-tier-name"}}).encode()
+    values = secret_values(blob, "grok")
+    assert value.encode() in values
+    assert b"some-public-tier-name" not in values
+
+
+def test_redactor_without_patterns_keeps_fixtures_and_ids() -> None:
+    text = f'K = "{FAKE_OAUTH}"\n{{"email": "a@b.c"}}\nJ = "{fake_jwt()}"\n'
+    secret = _opaque()
+    redactor = Redactor([secret.encode()], patterns=False)
+    assert redactor.redact_text(text) == (text, 0)
+    out, count = redactor.redact_text(text + secret)
+    assert count == 1 and secret not in out and FAKE_OAUTH in out
+
+
+def _fake_gitleaks(marker: str, line: int) -> Any:
+    """A gitleaks stand-in that reports ``line`` of a.log while ``marker`` is in the file,
+    with values that are not literally in the file (as for a decoded secret)."""
+
+    def hits(root: Path, redactor: Redactor) -> list[Any]:
+        path = root / "a.log"
+        if not path.exists() or marker not in path.read_text():
+            return []
+        finding = redact.Finding("a.log", line, "gitleaks:generic-api-key", "f" * 64)
+        return [redact._Hit(finding, "a.log", ("decoded-not-here", "match-not-here"), (line, line))]
+
+    return hits
+
+
+def test_scrub_falls_back_to_the_reported_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a.log").write_text("keep one\nhas MARK here\nkeep three\n")
+    monkeypatch.setattr(redact, "_gitleaks_hits", _fake_gitleaks("MARK", 2))
+    found, left = redact.scrub_tree(tmp_path, [])
+    assert [f.kind for f in found] == ["gitleaks:generic-api-key"] and left == []
+    assert (tmp_path / "a.log").read_text() == "keep one\n[REDACTED:residue]\nkeep three\n"
+
+
+def test_scrub_stubs_a_file_whose_hit_it_cannot_locate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a.log").write_text("MARK\n")
+    (tmp_path / "b.log").write_text("kept\n")
+    monkeypatch.setattr(redact, "_gitleaks_hits", _fake_gitleaks("MARK", 99))
+    found, left = redact.scrub_tree(tmp_path, [])
+    assert found and left == []
+    assert "MARK" not in (tmp_path / "a.log").read_text()
+    assert (tmp_path / "a.log").read_text().startswith("[REDACTED:residue]")
+    assert (tmp_path / "b.log").read_text() == "kept\n"
+
+
+def test_scrub_leaves_known_forms_for_the_caller_and_exempt_files_alone(tmp_path: Path) -> None:
+    key = _akia()
+    (tmp_path / "agent.diff").write_text(f'+KEY = "{key}"\n')
+    (tmp_path / "log.txt").write_text(f'KEY = "{key}"\n')
+    found, left = redact.scrub_tree(tmp_path, [], exempt=frozenset({"agent.diff"}))
+    assert left == [] and [f.path for f in found] == ["log.txt"]
+    assert key in (tmp_path / "agent.diff").read_text(), "exempt: vetted by diff_trees"
+    assert key not in (tmp_path / "log.txt").read_text()
+    (tmp_path / f"n-{FAKE_OAUTH}").write_text("x\n")
+    before = (tmp_path / "log.txt").read_text()
+    found, left = redact.scrub_tree(tmp_path, [FAKE_OAUTH.encode()])
+    assert [f.kind for f in left] == ["name:secret"]
+    assert (tmp_path / "log.txt").read_text() == before, "nothing touched when a known form is left"

@@ -11,6 +11,7 @@ import json
 import secrets
 import shutil
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Literal
 
@@ -21,7 +22,7 @@ from tryout.sandbox.container import AgentSandbox
 from tryout.sandbox.workspace import populate
 from tryout.schema import AgentConfig
 from tryout.secrets import keychain
-from tryout.secrets.redact import Redactor, scan_tree, secret_values
+from tryout.secrets.redact import Finding, Redactor, scrub_tree, secret_values
 
 Prompt = Literal["trivial", "web", "curl"]
 EgressMode = Literal["log-only", "enforce"]
@@ -117,14 +118,60 @@ def _redacted_failure(exc: BaseException, known: list[bytes]) -> SpikeError:
     return SpikeError(f"spike run failed: {text}")
 
 
-def _redact_and_scan(staging: Path, known: list[bytes]) -> None:
-    """Redact the staging folder, then scan it; any finding deletes it and raises."""
-    Redactor(known).redact_tree(staging)
-    findings = scan_tree(staging, known)
-    if findings:
+DIFF = "agent.diff"
+
+
+def _redact_and_scan(staging: Path, known: list[bytes]) -> list[str]:
+    """Redact the staging folder, scan it, and return void reasons for meta.json.
+
+    A known secret form (an injected credential, its encodings or prefix) that survives
+    redaction deletes the folder and raises. Other hits (gitleaks rules, token patterns) are
+    redacted in place and reported as a void reason, so the evidence is kept.
+
+    ``agent.diff`` gets the known secret forms only: ``diff_trees`` already compared every
+    token-shaped value in the changed files with the base, so a repo fixture in a context or
+    moved line stays byte for byte and the diff still applies.
+    """
+    diff = staging / DIFF
+    Redactor(known).redact_tree(staging, skip=frozenset({diff}))
+    reasons: list[str] = []
+    is_diff = diff.is_file() and not diff.is_symlink()
+    if is_diff and Redactor(known, patterns=False).redact_file(diff):
+        reasons.append(f"{DIFF} held a known secret form, redacted (it may no longer apply)")
+    found, left = scrub_tree(staging, known, exempt=frozenset({DIFF}))
+    if left:
         shutil.rmtree(staging)
-        where = ", ".join(f"{f.path}:{f.line}:{f.kind}" for f in findings[:5])
+        where = ", ".join(f"{f.path}:{f.line}:{f.kind}" for f in left[:5])
         raise SpikeError(f"secret scan failed after redaction ({where}); output deleted")
+    if found:
+        reasons.append(_residue_reason(found))
+    return reasons
+
+
+def _residue_reason(found: list[Finding]) -> str:
+    """One reason for every hit redacted in place: per top-level entry of the staging folder
+    (names the spike chose), each kind and its count. Never a value or an agent-chosen name."""
+    per: dict[str, Counter[str]] = {}
+    for f in found:
+        per.setdefault(f.path.split("/", 1)[0], Counter())[f.kind] += 1
+    parts = [
+        f"{top} ({', '.join(f'{kind} x{n}' for kind, n in sorted(kinds.items())[:5])})"
+        for top, kinds in sorted(per.items())
+    ]
+    return f"token-shaped text left after redaction was redacted in place: {'; '.join(parts)}"
+
+
+def _add_void_reasons(meta_path: Path, extra: list[str]) -> None:
+    """Append reasons to the redacted meta.json (rewritten from disk, not from memory)."""
+    if not extra or not meta_path.is_file():
+        return
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except ValueError:
+        # A line the scrub replaced whole: keep the run, say so, keep these reasons.
+        meta = {"void_reason": None, "meta": "unreadable after redaction"}
+    meta["void_reason"] = "; ".join([r for r in [meta.get("void_reason")] if r] + extra)
+    meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
 def _run_exports(box: AgentSandbox, commands: list[list[str]], exports: Path) -> None:
@@ -218,12 +265,20 @@ def run_spike(
         try:
             final_tar = collect.tar_workspace(volume, image, [], staging / "final.tar")
             diff = collect.diff_trees(base_tar, final_tar, secrets=known)
-            (staging / "agent.diff").write_bytes(diff.encode("utf-8", "surrogateescape"))
+            (staging / DIFF).write_bytes(diff.encode("utf-8", "surrogateescape"))
         except (collect.UnsafeTreeError, collect.CollectError) as exc:
             # The reason is kept, redacted (it may quote file names).
             reasons.append(Redactor(known).redact_text(f"{exc}")[0])
-        base_tar.unlink(missing_ok=True)
-        (staging / "final.tar").unlink(missing_ok=True)
+        except Exception as exc:
+            # Any other failure (gitleaks, git) voids the run too: no diff, the redacted
+            # evidence is kept. A broken scanner fails the staging scan below as well, and
+            # then the run is deleted (nothing unscanned is kept).
+            (staging / DIFF).unlink(missing_ok=True)
+            text = Redactor(known).redact_text(f"{type(exc).__name__}: {exc}")[0]
+            reasons.append(f"tree diff failed: {text}")
+        finally:
+            base_tar.unlink(missing_ok=True)
+            (staging / "final.tar").unlink(missing_ok=True)
         shown = [a for a in argv if not (adapter.prompt_via == "arg" and a == prompt_text)]
         meta: dict[str, object] = {
             "argv_without_prompt": shown,
@@ -238,7 +293,7 @@ def run_spike(
         }
         (staging / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         # Inside the try: a crash while redacting or scanning purges staging too.
-        _redact_and_scan(staging, known)
+        _add_void_reasons(staging / "meta.json", _redact_and_scan(staging, known))
     except SpikeError:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -262,7 +317,7 @@ def run_spike(
         shutil.rmtree(target)
     target.mkdir(parents=True)
     for name in RECORDED:
-        if (staging / name).exists():  # agent.diff is absent when the run is void
+        if (staging / name).exists():  # agent.diff is absent when the tree is void
             shutil.copy2(staging / name, target / name)
     shutil.copytree(staging / "session", target / "session")
     shutil.copytree(staging / "exports", target / "exports")

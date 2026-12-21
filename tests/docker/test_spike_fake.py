@@ -158,3 +158,44 @@ def test_a_crash_while_redacting_purges_the_staging_folder(
         run_spike("fake", "trivial", "enforce", record=False, model="print-token",
                   secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
     assert list(config.STAGING.iterdir()) == [], "no unredacted output is left"
+
+
+def test_key_shaped_proxy_hosts_void_the_run_and_keep_the_log(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import re
+
+    _isolated(tmp_path, monkeypatch)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="flood-apikey",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    meta = json.loads((folder / "meta.json").read_text())
+    assert "redacted in place" in meta["void_reason"] and "proxy.jsonl" in meta["void_reason"]
+    log = (folder / "proxy.jsonl").read_text()
+    assert len(log.splitlines()) >= 30, "the proxy log is kept"
+    # gitleaks' generic rule passes over the odd random value; whatever it flags is redacted.
+    redacted = log.count("[REDACTED:residue]")
+    assert redacted >= 25
+    assert len(re.findall(r"api_key=[0-9a-f]{64}", log)) == 30 - redacted
+    assert [f for f in scan_tree(folder, []) if f.path != "agent.diff"] == []
+    assert (folder / "agent.diff").exists(), "the tree diff is kept (it is clean)"
+
+
+def test_an_unexpected_diff_failure_voids_the_run_and_keeps_the_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tryout.sandbox import collect
+
+    _isolated(tmp_path, monkeypatch)
+
+    def broken(*args: object, **kwargs: object) -> str:
+        raise RuntimeError("gitleaks failed with exit code 2")
+
+    monkeypatch.setattr(collect, "diff_trees", broken)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="print-token",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    meta = json.loads((folder / "meta.json").read_text())
+    assert meta["void_reason"] == "tree diff failed: RuntimeError: gitleaks failed with exit code 2"
+    assert not (folder / "agent.diff").exists()
+    assert not list(folder.glob("*.tar")), "the unredacted tars are purged"
+    assert (folder / "native.ndjson").stat().st_size > 0, "the redacted trajectory is kept"
+    assert FAKE_OAUTH.encode() not in (folder / "native.ndjson").read_bytes()
