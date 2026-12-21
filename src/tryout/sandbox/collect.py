@@ -181,7 +181,8 @@ def _open_tar(source: Path | bytes) -> tarfile.TarFile:
     return tarfile.open(source, mode="r:")
 
 
-def _extract(source: Path | bytes, dest: Path) -> None:
+def extract_tree(source: Path | bytes, dest: Path) -> None:
+    """Check every member, then extract with tarfile's ``data`` filter."""
     try:
         with _open_tar(source) as tar:
             members = _check_members(tar)
@@ -257,11 +258,11 @@ def diff_trees(base_tar: Path | bytes, final_tar: Path | bytes) -> str:
         tree.mkdir()
         git = HostGit(git_dir, tree)
         git.run("init", "-q", "-b", "base")
-        _extract(base_tar, tree)
+        extract_tree(base_tar, tree)
         git.run("add", "-A", "-f")
         git.run("commit", "-q", "--allow-empty", "--no-verify", "--no-gpg-sign", "-m", "base")
         _empty(tree)
-        _extract(final_tar, tree)
+        extract_tree(final_tar, tree)
         # Re-hash every file: a same-size edit with the same mtime (and, on Linux, a
         # reused inode) would look unchanged to the index's stat check.
         git.run("read-tree", "--empty")

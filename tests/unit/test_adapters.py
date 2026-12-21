@@ -1,0 +1,344 @@
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from tryout.agents import base
+from tryout.agents.base import (
+    AgentDecision,
+    get_adapter,
+    load_configs,
+    load_decisions,
+    prompt_text,
+    runnable,
+)
+from tryout.agents.claude_code import ClaudeCodeAdapter
+from tryout.agents.fake import FakeAdapter
+from tryout.agents.grok import GrokAdapter
+from tryout.agents.opencode import OpenCodeAdapter
+from tryout.schema import AgentConfig
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def decision(**overrides: Any) -> AgentDecision:
+    data: dict[str, Any] = {
+        "cli": "grok",
+        "version": "1.0.116",
+        "artifact": {"url": "", "sha256": "", "filename": ""},
+        "mode": "untested",
+        "launch": "headless",
+        "egress": "connect",
+        "auth": {
+            "kind": "file",
+            "env_name": None,
+            "file_rel": ".grok/auth.json",
+            "keychain": "grok-credentials",
+            "rotates": None,
+            "login_argv": [],
+            "login_port": None,
+        },
+        "allow_hosts": [],
+        "noise_hosts": [],
+        "env": {},
+        "deny_tools": [],
+        "extra_args": [],
+        "session_paths": [],
+        "terms": "unchecked",
+        "terms_notes": "",
+        "reason": "",
+    }
+    data.update(overrides)
+    return AgentDecision.model_validate(data)
+
+
+def cfg(agent: str, model: str, effort: str | None = None, **extra: Any) -> AgentConfig:
+    fields: dict[str, Any] = {
+        "id": f"{agent}-test",
+        "agent": agent,
+        "model": model,
+        "effort": effort,
+        "max_budget_usd": None,
+        "max_turns": None,
+        "extra_args": [],
+    }
+    fields.update(extra)
+    return AgentConfig.model_validate(fields)
+
+
+def test_claude_argv_matches_design_flags() -> None:
+    adapter = ClaudeCodeAdapter(decision(cli="claude_code"))
+    assert adapter.prompt_via == "stdin"
+    assert adapter.argv(cfg("claude_code", "sonnet", "high"), "fix it") == [
+        "/opt/cli/claude",
+        "-p",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        "sonnet",
+        "--effort",
+        "high",
+        "--permission-mode",
+        "bypassPermissions",
+        "--strict-mcp-config",
+        "--disallowedTools",
+        "WebFetch",
+        "WebSearch",
+        "--max-budget-usd",
+        "4",
+    ]
+
+
+def test_grok_argv() -> None:
+    adapter = GrokAdapter(decision())
+    assert adapter.prompt_via == "file"
+    assert adapter.argv(cfg("grok", "grok-x"), "fix it") == [
+        "/opt/cli/grok",
+        "--prompt-file",
+        "/tmp/prompt.md",
+        "--output-format",
+        "stream-json",
+        "-m",
+        "grok-x",
+        "--always-approve",
+        "--no-memory",
+        "--disable-web-search",
+        "--max-turns",
+        "150",
+        "--cwd",
+        "/workspace",
+    ]
+    with_effort = adapter.argv(cfg("grok", "grok-x", "high"), "fix it")
+    assert with_effort[-2:] == ["--effort", "high"]
+
+
+def test_opencode_argv() -> None:
+    adapter = OpenCodeAdapter(decision(cli="opencode"))
+    assert adapter.prompt_via == "arg"
+    model = "opencode/deepseek-v4.1-flash-free"
+    assert adapter.argv(cfg("opencode", model), "fix it") == [
+        "/opt/cli/opencode",
+        "run",
+        "--format",
+        "json",
+        "-m",
+        model,
+        "--auto",
+        "--dir",
+        "/workspace",
+        "fix it",
+    ]
+
+
+def test_extra_args_from_decision_and_config_come_before_prompt() -> None:
+    adapter = OpenCodeAdapter(decision(cli="opencode", extra_args=["--pure"]))
+    argv = adapter.argv(cfg("opencode", "m", extra_args=["--x"]), "the prompt")
+    assert argv[-3:] == ["--pure", "--x", "the prompt"]
+    claude = ClaudeCodeAdapter(decision(cli="claude_code", extra_args=["--debug-to-stderr"]))
+    argv = claude.argv(cfg("claude_code", "sonnet", "high", max_budget_usd=2.5), "p")
+    assert argv[-3:] == ["--max-budget-usd", "2.5", "--debug-to-stderr"]
+    assert "p" not in argv
+
+
+def test_opencode_config_denies_web_tools() -> None:
+    adapter = OpenCodeAdapter(decision(cli="opencode", deny_tools=["webfetch", "websearch"]))
+    files = adapter.home_files(cfg("opencode", "m"))
+    config = json.loads(files[".config/opencode/opencode.json"])
+    assert config["permission"] == {"webfetch": "deny", "websearch": "deny"}
+    assert config["autoupdate"] is False
+    bare = OpenCodeAdapter(decision(cli="opencode", deny_tools=[]))
+    bare_config = json.loads(
+        bare.home_files(cfg("opencode", "m"))[".config/opencode/opencode.json"]
+    )
+    assert bare_config["permission"] == {"webfetch": "deny"}
+
+
+def test_fake_adapter() -> None:
+    adapter = FakeAdapter()
+    assert adapter.synthetic is True
+    assert adapter.argv(cfg("fake", "print-token"), "p") == [
+        "python3",
+        "/opt/cli/fake_agent.py",
+        "--mode",
+        "print-token",
+    ]
+    d = adapter.decision()
+    assert runnable(d)
+    assert d.allow_hosts == ["example.com"]
+    assert d.auth.kind == "env" and d.auth.env_name == "TRYOUT_FAKE_TOKEN"
+    assert d.auth.keychain is None
+    assert adapter.cli_path().is_dir() and (adapter.cli_path() / "fake_agent.py").is_file()
+    assert (adapter.cli_path() / "gold.patch").is_file()
+    assert adapter.cli_mount == "/opt/cli"
+
+
+def test_real_adapters_are_not_synthetic() -> None:
+    for name in ("claude_code", "grok", "opencode"):
+        assert get_adapter(name).synthetic is False
+        assert get_adapter(name).name == name
+    assert get_adapter("fake").synthetic is True
+    with pytest.raises(KeyError):
+        get_adapter("other")
+
+
+def test_grok_export_cmds_are_local_only(tmp_path: Path) -> None:
+    native = tmp_path / "native.ndjson"
+    native.write_text('{"type":"system","session_id":"abc-123"}\n{"type":"result"}\n')
+    cmds = GrokAdapter(decision()).export_cmds(native)
+    assert cmds == [["/opt/cli/grok", "trace", "abc-123", "--local"]]
+    native.write_text('{"type":"result"}\n')
+    assert GrokAdapter(decision()).export_cmds(native) == []
+
+
+def test_prompt_text_exact() -> None:
+    with_names = prompt_text("Fix add.\n", ["resolve_envvar", "Option.flag"], "pytest -q")
+    assert with_names == (
+        "Fix add.\n"
+        "\n"
+        "The tests will use: `resolve_envvar`, `Option.flag`.\n"
+        "\n"
+        "Notes:\n"
+        "- There is no internet access. Dependencies are already installed.\n"
+        "- Run tests with: pytest -q\n"
+        "- Leave your changes in the working tree.\n"
+    )
+    assert prompt_text("Fix add.", [], "pytest -q") == (
+        "Fix add.\n"
+        "\n"
+        "Notes:\n"
+        "- There is no internet access. Dependencies are already installed.\n"
+        "- Run tests with: pytest -q\n"
+        "- Leave your changes in the working tree.\n"
+    )
+
+
+def test_untested_decision_not_runnable() -> None:
+    assert not runnable(decision())
+    ready = decision(mode="container", terms="clear")
+    assert not runnable(ready), "no sha256 pinned yet"
+    pinned = {"url": "https://example.com/grok", "sha256": "a" * 64, "filename": "grok"}
+    assert runnable(decision(mode="container", terms="clear", artifact=pinned))
+    assert not runnable(decision(mode="container", terms="doubt", artifact=pinned))
+    assert not runnable(decision(mode="excluded", terms="clear", artifact=pinned))
+
+
+def _write_decisions(path: Path, agents: dict[str, Any]) -> Path:
+    path.write_text(json.dumps({"agents": agents, "configs": []}))
+    return path
+
+
+@pytest.mark.parametrize("session", [".grok", ".grok/", "./.grok", ".grok/auth.json", ".", ""])
+def test_session_paths_covering_credential_refused(tmp_path: Path, session: str) -> None:
+    data = decision().model_dump()
+    data["session_paths"] = [session]
+    path = _write_decisions(tmp_path / "d.json", {"grok": data})
+    with pytest.raises(ValueError):
+        load_decisions(path)
+    with pytest.raises(ValueError):
+        decision(session_paths=[session])
+
+
+def test_session_paths_beside_credential_allowed(tmp_path: Path) -> None:
+    data = decision().model_dump()
+    data["session_paths"] = [".grok/sessions", ".grokx"]
+    path = _write_decisions(tmp_path / "d.json", {"grok": data})
+    assert load_decisions(path)["grok"].session_paths == [".grok/sessions", ".grokx"]
+
+
+def test_committed_decision_record_starts_untested() -> None:
+    path = ROOT / "spike" / "decisions.json"
+    decisions = load_decisions(path)
+    assert set(decisions) == {"claude_code", "grok", "opencode"}
+    assert all(d.mode == "untested" and not runnable(d) for d in decisions.values())
+    assert load_configs(path) == []
+    assert decisions["claude_code"].version == "2.1.346"
+    assert decisions["grok"].version == "1.0.116"
+    assert decisions["opencode"].version == "1.19.6"
+
+
+def test_spike_prompts_exist_and_name_no_brand() -> None:
+    from tryout.config import BRAND_WORDS
+
+    for name in ("trivial", "web", "curl"):
+        text = (ROOT / "spike" / "prompts" / f"{name}.md").read_text()
+        assert text.strip()
+        for word in BRAND_WORDS:
+            assert word.lower() not in text.lower(), (name, word)
+
+
+def test_cli_spike_calls_run_spike(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tryout import cli, spike
+
+    calls: list[dict[str, Any]] = []
+
+    def fake_run(cli_name: str, prompt: str, egress_mode: str, record: bool, **kw: Any) -> Path:
+        calls.append(
+            {"cli": cli_name, "prompt": prompt, "egress": egress_mode, "record": record, **kw}
+        )
+        return tmp_path
+
+    monkeypatch.setattr(spike, "run_spike", fake_run)
+    result = CliRunner().invoke(
+        cli.app, ["spike", "opencode", "--prompt", "trivial", "--egress", "log-only", "--record"]
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [
+        {
+            "cli": "opencode",
+            "prompt": "trivial",
+            "egress": "log-only",
+            "record": True,
+            "model": None,
+        }
+    ]
+    assert str(tmp_path) in result.output
+    bad = CliRunner().invoke(
+        cli.app, ["spike", "opencode", "--prompt", "other", "--egress", "enforce"]
+    )
+    assert bad.exit_code != 0
+
+
+def test_cli_secrets_login_uses_decision(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from tryout import cli
+    from tryout.agents import pins
+    from tryout.sandbox import toy
+    from tryout.secrets import login
+
+    data = decision(
+        auth={
+            "kind": "file",
+            "env_name": None,
+            "file_rel": ".grok/auth.json",
+            "keychain": "grok-credentials",
+            "rotates": None,
+            "login_argv": ["/opt/cli/grok", "login"],
+            "login_port": 8765,
+        }
+    )
+    monkeypatch.setattr(base, "load_decisions", lambda path=None: {"grok": data})
+    monkeypatch.setattr(pins, "fetch", lambda name: tmp_path / "grok")
+    monkeypatch.setattr(toy, "base_image", lambda: "tryout/base-toy:x")
+    seen: list[tuple[Any, ...]] = []
+
+    def fake_login(*args: Any, **kwargs: Any) -> int:
+        seen.append((*args, kwargs))
+        return 42
+
+    monkeypatch.setattr(login, "login", fake_login)
+    result = CliRunner().invoke(cli.app, ["secrets", "login", "grok"])
+    assert result.exit_code == 0, result.output
+    assert "stored grok-credentials (42 bytes)" in result.output
+    assert seen == [
+        (
+            "grok",
+            tmp_path / "grok",
+            ".grok/auth.json",
+            "grok-credentials",
+            ["/opt/cli/grok", "login"],
+            8765,
+            {"image": "tryout/base-toy:x"},
+        )
+    ]

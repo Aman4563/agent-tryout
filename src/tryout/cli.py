@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
 
@@ -45,7 +46,6 @@ for _name, _summary in (
     ("report", "Build the Markdown and SVG results report."),
     ("status", "Show lanes, progress and ETA for a campaign."),
     ("doctor", "Check the machine and setup before a campaign night."),
-    ("spike", "Run one agent once in the sandbox to record its behaviour."),
 ):
     _stub(_name, _summary)
 
@@ -114,7 +114,55 @@ def secrets_scan(
     raise typer.Exit(1 if findings else 0)
 
 
-@secrets_app.command("login", context_settings=_PASSTHROUGH)
-def secrets_login(ctx: typer.Context) -> None:
-    """Sign a CLI in inside a login container (reads spike/decisions.json)."""
-    _not_implemented("secrets login")
+@secrets_app.command("login")
+def secrets_login(
+    cli: Annotated[str, typer.Argument(help="CLI name from spike/decisions.json.")],
+) -> None:
+    """Sign a CLI in inside a login container and store its credential file."""
+    from tryout.agents import base, pins
+    from tryout.sandbox import toy
+    from tryout.secrets import login
+
+    decision = base.load_decisions()[cli]
+    auth = decision.auth
+    if auth.kind != "file" or not auth.file_rel or not auth.keychain or not auth.login_argv:
+        typer.echo(f"{cli}: the decision record has no file sign-in (auth.kind=file)", err=True)
+        raise typer.Exit(2)
+    count = login.login(
+        cli,
+        pins.fetch(cli),
+        auth.file_rel,
+        auth.keychain,
+        auth.login_argv,
+        auth.login_port,
+        image=toy.base_image(),
+    )
+    typer.echo(f"stored {auth.keychain} ({count} bytes)")
+
+
+class SpikePrompt(StrEnum):
+    trivial = "trivial"
+    web = "web"
+    curl = "curl"
+
+
+class EgressMode(StrEnum):
+    log_only = "log-only"
+    enforce = "enforce"
+
+
+@app.command("spike")
+def spike_command(
+    cli: Annotated[str, typer.Argument(help="claude_code, grok, opencode or fake.")],
+    prompt: Annotated[SpikePrompt, typer.Option("--prompt", help="Which spike prompt.")],
+    egress: Annotated[EgressMode, typer.Option("--egress", help="Proxy mode.")],
+    record: Annotated[
+        bool, typer.Option("--record", help="Write a redacted fixture under tests/fixtures/cli.")
+    ] = False,
+    model: Annotated[str | None, typer.Option("--model", help="Override the model.")] = None,
+) -> None:
+    """Run one agent once on the toy repo in the sandbox and record what it did."""
+    from tryout import spike
+
+    path = spike.run_spike(cli, prompt.value, egress.value, record, model=model)
+    typer.echo(str(path))
