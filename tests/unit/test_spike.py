@@ -248,9 +248,8 @@ def _pipeline(tmp_path: Path, base: bytes, final: bytes) -> tuple[Path, str | No
              {"type": "tool_result", "output": f"account {FAKE_ACCOUNT_UUID}"}]  # fmt: skip
     (staging / "native.ndjson").write_text("".join(json.dumps(x) + "\n" for x in lines))
     reasons = spike._record_diff(staging, base, final, known, ids)
-    meta = {"exit": 0, "void_reason": "; ".join(reasons) or None}
-    (staging / "meta.json").write_text(json.dumps(meta))
-    spike._add_void_reasons(staging / "meta.json", spike._redact_and_scan(staging, known, ids=ids))
+    meta: dict[str, object] = {"exit": 0, "void_reason": "; ".join(reasons) or None}
+    spike._finish(staging, meta, known, ids, capped=None)
     plain = diff_trees(base, final, secrets=[], ids=[])
     void = json.loads((staging / "meta.json").read_text())["void_reason"]
     return staging, void, plain
@@ -390,7 +389,13 @@ def test_failure_message_redacts_account_ids() -> None:
     assert "[REDACTED:account_id]" in str(error) and "owner" not in str(error).lower()
 
 
-def test_a_flooded_declared_file_caps_the_harvest_and_voids_the_run_fast(
+CAP_VOID = (
+    "account_id_harvest_capped: more than 32 account identifiers in the credential and session "
+    "files; the evidence is deleted, only meta.json is kept"
+)
+
+
+def test_a_flooded_declared_file_caps_the_harvest_and_keeps_only_meta_fast(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import time
@@ -398,29 +403,49 @@ def test_a_flooded_declared_file_caps_the_harvest_and_voids_the_run_fast(
     monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
     session = tmp_path / "session" / ".fake"
     session.mkdir(parents=True)
-    flood = {"members": [{"email": f"u{i}@fake.test", "user_id": f"user_{i:08d}"}
-                         for i in range(5000)]}  # fmt: skip
-    (session / "account.json").write_text(json.dumps(flood))  # 10,000 fake identifiers
-    blob = fake_account_blob()
-    known = secret_values(blob, "claude_code")
+    # 10,000 planted identifiers with the owner's own in the middle, crowded out of the harvest.
+    members = [{"email": f"u{i}@fake.test", "user_id": f"user_{i:08d}"} for i in range(5000)]
+    members.insert(2500, {"emailAddress": FAKE_EMAIL, "accountUuid": FAKE_ACCOUNT_UUID})
+    flood = {"members": members}
+    (session / "account.json").write_text(json.dumps(flood))
     started = time.monotonic()
-    harvest = spike._harvest_ids([blob], tmp_path / "session", [".fake/account.json"])
+    harvest = spike._harvest_ids([FAKE_OAUTH.encode()], tmp_path / "session",
+                                 [".fake/account.json"])  # fmt: skip
     assert harvest.capped == "more than 32 account identifiers"
+    assert FAKE_EMAIL.encode() not in harvest.ids, "the owner's email is crowded out"
+    staging = tmp_path / "run"
+    (staging / "session" / ".fake").mkdir(parents=True)
+    (staging / "exports").mkdir()
+    (staging / "native.ndjson").write_text(json.dumps({"text": f"I am {FAKE_EMAIL}"}) + "\n")
+    (staging / "stderr.log").write_text(f"signed in as {FAKE_EMAIL}\n")
+    (staging / "proxy.jsonl").write_text("{}\n")
+    (staging / "exports" / "0.out").write_text(f"{FAKE_EMAIL}\n")
+    (staging / "session" / ".fake" / "account.json").write_text(json.dumps(flood))
+    reasons = [spike._cap_reason(harvest.capped)]
+    meta: dict[str, object] = {"exit": 0, "void_reason": "; ".join(reasons),
+                               "account_ids": len(harvest.ids)}  # fmt: skip
+    spike._finish(staging, meta, [FAKE_OAUTH.encode()], harvest.ids, capped=harvest.capped)
+    elapsed = time.monotonic() - started
+    assert [p.name for p in staging.iterdir()] == ["meta.json"], "text evidence is deleted"
+    kept = json.loads((staging / "meta.json").read_text())
+    assert kept == {"exit": 0, "void_reason": CAP_VOID, "account_ids": 32}
+    assert FAKE_EMAIL not in (staging / "meta.json").read_text()
+    assert FAKE_ACCOUNT_UUID not in (staging / "meta.json").read_text()
+    assert elapsed < 2, f"took {elapsed:.2f} s"
+
+
+def test_a_capped_harvest_deletes_links_without_following_them(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("not the run's\n")
     staging = tmp_path / "run"
     staging.mkdir()
-    (staging / "native.ndjson").write_text(json.dumps({"text": f"I am {FAKE_EMAIL}"}) + "\n")
-    base = _tar({"./a.txt": b"one\n"})
-    final = _tar({"./a.txt": b"two\n"})
-    reasons = spike._record_diff(staging, base, final, known, harvest.ids, capped=harvest.capped)
-    reasons += spike._redact_and_scan(staging, known, ids=harvest.ids)
-    elapsed = time.monotonic() - started
-    assert reasons == [
-        "account_id_harvest_capped: more than 32 account identifiers in the credential and "
-        "session files"
-    ]
-    assert not (staging / "agent.diff").exists(), "fail closed: no diff"
-    assert (staging / "native.ndjson").read_text() == '{"text": "I am [REDACTED:account_id]"}\n'
-    assert elapsed < 2, f"took {elapsed:.2f} s"
+    (staging / "out").symlink_to(outside, target_is_directory=True)
+    (staging / "file-link").symlink_to(outside / "keep.txt")
+    meta: dict[str, object] = {"void_reason": spike._cap_reason("more than 32 account identifiers")}
+    spike._finish(staging, meta, [], [], capped="more than 32 account identifiers")
+    assert [p.name for p in staging.iterdir()] == ["meta.json"]
+    assert (outside / "keep.txt").read_text() == "not the run's\n"
 
 
 def test_jwt_carrying_the_account_email_is_redacted_whole(tmp_path: Path) -> None:

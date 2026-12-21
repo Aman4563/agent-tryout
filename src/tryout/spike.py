@@ -155,23 +155,26 @@ def _redacted_failure(
 DIFF = "agent.diff"
 
 
+def _cap_reason(capped: str) -> str:
+    """The void reason for an identifier harvest that went over a cap: which cap, never a
+    value."""
+    return (
+        f"{ACCOUNT_ID_HARVEST_CAPPED}: {capped} in the credential and session files; "
+        "the evidence is deleted, only meta.json is kept"
+    )
+
+
 def _record_diff(
     staging: Path,
     base_tar: Path | bytes,
     final_tar: Path | bytes,
     known: list[bytes],
     ids: list[bytes],
-    *,
-    capped: str | None = None,
 ) -> list[str]:
-    """Write agent.diff, or write none and return why the run is void: the identifier harvest
-    went over a cap (``account_id_harvest_capped``: the identifiers are not all known, so no
-    diff is trusted), a changed file holds a known secret form, a token-shaped value or an
-    account identifier the base did not (``account_id_in_diff``: the diff is dropped, since
-    redacting it would break the patch), or the diff failed. Reasons are redacted (they may
-    quote file names)."""
-    if capped is not None:
-        return [f"{ACCOUNT_ID_HARVEST_CAPPED}: {capped} in the credential and session files"]
+    """Write agent.diff, or write none and return why the run is void: a changed file holds a
+    known secret form, a token-shaped value or an account identifier the base did not
+    (``account_id_in_diff``: the diff is dropped, since redacting it would break the patch),
+    or the diff failed. Reasons are redacted (they may quote file names)."""
     redact = Redactor(known, ids=ids).redact_text
     try:
         diff = collect.diff_trees(base_tar, final_tar, secrets=known, ids=ids)
@@ -184,6 +187,31 @@ def _record_diff(
         return [f"tree diff failed: {redact(f'{type(exc).__name__}: {exc}')[0]}"]
     (staging / DIFF).write_bytes(diff.encode("utf-8", "surrogateescape"))
     return []
+
+
+def _finish(
+    staging: Path,
+    meta: dict[str, object],
+    known: list[bytes],
+    ids: list[bytes],
+    *,
+    capped: str | None,
+) -> None:
+    """Write meta.json, then redact and scan the staging folder (``_redact_and_scan``) and add
+    its void reasons to meta.json.
+
+    A capped identifier harvest (``capped``) keeps meta.json only: every other entry is
+    deleted first (links unlinked, never followed), like a known form that survives
+    redaction, since identifiers crowded out past the cap cannot be redacted. meta.json then
+    holds fixed reasons and counts, and is redacted and scanned like any kept file."""
+    if capped is not None:
+        for entry in list(staging.iterdir()):
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry)
+            else:
+                entry.unlink()
+    (staging / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    _add_void_reasons(staging / "meta.json", _redact_and_scan(staging, known, ids=ids))
 
 
 def _redact_and_scan(
@@ -340,8 +368,13 @@ def run_spike(
             limit = config.MAX_PROXY_LOG_BYTES
             reasons.append(f"proxy log went over its cap of {limit} bytes, first part kept")
         try:
-            final_tar = collect.tar_workspace(volume, image, [], staging / "final.tar")
-            reasons += _record_diff(staging, base_tar, final_tar, known, ids, capped=harvest.capped)
+            if harvest.capped is not None:
+                # No diff is trusted and the final tree is not read: the reasons stay fixed
+                # text, since an identifier past the cap could not be redacted from them.
+                reasons.append(_cap_reason(harvest.capped))
+            else:
+                final_tar = collect.tar_workspace(volume, image, [], staging / "final.tar")
+                reasons += _record_diff(staging, base_tar, final_tar, known, ids)
         except (collect.UnsafeTreeError, collect.CollectError) as exc:
             # The reason is kept, redacted (it may quote file names).
             reasons.append(Redactor(known, ids=ids).redact_text(f"{exc}")[0])
@@ -366,9 +399,8 @@ def run_spike(
             "model": cfg.model,
             "account_ids": len(ids),  # how many were known (a count only, never a value)
         }
-        (staging / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         # Inside the try: a crash while redacting or scanning purges staging too.
-        _add_void_reasons(staging / "meta.json", _redact_and_scan(staging, known, ids=ids))
+        _finish(staging, meta, known, ids, capped=harvest.capped)
     except SpikeError:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -391,10 +423,12 @@ def run_spike(
     if target.exists():
         shutil.rmtree(target)
     target.mkdir(parents=True)
+    # agent.diff is absent when the tree is void; a capped harvest leaves meta.json only.
     for name in RECORDED:
-        if (staging / name).exists():  # agent.diff is absent when the tree is void
+        if (staging / name).exists():
             shutil.copy2(staging / name, target / name)
-    shutil.copytree(staging / "session", target / "session")
-    shutil.copytree(staging / "exports", target / "exports")
+    for name in ("session", "exports"):
+        if (staging / name).is_dir():
+            shutil.copytree(staging / name, target / name)
     shutil.rmtree(staging)
     return target

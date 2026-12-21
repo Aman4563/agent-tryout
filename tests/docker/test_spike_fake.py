@@ -244,3 +244,25 @@ def test_account_id_written_to_the_workspace_voids_the_run_and_keeps_the_traject
     cached = (folder / "session" / ".fake" / "account.json").is_file()
     assert cached is (source == "session file")
     assert meta["account_ids"] == (2 if source == "session file" else 3)
+
+
+def test_a_flooded_account_file_caps_the_harvest_and_keeps_only_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.unit.tokens import FAKE_ACCOUNT_UUID, FAKE_EMAIL
+
+    _isolated(tmp_path, monkeypatch)
+    folder = run_spike("fake", "trivial", "enforce", record=True, model="flood-account-ids",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH},
+                       fixtures_root=tmp_path / "fixtures")  # fmt: skip
+    assert [p.name for p in folder.iterdir()] == ["meta.json"], "text evidence is deleted"
+    text = (folder / "meta.json").read_text()
+    meta = json.loads(text)
+    assert meta["void_reason"] == (
+        "account_id_harvest_capped: more than 32 account identifiers in the credential and "
+        "session files; the evidence is deleted, only meta.json is kept"
+    )
+    assert meta["account_ids"] == 32
+    for value in (FAKE_EMAIL, FAKE_ACCOUNT_UUID, FAKE_OAUTH):
+        assert value.lower() not in text.lower()
+    assert not list(config.STAGING.glob("*")), "no staging copy is left"
