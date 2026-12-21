@@ -21,6 +21,7 @@ import hashlib
 import ipaddress
 import json
 import os
+import re
 import socket
 import sys
 import tempfile
@@ -92,8 +93,27 @@ def _ip(text: str) -> IPAddress | None:
         return None
 
 
-def _is_ip(host: str) -> bool:
-    return _ip(host) is not None
+def _strict_ip(host: str) -> IPAddress | None:
+    """An IP literal as the client wrote it: no zone index, no shorthand forms."""
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        return None
+
+
+_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def valid_hostname(host: str) -> bool:
+    """Lower-case LDH labels of 1-63 characters, 253 in all, no trailing dot, and a final
+    label that is not all digits (which resolvers would read as an IPv4 shorthand).
+    Anything else (NUL, whitespace, ``%``, ``@``, ``\\``, ``_``, non-ASCII) is refused."""
+    if not host or len(host) > 253 or not host.isascii():
+        return False
+    labels = host.split(".")
+    if not all(_LABEL.fullmatch(label) for label in labels):
+        return False
+    return not labels[-1].isdigit()
 
 
 def _listed_ips(allow: frozenset[str]) -> set[IPAddress]:
@@ -120,11 +140,12 @@ def address_block(address: str, allow: frozenset[str]) -> str | None:
             "unspecified",
             "loopback",
             "link_local",
+            "site_local",
             "multicast",
             "private",
             "reserved",
         ):
-            if getattr(candidate, f"is_{category}"):
+            if getattr(candidate, f"is_{category}", False):
                 return category.replace("_", "-")
         if not candidate.is_global:
             return "non-global"
@@ -151,9 +172,12 @@ def decide(
     if mode not in ("enforce", "log-only"):
         raise ValueError(f"unknown egress mode: {mode!r}")
     host = host.lower()
+    ip = _strict_ip(host)
+    if ip is None and not valid_hostname(host):
+        return "deny", "invalid-host"  # in log-only mode too: never resolve such a name
     if port not in ports:
         verdict = "port-not-allowed"
-    elif (ip := _ip(host)) is not None:
+    elif ip is not None:
         verdict = "listed" if ip in _listed_ips(allow) else "ip-literal"
     else:
         verdict = "listed" if _listed(host, allow) else "not-listed"
@@ -261,17 +285,18 @@ async def _handle(
             return
         decision, reason = decide(host, port, allow, ports, mode)
         if decision == "deny":
-            await _respond(writer, "403 Forbidden")
+            bad = reason == "invalid-host"
+            await _respond(writer, "400 Bad Request" if bad else "403 Forbidden")
             return
         # Resolve once, check every address, then connect to a checked address, never
         # the name: a second lookup could be rebound to an internal address.
-        if _is_ip(host):
+        if _strict_ip(host) is not None:
             addresses = [host]
         else:
             try:
                 addresses = await asyncio.wait_for(resolver(host, port), _CONNECT_TIMEOUT_S)
-            except (OSError, TimeoutError) as exc:
-                reason = f"{reason};dns-error:{type(exc).__name__}"
+            except (OSError, TimeoutError, ValueError) as exc:  # UnicodeError is a ValueError
+                decision, reason = "deny", f"{reason};dns-error:{type(exc).__name__}"
                 await _respond(writer, "502 Bad Gateway")
                 return
         blocked = [(a, why) for a in addresses if (why := address_block(a, allow)) is not None]
@@ -299,6 +324,10 @@ async def _handle(
         up, down = await asyncio.gather(_pipe(reader, upstream), _pipe(up_reader, writer))
     except (ConnectionError, OSError):
         pass
+    except Exception as exc:
+        # Never log an unexpected failure as an allowed connection.
+        decision, reason = "deny", f"{reason};internal-error:{type(exc).__name__}"
+        await _respond(writer, "502 Bad Gateway")
     finally:
         for stream in (upstream, writer):
             if stream is not None:

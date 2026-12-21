@@ -108,7 +108,7 @@ def test_diff_survives_agent_commit_and_git_delete(
     base = tar_workspace(box.volume, toy_image, [], tmp_path / "base.tar")
     sh(box, AGENT_ACTIONS[case], check=True)
     final = tar_workspace(box.volume, toy_image, [], tmp_path / "final.tar")
-    diff = diff_trees(base, final)
+    diff = diff_trees(base, final, secrets=[])
     assert "-    return a - b" in diff and "+    return a + b" in diff
     if case == "gitignore":
         assert "toy/new.py" in diff and "+X = 1" in diff
@@ -159,3 +159,149 @@ def test_stop_removes_containers_and_network_keeps_volume(make_sandbox: SandboxF
     vols = docker.run(["volume", "ls", "--format", "{{.Name}}"]).stdout.decode().split()
     assert box.volume in vols
     assert toy.TOY_REPO
+
+
+# --- Fix round 1 (S3): output caps; leftover processes; (S5) the network boundary ---
+
+
+def test_agent_stdout_over_cap_kills_agent(
+    make_sandbox: SandboxFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tryout import config
+
+    monkeypatch.setattr(config, "MAX_AGENT_STDOUT_BYTES", 1 << 20)
+    box = make_sandbox()
+    with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
+        result = box.exec_agent(["sh", "-c", "yes spam"], out, err, None, timeout_s=120)
+    assert result.capped == "stdout"
+    assert not result.timed_out and not result.oom
+    assert result.wall_s < 60
+    assert (tmp_path / "out").stat().st_size == 1 << 20
+    assert b"yes spam" not in sh(box, "ps -eo args").stdout
+    assert sh(box, "echo alive").stdout.strip() == b"alive", "PID 1 must survive"
+
+
+def test_agent_stderr_over_cap_kills_agent(
+    make_sandbox: SandboxFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tryout import config
+
+    monkeypatch.setattr(config, "MAX_AGENT_STDERR_BYTES", 1 << 20)
+    box = make_sandbox()
+    with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
+        result = box.exec_agent(["sh", "-c", "yes noise >&2"], out, err, None, timeout_s=120)
+    assert result.capped == "stderr"
+    assert (tmp_path / "err").stat().st_size == 1 << 20
+
+
+def test_leftover_processes_killed_after_normal_exit(
+    make_sandbox: SandboxFactory, tmp_path: Path
+) -> None:
+    box = make_sandbox()
+    script = "nohup sleep 301 >/dev/null 2>&1 & sleep 302 & echo started"
+    with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
+        result = box.exec_agent(["sh", "-c", script], out, err, None, timeout_s=60)
+    assert result.exit_code == 0 and not result.timed_out and result.capped is None
+    left = sh(box, "ps -eo args").stdout.decode()
+    assert "sleep 301" not in left and "sleep 302" not in left
+    assert sh(box, "echo alive").stdout.strip() == b"alive"
+
+
+def test_proxy_log_is_streamed_with_a_cap(
+    make_sandbox: SandboxFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tryout import config
+    from tryout.sandbox.collect import CollectError
+
+    box = make_sandbox()
+    for _ in range(3):
+        sh(box, "curl -sS --max-time 5 https://github.com")
+    saved = box.save_proxy_log(tmp_path / "proxy.jsonl")
+    assert len(read_proxy_log(saved.read_text())) >= 3
+    monkeypatch.setattr(config, "MAX_PROXY_LOG_BYTES", 100)
+    with pytest.raises(CollectError, match="exceeded 100 bytes"):
+        box.save_proxy_log(tmp_path / "small.jsonl")
+    assert not (tmp_path / "small.jsonl").exists()
+
+
+def test_hardening_flags_hold_at_runtime(make_sandbox: SandboxFactory) -> None:
+    box = make_sandbox()
+    info = json.loads(docker.run(["inspect", box.agent]).stdout)[0]
+    host = info["HostConfig"]
+    assert host["Privileged"] is False
+    assert host["NetworkMode"] == box.network
+    assert not any("unconfined" in opt for opt in host["SecurityOpt"] or [])
+    touched = sh(box, "touch /usr/x")
+    assert touched.returncode != 0 and b"Read-only file system" in touched.stderr
+    assert sh(box, "test -e /usr/x").returncode != 0
+
+
+def _curl_code(box: Any, url: str, extra: str = "") -> int:
+    out = sh(box, f"curl -sS --noproxy '*' --max-time 8 {extra} -o /dev/null {url}; echo $?")
+    return int(out.stdout.decode().split()[-1])
+
+
+# curl: 6 could not resolve, 7 could not connect, 28 timed out.
+NO_ROUTE = {6, 7, 28}
+
+
+def test_direct_public_ip_unreachable(make_sandbox: SandboxFactory) -> None:
+    box = make_sandbox()
+    assert _curl_code(box, "https://1.1.1.1") in {7, 28}
+
+
+def test_metadata_address_unreachable(make_sandbox: SandboxFactory) -> None:
+    box = make_sandbox()
+    assert _curl_code(box, "http://169.254.169.254/latest/meta-data/") in {7, 28}
+
+
+def test_internal_gateway_unreachable(make_sandbox: SandboxFactory) -> None:
+    box = make_sandbox()
+    gateway = (
+        docker.run(
+            ["network", "inspect", box.network, "--format", "{{(index .IPAM.Config 0).Gateway}}"]
+        )
+        .stdout.decode()
+        .strip()
+    )
+    assert gateway, "the internal network has a gateway address"
+    for port in (22, 53, 80, 443, 2375, 2376):
+        assert _curl_code(box, f"http://{gateway}:{port}/") in {7, 28}, port
+
+
+def test_dns_does_not_resolve_outside_names(make_sandbox: SandboxFactory) -> None:
+    box = make_sandbox()
+    for name in ("github.com", "example.com"):
+        looked = sh(box, f"getent hosts {name}")
+        assert looked.returncode != 0 and looked.stdout == b"", name
+    assert sh(box, "getent hosts egress").returncode == 0, "the proxy alias still resolves"
+
+
+def _docker_desktop() -> bool:
+    out = docker.run(["info", "--format", "{{.OperatingSystem}}"], check=False)
+    return b"Docker Desktop" in out.stdout
+
+
+@pytest.mark.skipif("not _docker_desktop()", reason="host.docker.internal is Docker Desktop's")
+def test_host_services_unreachable_from_agent(make_sandbox: SandboxFactory, toy_image: str) -> None:
+    import http.server
+    import threading
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        control = docker.run(
+            ["run", "--rm", "--network", "bridge", "--label", "tryout.run=test-control",
+             toy_image, "sh", "-c",
+             f"curl -sS --max-time 8 -o /dev/null -w '%{{http_code}}' http://host.docker.internal:{port}/"],
+            check=False,
+        )  # fmt: skip
+        assert control.stdout.decode().strip() == "200", (
+            "positive control: host reachable on bridge"
+        )
+        box = make_sandbox()
+        for host in ("host.docker.internal", "192.168.65.254", "gateway.docker.internal"):
+            assert _curl_code(box, f"http://{host}:{port}/") in NO_ROUTE, host
+    finally:
+        server.shutdown()

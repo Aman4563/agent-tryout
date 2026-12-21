@@ -1,8 +1,15 @@
 import base64
+import contextlib
 import json
+import re
+import secrets as pysecrets
+import textwrap
 import tomllib
 import urllib.parse
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from tests.unit.tokens import FAKE_OAUTH, fake_bearer_value, fake_jwt
 from tryout.secrets import redact
@@ -157,3 +164,160 @@ def test_scan_tree_checks_names_and_link_targets(tmp_path: Path) -> None:
     assert "name:pattern:anthropic-oauth" in kinds
     for f in findings:
         assert secret not in f.path and FAKE_OAUTH not in f.path
+
+
+# --- Fix round 1: encodings that slip through (S6), paths in findings (S4), streaming ---
+
+
+def _opaque() -> str:
+    """A non-periodic credential with no known pattern, built at runtime."""
+    return "c" + pysecrets.token_urlsafe(45)[:59]
+
+
+def _decoded_runs(text: str) -> bytes:
+    """Every maximal base64 run in ``text`` (newlines removed), decoded at all alignments."""
+    joined = text.replace("\r", "").replace("\n", "")
+    out = b""
+    for run in re.findall(r"[A-Za-z0-9+/=_-]{8,}", joined):
+        for shift in range(4):
+            piece = run[shift:]
+            piece = piece[: len(piece) - len(piece) % 4]
+            for decode in (base64.b64decode, base64.urlsafe_b64decode):
+                with contextlib.suppress(ValueError):
+                    out += decode(piece) + b"|"
+    return out
+
+
+@pytest.mark.parametrize("encode", [base64.b64encode, base64.urlsafe_b64encode])
+def test_redacts_base64_wrapped_at_76_columns(encode: Any) -> None:
+    secret = _opaque()
+    blob = f"PATH=/usr/bin\nTOKEN={secret}\nHOME=/home/agent\nSHELL=/bin/sh\n".encode()
+    wrapped = "\n".join(textwrap.wrap(encode(blob).decode(), 76))
+    assert secret.encode()[:24] in _decoded_runs(wrapped), "the probe must hold the secret"
+    out, count = Redactor([secret.encode()]).redact_text(wrapped)
+    assert count >= 1
+    assert secret.encode()[:24] not in _decoded_runs(out)
+    assert secret.encode()[-24:] not in _decoded_runs(out)
+
+
+@pytest.mark.parametrize("sep", ["\n", "\r\n", "\n  "])
+def test_redacts_secret_split_across_lines(sep: str) -> None:
+    secret = _opaque()
+    out, count = Redactor([secret.encode()]).redact_text("tok=" + secret[:30] + sep + secret[30:])
+    assert count == 1
+    assert secret[:20] not in out and secret[-20:] not in out
+
+
+def test_redacts_hex_encoding() -> None:
+    secret = _opaque()
+    hexed = secret.encode().hex()
+    for text in (hexed, hexed.upper(), f"dump: {hexed}\n"):
+        out, count = Redactor([secret.encode()]).redact_text(text)
+        assert count == 1 and hexed[:32].lower() not in out.lower()
+
+
+def test_redacts_24_character_prefix() -> None:
+    secret = _opaque()
+    redactor = Redactor([secret.encode()])
+    out, count = redactor.redact_text("token=" + secret[:24] + "...")
+    assert count == 1 and secret[:24] not in out
+    assert redactor.redact_text("token=" + secret[:20] + "...")[1] == 0
+
+
+def test_no_prefix_form_for_a_whole_json_blob() -> None:
+    secret = _opaque()
+    blob = json.dumps({"access_token": secret, "token_type": "Bearer"}).encode()
+    redactor = Redactor(secret_values(blob))
+    boilerplate = blob.decode()[:24]  # '{"access_token": "' plus 6 characters
+    assert redactor.redact_text(boilerplate + "zzzz-unrelated")[1] == 0
+
+
+def test_scan_finds_wrapped_and_split_forms(tmp_path: Path) -> None:
+    secret = _opaque()
+    blob = f"X=1\nTOKEN={secret}\n".encode()
+    (tmp_path / "env.b64").write_text("\n".join(textwrap.wrap(base64.b64encode(blob).decode(), 76)))
+    (tmp_path / "split.log").write_text("a\n" + secret[:30] + "\n" + secret[30:] + "\n")
+    found = {(f.path, f.kind) for f in scan_tree(tmp_path, [secret.encode()])}
+    assert ("env.b64", "secret") in found and ("split.log", "secret") in found
+
+
+def test_redact_file_streams_and_handles_chunk_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(redact, "_STREAM_CHUNK", 97)
+    monkeypatch.setattr(redact, "_HOLD_SLACK", 64)
+    secret = _opaque()
+    redactor = Redactor([secret.encode(), FAKE_OAUTH.encode()])
+    wrapped = "\n".join(textwrap.wrap(base64.b64encode(b"K=" + secret.encode()).decode(), 76))
+    pieces = [f"line {i} " + ("x" * (i % 13)) + "\n" for i in range(400)]
+    for at, needle in ((37, secret), (120, wrapped), (211, FAKE_OAUTH), (300, secret[:24])):
+        pieces.insert(at, needle + "\n")
+    text = "".join(pieces) + '{"emailAddress": "a@b.c"}\n'
+    for offset in range(0, 200, 7):  # move every needle across chunk boundaries
+        path = tmp_path / f"f{offset}.log"
+        path.write_text("y" * offset + text)
+        expected = redactor.redact_text("y" * offset + text)
+        assert redactor.redact_file(path) == expected[1]
+        assert path.read_text() == expected[0]
+        assert secret[:20] not in path.read_text()
+
+
+def test_redact_file_does_not_read_whole_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sizes: list[int] = []
+    real_open = open
+
+    class Spy:
+        def __init__(self, handle: Any) -> None:
+            self.handle = handle
+
+        def read(self, size: int = -1) -> bytes:
+            sizes.append(size)
+            return self.handle.read(size)
+
+        def __enter__(self) -> "Spy":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            self.handle.close()
+
+    def spy_open(path: Any, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        handle = real_open(path, mode, *args, **kwargs)
+        return Spy(handle) if mode == "rb" else handle
+
+    path = tmp_path / "big.log"
+    path.write_bytes(b"z" * (3 * redact._STREAM_CHUNK + 5))
+    monkeypatch.setattr(redact, "open", spy_open, raising=False)
+    Redactor([FAKE_OAUTH.encode()]).redact_file(path)
+    assert sizes and all(0 < size <= redact._STREAM_CHUNK for size in sizes)
+
+
+def test_findings_never_carry_the_secret_in_their_path(tmp_path: Path) -> None:
+    secret = _opaque()
+    for value in (secret, FAKE_OAUTH):
+        (tmp_path / f"cred-{value}.txt").write_text(f"x {value}\n")
+    (tmp_path / f"dir-{secret}").mkdir()
+    (tmp_path / f"dir-{secret}" / "inner.txt").write_text(f"{FAKE_OAUTH}\n")
+    findings = scan_tree(tmp_path, [secret.encode()])
+    assert {f.kind for f in findings} >= {"secret", "name:secret", "pattern:anthropic-oauth"}
+    for f in findings:
+        assert secret not in f.path and FAKE_OAUTH not in f.path, f
+        assert secret[:24] not in f.path
+
+
+def test_cli_scan_prints_no_secret_from_a_file_name(tmp_path: Path) -> None:
+    from typer.testing import CliRunner
+
+    from tryout.cli import app
+
+    (tmp_path / f"cred-{FAKE_OAUTH}.txt").write_text(f"{FAKE_OAUTH}\n")
+    result = CliRunner().invoke(app, ["secrets", "scan", str(tmp_path), "--no-keychain"])
+    assert result.exit_code == 1
+    assert "pattern:anthropic-oauth" in result.output
+    assert FAKE_OAUTH not in result.output and FAKE_OAUTH[:24] not in result.output
+
+
+def test_email_address_key_is_redacted() -> None:
+    out, count = Redactor([]).redact_text('{"emailAddress": "me@example.com", "x": 1}')
+    assert count == 1 and "me@example.com" not in out

@@ -9,6 +9,7 @@ user and email fields in JSON are replaced with ``[REDACTED:id]``.
 from __future__ import annotations
 
 import base64
+import codecs
 import importlib.resources
 import json
 import os
@@ -20,9 +21,7 @@ import urllib.parse
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
-
-from tryout.store import write_bytes_atomic
+from typing import Any, BinaryIO
 
 SECRET = "[REDACTED:secret]"  # noqa: S105 (a placeholder, not a password)
 PATTERN = "[REDACTED:pattern]"
@@ -40,7 +39,7 @@ _PATTERNS: dict[str, re.Pattern[str]] = {
     "jwt": re.compile(r"eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}"),
 }
 
-_ID_KEY = r"(?i:(?:account|org|organization|user)[_-]?(?:id|uuid)|email(?:_address)?)"
+_ID_KEY = r"(?i:(?:account|org|organization|user)[_-]?(?:id|uuid)|email(?:[_-]?address)?)"
 _ID_ESCAPED = re.compile(r'(\\"' + _ID_KEY + r'\\"\s*:\s*)(?:\\"(?:(?!\\").)*\\"|-?\d+(?:\.\d+)?)')
 _ID_PLAIN = re.compile(r'("' + _ID_KEY + r'"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?)')
 
@@ -102,7 +101,21 @@ def _base64_forms(raw: bytes) -> set[str]:
     return forms
 
 
-def _forms(secret: bytes) -> set[str]:
+_SEP = r"\s{0,4}"  # a tolerated gap between characters: line wraps, CRLF, indentation
+_TOLERANT_MAX = 1024  # longer forms (whole credential files) are matched exactly
+_PREFIX = 24  # a truncated token still leaks: match the first 24 characters of a leaf value
+_STREAM_CHUNK = 4 << 20
+_HOLD_SLACK = 4096  # extra look-ahead kept unemitted while streaming, for token patterns
+_CUT_SLACK = 16  # keep a lookbehind (``Bearer``) on the same side of a cut as its match
+_WS = re.compile(r"\s+")
+
+
+def _leaf_like(text: str) -> bool:
+    return not _WS.search(text) and not text.startswith(("{", "["))
+
+
+def _forms(secret: bytes) -> tuple[set[str], set[str]]:
+    """(exact forms, gap-tolerant forms) of one secret."""
     text = secret.decode(_ENC, _ERRORS)
     forms = {text}
     forms |= _base64_forms(secret)
@@ -110,22 +123,52 @@ def _forms(secret: bytes) -> set[str]:
     forms.add(urllib.parse.quote_plus(secret, safe=""))
     forms.add(json.dumps(text)[1:-1])
     forms.add(json.dumps(text, ensure_ascii=False)[1:-1])
-    return {form for form in forms if form}
+    forms |= {secret.hex(), secret.hex().upper()}
+    if _leaf_like(text) and len(text) > _PREFIX:
+        forms.add(text[:_PREFIX])
+    forms = {form for form in forms if form}
+    tolerant = {f for f in forms if len(f) <= _TOLERANT_MAX and not _WS.search(f)}
+    return forms - tolerant, tolerant
 
 
 class Redactor:
+    """Replaces every known secret form, token patterns and account IDs.
+
+    Redaction and scanning share one matcher. Files are processed in bounded segments,
+    cut only where no match crosses, so a stream is never read whole.
+    """
+
     def __init__(self, secrets: list[bytes]) -> None:
-        forms: set[str] = set()
+        exact: set[str] = set()
+        tolerant: set[str] = set()
         for secret in secrets:
             if secret:
-                forms |= _forms(secret)
+                more_exact, more_tolerant = _forms(secret)
+                exact |= more_exact
+                tolerant |= more_tolerant
+        exact -= tolerant
+        pieces = [(f, re.escape(f)) for f in exact]
+        pieces += [(f, _SEP.join(map(re.escape, f))) for f in tolerant]
         # Longest first, so a full encoding wins over its own core at the same position.
-        ordered = sorted(forms, key=lambda form: (-len(form), form))
-        self._secrets = re.compile("|".join(map(re.escape, ordered))) if ordered else None
+        pieces.sort(key=lambda piece: (-len(piece[0]), piece[0]))
+        self._secrets = re.compile("|".join(rx for _, rx in pieces)) if pieces else None
+        self._exact = sorted(exact, key=len)
+        self._needles = sorted(tolerant, key=len)
+        longest = max([5 * len(f) for f in tolerant] + [len(f) for f in exact] + [0])
+        self.hold = longest + _HOLD_SLACK
+
+    def _may_hold_secret(self, text: str) -> bool:
+        """A cheap superset test before the gap-tolerant alternation runs."""
+        if self._secrets is None:
+            return False
+        if any(form in text for form in self._exact):
+            return True
+        squeezed = _WS.sub("", text)
+        return any(form in squeezed for form in self._needles)
 
     def redact_text(self, s: str) -> tuple[str, int]:
         total = 0
-        if self._secrets is not None:
+        if self._secrets is not None and self._may_hold_secret(s):
             s, n = self._secrets.subn(SECRET, s)
             total += n
         for name, pattern in _PATTERNS.items():
@@ -138,18 +181,79 @@ class Redactor:
         total += n
         return s, total
 
+    def matches(self, text: str) -> Iterator[tuple[str, int]]:
+        """(kind, offset) of every secret form and token pattern in ``text``."""
+        if self._secrets is not None and self._may_hold_secret(text):
+            for m in self._secrets.finditer(text):
+                yield "secret", m.start()
+        for name, pattern in _PATTERNS.items():
+            for m in pattern.finditer(text):
+                yield f"pattern:{name}", m.start()
+
+    def find_secret(self, text: str) -> bool:
+        return any(kind == "secret" for kind, _ in self.matches(text))
+
+    def _regexes(self) -> list[re.Pattern[str]]:
+        found = [*_PATTERNS.values(), _ID_ESCAPED, _ID_PLAIN]
+        return [self._secrets, *found] if self._secrets is not None else found
+
+    def _safe_cut(self, text: str, cut: int) -> int:
+        """Move ``cut`` left until no match (or its lookbehind) crosses it."""
+        floor = max(0, cut - self.hold)
+        for _ in range(64):
+            starts = [
+                m.start() - _CUT_SLACK
+                for rx in self._regexes()
+                for m in rx.finditer(text, floor)
+                if m.start() - _CUT_SLACK < cut < m.end()
+            ]
+            if not starts:
+                return cut
+            moved = max(min(starts), floor)
+            if moved <= floor:
+                return cut  # a single match longer than the window: emit as is
+            cut = moved
+        return cut
+
+    def segments(self, source: BinaryIO) -> Iterator[str]:
+        """Decode ``source`` in bounded reads and yield pieces no match crosses."""
+        decoder = codecs.getincrementaldecoder(_ENC)(errors=_ERRORS)
+        buf = ""
+        while True:
+            data = source.read(_STREAM_CHUNK)
+            buf += decoder.decode(data, final=not data)
+            if not data:
+                if buf:
+                    yield buf
+                return
+            if len(buf) > 2 * self.hold:
+                cut = self._safe_cut(buf, len(buf) - self.hold)
+                yield buf[:cut]
+                buf = buf[cut:]
+
     def redact_file(self, path: Path) -> int:
-        text = path.read_bytes().decode(_ENC, _ERRORS)
-        redacted, count = self.redact_text(text)
-        if count:
-            write_bytes_atomic(path, redacted.encode(_ENC, _ERRORS))
-        return count
+        """Redact ``path`` in place, streaming; rewritten only if something was replaced."""
+        total = 0
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=".redact-", suffix=".part")
+        tmp = Path(tmp_name)
+        try:
+            with open(path, "rb") as source, os.fdopen(fd, "wb") as out:
+                for segment in self.segments(source):
+                    redacted, count = self.redact_text(segment)
+                    total += count
+                    out.write(redacted.encode(_ENC, _ERRORS))
+            if total:
+                shutil.copymode(path, tmp)
+                os.replace(tmp, path)
+            else:
+                tmp.unlink()
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return total
 
     def redact_tree(self, root: Path) -> int:
         return sum(self.redact_file(path) for path in _files(root))
-
-    def find_secret(self, line: str) -> bool:
-        return self._secrets is not None and self._secrets.search(line) is not None
 
 
 def _files(root: Path) -> Iterator[Path]:
@@ -178,45 +282,45 @@ def gitleaks_config() -> Path:
 
 
 def scan_tree(root: Path, secrets: list[bytes]) -> list[Finding]:
-    """Literal and pattern hits, merged with ``gitleaks dir``. Fails closed without gitleaks."""
+    """Secret forms and token patterns in file contents (streamed), names and link targets,
+    merged with ``gitleaks dir``. Fails closed without gitleaks. Every reported path is
+    redacted, so a finding never carries the value."""
     redactor = Redactor(secrets)
     findings: set[Finding] = set()
     for path in _files(root):
         rel = path.relative_to(root).as_posix()
-        text = path.read_bytes().decode(_ENC, _ERRORS)
-        for number, line in enumerate(text.splitlines(), start=1):
-            if redactor.find_secret(line):
-                findings.add(Finding(rel, number, "secret"))
-            for name, pattern in _PATTERNS.items():
-                if pattern.search(line):
-                    findings.add(Finding(rel, number, f"pattern:{name}"))
+        line = 1
+        with open(path, "rb") as source:
+            for segment in redactor.segments(source):
+                for kind, offset in redactor.matches(segment):
+                    findings.add(
+                        _finding(redactor, rel, line + segment.count("\n", 0, offset), kind)
+                    )
+                line += segment.count("\n")
     findings.update(_name_findings(root, redactor))
-    findings.update(_gitleaks(root))
+    findings.update(_gitleaks(root, redactor))
     return sorted(findings)
 
 
+def _finding(redactor: Redactor, rel: str, line: int, kind: str) -> Finding:
+    return Finding(redactor.redact_text(rel)[0], line, kind)
+
+
 def _name_findings(root: Path, redactor: Redactor) -> Iterator[Finding]:
-    """Secrets in file or folder names and in symlink targets. The reported path is
-    itself redacted, so a finding never carries the value."""
-
-    def hits(text: str) -> list[str]:
-        kinds = ["secret"] if redactor.find_secret(text) else []
-        return kinds + [f"pattern:{n}" for n, p in _PATTERNS.items() if p.search(text)]
-
+    """Secrets in file or folder names and in symlink targets."""
     for folder, dirs, names in os.walk(root, followlinks=False):
         dirs.sort()
         for name in sorted([*dirs, *names]):
             path = Path(folder) / name
             rel = path.relative_to(root).as_posix()
-            shown = redactor.redact_text(rel)[0]
-            for kind in hits(name):
-                yield Finding(shown, 0, f"name:{kind}")
+            for kind, _ in redactor.matches(name):
+                yield _finding(redactor, rel, 0, f"name:{kind}")
             if path.is_symlink():
-                for kind in hits(os.readlink(path)):
-                    yield Finding(shown, 0, f"link:{kind}")
+                for kind, _ in redactor.matches(os.readlink(path)):
+                    yield _finding(redactor, rel, 0, f"link:{kind}")
 
 
-def _gitleaks(root: Path) -> list[Finding]:
+def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
     binary = shutil.which("gitleaks")
     if binary is None:
         raise RuntimeError("gitleaks is not installed; refusing to report a clean scan")
@@ -253,6 +357,8 @@ def _gitleaks(root: Path) -> list[Finding]:
         elif file.parts[: len(root.parts)] == root.parts:
             file = Path(*file.parts[len(root.parts) :])
         found.append(
-            Finding(file.as_posix(), int(entry["StartLine"]), f"gitleaks:{entry['RuleID']}")
+            _finding(
+                redactor, file.as_posix(), int(entry["StartLine"]), f"gitleaks:{entry['RuleID']}"
+            )
         )
     return found

@@ -1,5 +1,7 @@
 import contextlib
 import io
+import os
+import secrets as pysecrets
 import subprocess
 import tarfile
 from pathlib import Path
@@ -7,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from tests.unit.gitutil import git_env
+from tests.unit.tokens import FAKE_OAUTH, fake_jwt
 from tryout import config
 from tryout.sandbox import collect
 from tryout.sandbox.collect import CollectError, UnsafeTreeError, diff_trees, extract_tree
@@ -58,7 +62,7 @@ def test_diff_trees_ignores_dotgit_and_forces_ignored_files(staging: Path) -> No
             "./secret/x.py": b"print(1)\n",
         }
     )
-    diff = diff_trees(BASE, final)
+    diff = diff_trees(BASE, final, secrets=[])
     assert "+two" in diff
     assert "new.log" in diff and "+hidden by gitignore" in diff
     assert "secret/x.py" in diff
@@ -67,8 +71,8 @@ def test_diff_trees_ignores_dotgit_and_forces_ignored_files(staging: Path) -> No
 
 def test_diff_trees_deletion_and_no_change() -> None:
     base = make_tar({"./a.txt": b"one\n", "./b.txt": b"gone\n"})
-    assert diff_trees(base, base) == ""
-    diff = diff_trees(base, make_tar({"./a.txt": b"one\n"}))
+    assert diff_trees(base, base, secrets=[]) == ""
+    diff = diff_trees(base, make_tar({"./a.txt": b"one\n"}), secrets=[])
     assert "deleted file" in diff and "b.txt" in diff
 
 
@@ -76,7 +80,7 @@ def test_diff_trees_accepts_tar_files(tmp_path: Path) -> None:
     base, final = tmp_path / "base.tar", tmp_path / "final.tar"
     base.write_bytes(BASE)
     final.write_bytes(make_tar({"./a.txt": b"two\n", "./.gitignore": b"*.log\nsecret/\n"}))
-    assert "+two" in diff_trees(base, final)
+    assert "+two" in diff_trees(base, final, secrets=[])
 
 
 def test_diff_trees_detects_same_size_same_mtime_edit() -> None:
@@ -84,21 +88,21 @@ def test_diff_trees_detects_same_size_same_mtime_edit() -> None:
     # so a stat-only check would call it unchanged.
     base = make_tar({"./a.txt": b"one\n"})
     final = make_tar({"./a.txt": b"two\n"})
-    diff = diff_trees(base, final)
+    diff = diff_trees(base, final, secrets=[])
     assert "-one" in diff and "+two" in diff
 
 
 def test_diff_trees_ignores_tree_gitattributes() -> None:
     base = make_tar({"./a.txt": b"x\r\n"})
     final = make_tar({"./a.txt": b"x\r\ny\r\n", "./.gitattributes": b"* text=auto eol=lf\n"})
-    diff = diff_trees(base, final)
+    diff = diff_trees(base, final, secrets=[])
     assert "+y\r\n" in diff
 
 
 def test_diff_trees_binary_files_use_binary_patch() -> None:
     base = make_tar({"./a.bin": b"\x00\x01\x02"})
     final = make_tar({"./a.bin": b"\x00\x01\x03\xff"})
-    assert "GIT binary patch" in diff_trees(base, final)
+    assert "GIT binary patch" in diff_trees(base, final, secrets=[])
 
 
 @pytest.mark.parametrize(
@@ -121,7 +125,7 @@ def test_diff_trees_binary_files_use_binary_patch() -> None:
 def test_rejects_git_metadata_members(name: str) -> None:
     final = make_tar({"./a.txt": b"one\n", name: b"[core]\n"})
     with pytest.raises(UnsafeTreeError, match="git metadata"):
-        diff_trees(BASE, final)
+        diff_trees(BASE, final, secrets=[])
 
 
 def test_normal_dot_files_still_extract() -> None:
@@ -135,7 +139,7 @@ def test_normal_dot_files_still_extract() -> None:
             "./.gitx": b"z\n",
         }
     )
-    diff = diff_trees(BASE, final)
+    diff = diff_trees(BASE, final, secrets=[])
     for path in (".github/workflows/ci.yml", ".gitmodules.txt", "git/x.py", ".gitx"):
         assert path in diff
 
@@ -177,12 +181,25 @@ def test_no_hook_runs_during_host_git_on_tree_with_git_like_names(tmp_path: Path
     assert not (gitdir / "hooks" / "post-commit").exists()
 
 
+def test_planted_hooks_do_run_under_plain_git(tmp_path: Path) -> None:
+    """Positive control for the test above: the same planted tree, under plain git that
+    treats the tree's own .git as the repository, does run the planted commands."""
+    sentinel = tmp_path / "control"
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    _hook_tree(tree, sentinel)
+    env = {**git_env(), "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    for args in (("init", "-q"), ("add", "-A"), ("commit", "-q", "-m", "x"), ("status",)):
+        subprocess.run(["git", *args], cwd=tree, env=env, capture_output=True, check=False)
+    assert sentinel.exists(), "the planted fsmonitor/hook must fire under plain git"
+
+
 def test_diff_trees_with_hook_member_rejected_and_never_runs(tmp_path: Path) -> None:
     sentinel = tmp_path / "pwned"
     hook = f"#!/bin/sh\ntouch {sentinel}\n".encode()
     final = make_tar({"./a.txt": b"two\n", "./.GIT/hooks/post-commit": hook}, mode=0o755)
     with pytest.raises(UnsafeTreeError):
-        diff_trees(BASE, final)
+        diff_trees(BASE, final, secrets=[])
     assert not sentinel.exists()
 
 
@@ -195,7 +212,7 @@ def test_every_host_git_call_is_hardened(monkeypatch: pytest.MonkeyPatch) -> Non
         return real(argv, **kwargs)
 
     monkeypatch.setattr(collect.subprocess, "run", spy)
-    diff_trees(BASE, make_tar({"./a.txt": b"two\n"}))
+    diff_trees(BASE, make_tar({"./a.txt": b"two\n"}), secrets=[])
     git_calls = [(argv, kw) for argv, kw in calls if argv and argv[0] == "git"]
     assert git_calls
     for argv, kwargs in git_calls:
@@ -215,7 +232,7 @@ def test_extraction_uses_data_filter(monkeypatch: pytest.MonkeyPatch) -> None:
         real(self, *args, **kwargs)
 
     monkeypatch.setattr(tarfile.TarFile, "extractall", spy)
-    diff_trees(BASE, make_tar({"./a.txt": b"two\n"}))
+    diff_trees(BASE, make_tar({"./a.txt": b"two\n"}), secrets=[])
     assert filters and all(f == "data" for f in filters)
 
 
@@ -234,34 +251,34 @@ def test_rejects_links_outside_tree(
 ) -> None:
     final = make_tar({"./a.txt": b"one\n"}, links=links, hardlinks=hardlinks)
     with pytest.raises(UnsafeTreeError, match="link"):
-        diff_trees(BASE, final)
+        diff_trees(BASE, final, secrets=[])
 
 
 def test_link_inside_tree_allowed() -> None:
     final = make_tar(
         {"./a.txt": b"one\n", "./.gitignore": b"*.log\nsecret/\n"}, links={"./l": "a.txt"}
     )
-    assert "new file mode 120000" in diff_trees(BASE, final)
+    assert "new file mode 120000" in diff_trees(BASE, final, secrets=[])
 
 
 def test_rejects_path_escape() -> None:
     with pytest.raises(UnsafeTreeError):
-        diff_trees(BASE, make_tar({"../escape.txt": b"x\n"}))
+        diff_trees(BASE, make_tar({"../escape.txt": b"x\n"}), secrets=[])
     with pytest.raises(UnsafeTreeError):
-        diff_trees(BASE, make_tar({"/abs.txt": b"x\n"}))
+        diff_trees(BASE, make_tar({"/abs.txt": b"x\n"}), secrets=[])
 
 
 def test_rejects_tree_over_size_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "MAX_TREE_BYTES", 10)
     with pytest.raises(UnsafeTreeError, match=r"exceeds .* bytes"):
-        diff_trees(make_tar({"./a.txt": b"x"}), make_tar({"./a.txt": b"y" * 20}))
+        diff_trees(make_tar({"./a.txt": b"x"}), make_tar({"./a.txt": b"y" * 20}), secrets=[])
 
 
 def test_rejects_tree_over_member_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(config, "MAX_TREE_MEMBERS", 3)
     many = make_tar({f"./f{i}.txt": b"x" for i in range(5)})
     with pytest.raises(UnsafeTreeError, match="more than 3 members"):
-        diff_trees(make_tar({"./a.txt": b"x"}), many)
+        diff_trees(make_tar({"./a.txt": b"x"}), many, secrets=[])
 
 
 def test_stream_to_file_caps_bytes(tmp_path: Path) -> None:
@@ -328,3 +345,66 @@ def test_exact_duplicate_member_is_not_a_collision(tmp_path: Path) -> None:
             tar.addfile(info, io.BytesIO(data))
     extract_tree(buf.getvalue(), tmp_path / "out")
     assert (tmp_path / "out" / "a.txt").read_bytes() == b"new\n"
+
+
+# --- Fix round 1 (S2): a secret in any changed file voids the diff ---
+
+PYC_WITH_TOKEN = b"\x00\x01\x02\x03" + FAKE_OAUTH.encode() + b"\x00" * 64
+
+
+def test_token_in_binary_file_voids_the_diff() -> None:
+    final = make_tar({"./a.txt": b"one\n", "./__pycache__/m.cpython-312.pyc": PYC_WITH_TOKEN})
+    with pytest.raises(collect.SecretInTreeError) as caught:
+        diff_trees(BASE, final, secrets=[FAKE_OAUTH.encode()])
+    message = str(caught.value)
+    assert "__pycache__/m.cpython-312.pyc" in message and "secret" in message
+    assert FAKE_OAUTH not in message
+
+
+def test_opaque_secret_in_binary_voids_even_without_a_pattern() -> None:
+    opaque = "c" + pysecrets.token_urlsafe(45)[:59]
+    final = make_tar({"./a.txt": b"one\n", "./cache.bin": b"\xff\xfe" + opaque.encode() + b"\x00"})
+    with pytest.raises(collect.SecretInTreeError):
+        diff_trees(BASE, final, secrets=[opaque.encode()])
+    assert "cache.bin" in diff_trees(BASE, final, secrets=[]), "no known secret, no pattern"
+
+
+def test_token_pattern_in_changed_text_file_voids_the_diff() -> None:
+    final = make_tar({"./a.txt": b"one\n", "./leak.txt": f"token={FAKE_OAUTH}\n".encode()})
+    with pytest.raises(collect.SecretInTreeError, match=r"leak\.txt"):
+        diff_trees(BASE, final, secrets=[])
+
+
+def test_file_named_after_the_token_voids_without_leaking_it() -> None:
+    final = make_tar({"./a.txt": b"one\n", f"./cred-{FAKE_OAUTH}.txt": b"x\n"})
+    with pytest.raises(collect.SecretInTreeError) as caught:
+        diff_trees(BASE, final, secrets=[FAKE_OAUTH.encode()])
+    assert FAKE_OAUTH not in str(caught.value) and "name:" in str(caught.value)
+
+
+def test_untouched_token_fixture_does_not_void() -> None:
+    fixture = f"TOKEN = '{fake_jwt()}'\n".encode()
+    base = make_tar({"./a.txt": b"one\n", "./tests/fixtures/jwt.py": fixture})
+    final = make_tar({"./a.txt": b"two\n", "./tests/fixtures/jwt.py": fixture})
+    diff = diff_trees(base, final, secrets=[])
+    assert "+two" in diff and "jwt.py" not in diff
+
+
+def test_deleting_a_file_that_held_a_token_does_not_void() -> None:
+    base = make_tar({"./a.txt": b"one\n", "./old.txt": f"{FAKE_OAUTH}\n".encode()})
+    diff = diff_trees(base, make_tar({"./a.txt": b"one\n"}), secrets=[FAKE_OAUTH.encode()])
+    assert "deleted file mode" in diff
+
+
+def test_diff_trees_requires_the_secrets_argument() -> None:
+    with pytest.raises(TypeError):
+        diff_trees(BASE, BASE)  # type: ignore[call-arg]
+
+
+def test_extraction_refuses_python_before_3_12_11(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(collect.sys, "version_info", (3, 12, 10, "final", 0))
+    with pytest.raises(RuntimeError, match=r"3\.12\.11"):
+        extract_tree(BASE, tmp_path / "out")
+    assert not (tmp_path / "out").exists()

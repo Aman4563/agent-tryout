@@ -10,13 +10,15 @@ from __future__ import annotations
 
 import contextlib
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Literal
 
-from tryout.sandbox import docker
+from tryout import config
+from tryout.sandbox import collect, docker
 from tryout.sandbox.egress import egress_image
 
 HOME = "/home/agent"
@@ -59,6 +61,8 @@ EGRESS_LIMITS = [
 ]
 _READY_TIMEOUT_S = 15.0
 _KILL_WAIT_S = 10.0
+_PUMP_CHUNK = 1 << 16
+_POLL_S = 0.2
 
 
 @dataclass(frozen=True)
@@ -67,6 +71,7 @@ class ExecResult:
     timed_out: bool
     oom: bool
     wall_s: float
+    capped: Literal["stdout", "stderr"] | None = None  # output went over its cap: killed
 
 
 @dataclass
@@ -101,6 +106,15 @@ class AgentSandbox:
     def start(self) -> None:
         if self.egress != "connect":
             raise NotImplementedError("SNI passthrough egress is not built yet")
+        try:
+            self._start()
+        except BaseException:
+            # A half-started sandbox must not outlive the failure: the agent container's
+            # Config.Env holds the secret values.
+            self.stop()
+            raise
+
+    def _start(self) -> None:
         labels = {"tryout.run": self.run_id}
         docker.network_create_internal(self.network, labels=labels)
         docker.run(
@@ -187,7 +201,10 @@ class AgentSandbox:
     ) -> ExecResult:
         """Run ``argv`` in the agent container, streaming output to the given files.
 
-        On timeout: SIGTERM to every process but PID 1, ``grace_s`` seconds, then SIGKILL.
+        Each stream is capped (``config.MAX_AGENT_STDOUT_BYTES`` / ``..._STDERR_BYTES``):
+        over its cap the file is cut there, every agent process is killed and ``capped``
+        says which stream. On timeout: SIGTERM to every process but PID 1, ``grace_s``
+        seconds, then SIGKILL. After any exit, processes the agent left behind are killed.
         """
         command = ["docker", "exec"]
         if stdin is not None:
@@ -197,9 +214,34 @@ class AgentSandbox:
         proc = subprocess.Popen(
             command,
             stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-            stdout=stdout,
-            stderr=stderr,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
+        over_cap = threading.Event()
+        capped: list[Literal["stdout", "stderr"]] = []
+        assert proc.stdout is not None and proc.stderr is not None
+        streams = (
+            (proc.stdout, stdout, config.MAX_AGENT_STDOUT_BYTES, "stdout"),
+            (proc.stderr, stderr, config.MAX_AGENT_STDERR_BYTES, "stderr"),
+        )
+
+        def pump(
+            source: BinaryIO, sink: BinaryIO, cap: int, name: Literal["stdout", "stderr"]
+        ) -> None:
+            written = 0
+            while chunk := source.read1(_PUMP_CHUNK):  # type: ignore[attr-defined]
+                room = cap - written
+                if room > 0:
+                    sink.write(chunk[:room])
+                    written += min(len(chunk), room)
+                if len(chunk) > room and not over_cap.is_set():
+                    capped.append(name)
+                    over_cap.set()
+                # Past the cap, keep draining so the docker client never blocks.
+
+        pumps = [threading.Thread(target=pump, args=stream, daemon=True) for stream in streams]
+        for thread in pumps:
+            thread.start()
         feeder: threading.Thread | None = None
         if stdin is not None and proc.stdin is not None:
             pipe = proc.stdin
@@ -213,36 +255,65 @@ class AgentSandbox:
             feeder = threading.Thread(target=feed, daemon=True)
             feeder.start()
         timed_out = False
-        try:
-            proc.wait(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            self._signal_all("TERM")
-            try:
-                proc.wait(timeout=grace_s)
-            except subprocess.TimeoutExpired:
+        deadline = started + timeout_s
+        while proc.poll() is None:
+            if over_cap.is_set():
+                # Killing the docker client would leave the agent running in the container.
                 self._signal_all("KILL")
-                try:
-                    proc.wait(timeout=_KILL_WAIT_S)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+                self._reap(proc, _KILL_WAIT_S)
+                break
+            if time.monotonic() >= deadline:
+                timed_out = True
+                self._signal_all("TERM")
+                if not self._reap(proc, grace_s):
+                    self._signal_all("KILL")
+                    self._reap(proc, _KILL_WAIT_S)
+                break
+            time.sleep(_POLL_S)
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        self._signal_all("KILL")  # whatever the agent left running in the background
+        for thread in pumps:
+            thread.join(timeout=10)
         if feeder is not None:
             feeder.join(timeout=5)
         code = proc.returncode
+        cap = capped[0] if capped else None
         return ExecResult(
             exit_code=code,
             timed_out=timed_out,
-            oom=code == 137 and not timed_out,
+            oom=code == 137 and not timed_out and cap is None,
             wall_s=time.monotonic() - started,
+            capped=cap,
         )
+
+    @staticmethod
+    def _reap(proc: subprocess.Popen[bytes], wait_s: float) -> bool:
+        try:
+            proc.wait(timeout=wait_s)
+        except subprocess.TimeoutExpired:
+            return False
+        return True
 
     def _signal_all(self, signal: str) -> None:
         # kill -1 reaches every process the agent user owns except PID 1 (sleep) and itself.
         docker.run(["exec", self.agent, "sh", "-c", f"kill -{signal} -1"], check=False)
 
+    def save_proxy_log(self, dest: Path) -> Path:
+        """Stream the proxy's JSON lines to ``dest``, capped at ``config.MAX_PROXY_LOG_BYTES``
+        (CollectError over the cap)."""
+        return collect.stream_to_file(
+            ["docker", "logs", self.proxy],
+            dest,
+            max_bytes=config.MAX_PROXY_LOG_BYTES,
+            timeout_s=config.DOCKER_TIMEOUT_S,
+        )
+
     def proxy_log(self) -> str:
-        return docker.run(["logs", self.proxy]).stdout.decode("utf-8", "replace")
+        """The proxy log as text (capped like ``save_proxy_log``)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            return self.save_proxy_log(Path(tmp) / "proxy.jsonl").read_text("utf-8", "replace")
 
     def stop(self) -> None:
         """Remove the agent and egress containers and the network; keep the volume."""

@@ -20,10 +20,12 @@ import posixpath
 import secrets
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
 import unicodedata
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
 from tryout import config
@@ -45,6 +47,11 @@ class CollectError(RuntimeError):
 
 class UnsafeTreeError(ValueError):
     """A collected tree holds something the host refuses to extract."""
+
+
+class SecretInTreeError(UnsafeTreeError):
+    """A changed file holds a credential (in its bytes, name or link target). The run is
+    void: a binary patch would carry the secret past redaction. Never names the value."""
 
 
 def stream_to_file(argv: list[str], dest: Path, *, max_bytes: int, timeout_s: float) -> Path:
@@ -191,8 +198,14 @@ def _open_tar(source: Path | bytes) -> tarfile.TarFile:
     return tarfile.open(source, mode="r:")
 
 
+# tarfile's extraction filters had bypasses fixed in 3.12.11 (CVE-2025-4517 and others).
+MIN_PYTHON = (3, 12, 11)
+
+
 def extract_tree(source: Path | bytes, dest: Path) -> None:
     """Check every member, then extract with tarfile's ``data`` filter."""
+    if tuple(sys.version_info[:3]) < MIN_PYTHON:
+        raise RuntimeError("extracting agent trees needs Python 3.12.11 or later")
     try:
         with _open_tar(source) as tar:
             members = _check_members(tar)
@@ -257,10 +270,36 @@ def _empty(folder: Path) -> None:
             child.unlink()
 
 
-def diff_trees(base_tar: Path | bytes, final_tar: Path | bytes) -> str:
+def _scan_changed(git: HostGit, tree: Path, scan_dir: Path, secrets: Sequence[bytes]) -> None:
+    """Scan the raw bytes, names and link targets of every added or modified file."""
+    from tryout.secrets.redact import scan_tree
+
+    listed = git.run("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=d")
+    scan_dir.mkdir()
+    for raw in filter(None, listed.split(b"\0")):
+        rel = os.fsdecode(raw)
+        source, copy = tree / rel, scan_dir / rel
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        if source.is_symlink():
+            os.symlink(os.readlink(source), copy)
+        elif source.is_file():
+            shutil.copyfile(source, copy)
+    findings = scan_tree(scan_dir, list(secrets))
+    if findings:
+        shown = ", ".join(f"{f.path}:{f.line}:{f.kind}" for f in findings[:10])
+        more = f" (+{len(findings) - 10} more)" if len(findings) > 10 else ""
+        raise SecretInTreeError(f"changed files hold a secret: {shown}{more}")
+
+
+def diff_trees(base_tar: Path | bytes, final_tar: Path | bytes, *, secrets: Sequence[bytes]) -> str:
     """``git diff --cached --binary`` from the base tree to the final tree, built on the host.
 
-    Raises UnsafeTreeError if either tree fails the member checks.
+    Before the diff is produced, every added or modified file is scanned on raw bytes for
+    ``secrets`` (every form the redactor knows) and token patterns: ``git diff --binary``
+    base85-encodes binaries, so redacting the diff text afterwards cannot work.
+
+    Raises UnsafeTreeError if either tree fails the member checks, SecretInTreeError if a
+    changed file holds a secret.
     """
     config.STAGING.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=config.STAGING, prefix="diff-") as tmp:
@@ -277,6 +316,7 @@ def diff_trees(base_tar: Path | bytes, final_tar: Path | bytes) -> str:
         # reused inode) would look unchanged to the index's stat check.
         git.run("read-tree", "--empty")
         git.run("add", "-A", "-f")
+        _scan_changed(git, tree, Path(tmp) / "scan", secrets)
         diff = git.run("diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD")
     return diff.decode("utf-8", "surrogateescape")
 

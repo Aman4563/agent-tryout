@@ -63,6 +63,12 @@ MAX_TAR_BYTES = 1536 * 1024 * 1024  # bytes streamed from a collector, archive o
 MAX_TREE_BYTES = 1024 * 1024 * 1024  # total size of the files in one collected tree
 MAX_TREE_MEMBERS = 200_000  # entries in one collected tree
 MAX_HOME_TAR_BYTES = 600 * 1024 * 1024  # HOME is a 512m tmpfs
+# Agent output written to Mac files: over a cap, the agent is killed and the run void.
+MAX_AGENT_STDOUT_BYTES = 512 * 1024 * 1024
+MAX_AGENT_STDERR_BYTES = 64 * 1024 * 1024
+MAX_PROXY_LOG_BYTES = 64 * 1024 * 1024
+MAX_EXPORT_BYTES = 256 * 1024 * 1024  # each post-run export command's stdout
+MAX_CREDENTIAL_BYTES = 1024 * 1024  # a credential file read back after the run
 
 # Subprocess timeouts, in seconds.
 DOCKER_TIMEOUT_S = 300.0  # default for one docker CLI call

@@ -343,3 +343,14 @@ def test_cli_secrets_login_uses_decision(monkeypatch: pytest.MonkeyPatch, tmp_pa
             {"image": "tryout/base-toy:x"},
         )
     ]
+
+
+def test_decision_versions_match_pins() -> None:
+    """pins.toml is the source of truth for CLI versions; the decision record must agree."""
+    from tryout.agents import pins
+
+    table = pins.load_pins()
+    decisions = load_decisions(ROOT / "spike" / "decisions.json")
+    assert {name: d.version for name, d in decisions.items()} == {
+        name: str(pin["version"]) for name, pin in table.items()
+    }

@@ -180,3 +180,20 @@ def test_cache_layout_under_tryout_cache() -> None:
     assert config.LOGS == config.CACHE / "logs"
     assert config.BOOTSTRAP_SEED == 4563
     assert os.fspath(config.REPO_ROOT)
+
+
+@pytest.mark.parametrize("failing", ["replace", "fsync"])
+def test_atomic_write_failure_keeps_old_file_and_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    target = tmp_path / "v.json"
+    target.write_bytes(b"old contents\n")
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise OSError(f"{failing} failed")
+
+    monkeypatch.setattr(store.os, failing, boom)
+    with pytest.raises(OSError, match=f"{failing} failed"):
+        store.write_bytes_atomic(target, b"new contents\n")
+    assert target.read_bytes() == b"old contents\n"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["v.json"]

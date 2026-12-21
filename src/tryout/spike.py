@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import secrets
 import shutil
+import tempfile
 from pathlib import Path
 from typing import Literal
 
@@ -86,8 +87,57 @@ def _write_tmp_file(box: AgentSandbox, path: str, data: bytes) -> None:
 
 
 def _read_home_file(box: AgentSandbox, rel: str) -> bytes:
-    out = docker.run(["exec", box.agent, "cat", f"/home/agent/{rel}"], check=False)
-    return out.stdout if out.returncode == 0 else b""
+    """A HOME file after the run, capped at ``config.MAX_CREDENTIAL_BYTES`` (CollectError over
+    the cap: a credential that can't be read whole can't be redacted, so the run is void)."""
+    path = f"/home/agent/{rel}"
+    if docker.run(["exec", box.agent, "test", "-f", path], check=False).returncode != 0:
+        return b""
+    with tempfile.TemporaryDirectory() as tmp:
+        argv = ["docker", "exec", box.agent, "cat", path]
+        dest = collect.stream_to_file(
+            argv,
+            Path(tmp) / "file",
+            max_bytes=config.MAX_CREDENTIAL_BYTES,
+            timeout_s=config.DOCKER_TIMEOUT_S,
+        )
+        return dest.read_bytes()
+
+
+def _known(blobs: list[bytes]) -> list[bytes]:
+    known: list[bytes] = []
+    for blob in blobs:
+        if blob:
+            known += secret_values(blob)
+    return known
+
+
+def _redacted_failure(exc: BaseException, known: list[bytes]) -> SpikeError:
+    """A SpikeError whose text is redacted: tree and tar errors quote agent-chosen names."""
+    text = Redactor(known).redact_text(f"{type(exc).__name__}: {exc}")[0]
+    return SpikeError(f"spike run failed: {text}")
+
+
+def _redact_and_scan(staging: Path, known: list[bytes]) -> None:
+    """Redact the staging folder, then scan it; any finding deletes it and raises."""
+    Redactor(known).redact_tree(staging)
+    findings = scan_tree(staging, known)
+    if findings:
+        shutil.rmtree(staging)
+        where = ", ".join(f"{f.path}:{f.line}:{f.kind}" for f in findings[:5])
+        raise SpikeError(f"secret scan failed after redaction ({where}); output deleted")
+
+
+def _run_exports(box: AgentSandbox, commands: list[list[str]], exports: Path) -> None:
+    for index, command in enumerate(commands):
+        try:
+            collect.stream_to_file(
+                ["docker", "exec", box.agent, *command],
+                exports / f"{index}.out",
+                max_bytes=config.MAX_EXPORT_BYTES,
+                timeout_s=EXPORT_TIMEOUT_S,
+            )
+        except collect.CollectError as exc:
+            (exports / f"{index}.err").write_text(f"{exc}\n", encoding="utf-8")
 
 
 def run_spike(
@@ -149,22 +199,27 @@ def run_spike(
             result = box.exec_agent(argv, out, err, stdin, timeout_s=AGENT_TIMEOUT_S)
         exports = staging / "exports"
         exports.mkdir()
-        for index, command in enumerate(adapter.export_cmds(staging / "native.ndjson")):
-            done = docker.run(["exec", box.agent, *command], check=False, timeout=EXPORT_TIMEOUT_S)
-            (exports / f"{index}.out").write_bytes(done.stdout)
-            (exports / f"{index}.err").write_bytes(done.stderr)
+        _run_exports(box, adapter.export_cmds(staging / "native.ndjson"), exports)
         session = staging / "session"
         session.mkdir()
         collect.extract_tree(collect.home_tar(box.agent, d.session_paths), session)
         if d.auth.file_rel is not None:
             after.append(_read_home_file(box, d.auth.file_rel))
-        (staging / "proxy.jsonl").write_text(box.proxy_log(), encoding="utf-8")
+        box.save_proxy_log(staging / "proxy.jsonl")
         box.stop()
-        final_tar = collect.tar_workspace(volume, image, [], staging / "final.tar")
-        diff = collect.diff_trees(base_tar, final_tar)
-        (staging / "agent.diff").write_bytes(diff.encode("utf-8", "surrogateescape"))
-        base_tar.unlink()
-        final_tar.unlink()
+        known = _known([*before, *after])
+        void_reason = (
+            f"agent {result.capped} went over its cap; agent killed" if result.capped else None
+        )
+        try:
+            final_tar = collect.tar_workspace(volume, image, [], staging / "final.tar")
+            diff = collect.diff_trees(base_tar, final_tar, secrets=known)
+            (staging / "agent.diff").write_bytes(diff.encode("utf-8", "surrogateescape"))
+        except (collect.UnsafeTreeError, collect.CollectError) as exc:
+            # The run is void; the reason is kept, redacted (it may quote file names).
+            void_reason = Redactor(known).redact_text(f"{exc}")[0]
+        base_tar.unlink(missing_ok=True)
+        (staging / "final.tar").unlink(missing_ok=True)
         shown = [a for a in argv if not (adapter.prompt_via == "arg" and a == prompt_text)]
         meta: dict[str, object] = {
             "argv_without_prompt": shown,
@@ -172,27 +227,23 @@ def run_spike(
             "wall_s": result.wall_s,
             "timed_out": result.timed_out,
             "oom": result.oom,
+            "capped": result.capped,
+            "void_reason": void_reason,
             "model": cfg.model,
         }
         (staging / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+    except Exception as exc:
+        # Unredacted output never outlives a failed run, and the error text is redacted.
+        shutil.rmtree(staging, ignore_errors=True)
+        raise _redacted_failure(exc, _known([*before, *after])) from None
     except BaseException:
-        # Unredacted output never outlives a failed run.
         shutil.rmtree(staging, ignore_errors=True)
         raise
     finally:
         box.stop()
         docker.rm_by_label(run_id)
 
-    known: list[bytes] = []
-    for blob in [*before, *after]:
-        if blob:
-            known += secret_values(blob)
-    Redactor(known).redact_tree(staging)
-    findings = scan_tree(staging, known)
-    if findings:
-        shutil.rmtree(staging)
-        where = ", ".join(f"{f.path}:{f.line}:{f.kind}" for f in findings[:5])
-        raise SpikeError(f"secret scan failed after redaction ({where}); output deleted")
+    _redact_and_scan(staging, known)
     if not record:
         return staging
     version = d.version
@@ -202,7 +253,8 @@ def run_spike(
         shutil.rmtree(target)
     target.mkdir(parents=True)
     for name in RECORDED:
-        shutil.copy2(staging / name, target / name)
+        if (staging / name).exists():  # agent.diff is absent when the run is void
+            shutil.copy2(staging / name, target / name)
     shutil.copytree(staging / "session", target / "session")
     shutil.copytree(staging / "exports", target / "exports")
     shutil.rmtree(staging)

@@ -293,8 +293,154 @@ def test_address_block_categories() -> None:
     none: frozenset[str] = frozenset()
     assert egress.address_block("8.8.8.8", none) is None
     assert egress.address_block("2606:4700::1111", none) is None
-    for address in ("127.0.0.1", "10.0.0.5", "172.17.0.1", "192.168.65.254", "169.254.169.254",
-                    "0.0.0.0", "224.0.0.1",  # noqa: S104 "240.0.0.1", "100.64.0.1", "::", "::1", "fe80::1",
-                    "fd00::1", "ff02::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1"):  # fmt: skip
-        assert egress.address_block(address, none) is not None, address
+    blocked = {
+        "127.0.0.1": "loopback",
+        "10.0.0.5": "private",
+        "172.17.0.1": "private",
+        "192.168.65.254": "private",
+        "169.254.169.254": "link-local",
+        "0.0.0.0": "unspecified",  # noqa: S104 (an address under test, not a bind)
+        "224.0.0.1": "multicast",
+        "240.0.0.1": "private",  # Python lists 240.0.0.0/4 as private
+        "100.64.0.1": "non-global",
+        "::": "unspecified",
+        "::1": "loopback",
+        "fe80::1": "link-local",
+        "fec0::1": "site-local",
+        "fd00::1": "private",
+        "ff02::1": "multicast",
+        "::ffff:10.0.0.1": "private",
+        "::ffff:127.0.0.1": "loopback",
+    }
+    assert {a: egress.address_block(a, none) for a in blocked} == blocked
     assert egress.address_block("::ffff:127.0.0.1", frozenset({"127.0.0.1"})) is None
+
+
+def _raw_connect(target: bytes) -> Callable[[int, int], Awaitable[bytes]]:
+    async def run(proxy_port: int, up_port: int) -> bytes:
+        reader, writer = await asyncio.open_connection("127.0.0.1", proxy_port)
+        writer.write(b"CONNECT " + target + b" HTTP/1.1\r\n\r\n")
+        await writer.drain()
+        head = await reader.readuntil(b"\r\n\r\n")
+        writer.close()
+        return head
+
+    return run
+
+
+@pytest.mark.parametrize("mode", ["enforce", "log-only"])
+def test_nul_host_refused_before_resolving(mode: str) -> None:
+    net = FakeNet(["8.8.8.8"])
+    reply, log = asyncio.run(
+        _with_proxy(
+            frozenset({"*.example.com"}),
+            frozenset({443}),
+            mode,
+            _raw_connect(b"8.8.8.8\x00.example.com:443"),
+            net,
+        )
+    )
+    assert reply.startswith(b"HTTP/1.1 400")
+    assert net.resolved == [] and net.connected == []
+    assert [(e.decision, e.reason) for e in log] == [("deny", "invalid-host")]
+
+
+INVALID_HOSTS = [
+    b"8.8.8.8\x00.example.com",
+    b"a..example.com",
+    b".example.com",
+    b"-a.example.com",
+    b"a-.example.com",
+    b"a_b.example.com",
+    b"a%2f.example.com",
+    b"a%00.example.com",
+    b"user@a.example.com",
+    b"a\\b.example.com",
+    b"a\tb.example.com",
+    b"caf\xe9.example.com",
+    b"x" * 64 + b".example.com",
+    (b"a" * 60 + b".") * 4 + b"example.com",
+    b"a.example.com.",
+    b"1.2.3",
+    b"010.0.0.1",
+    b"0x7f.1",
+]
+
+
+@pytest.mark.parametrize("host", INVALID_HOSTS)
+@pytest.mark.parametrize("mode", ["enforce", "log-only"])
+def test_invalid_hostnames_refused_in_both_modes(host: bytes, mode: str) -> None:
+    net = FakeNet([PUBLIC_IP])
+    reply, log = asyncio.run(
+        _with_proxy(
+            frozenset({"*.example.com", "*.1.2.3", "a.example.com"}),
+            frozenset({443}),
+            mode,
+            _raw_connect(host + b":443"),
+            net,
+        )
+    )
+    assert reply.startswith(b"HTTP/1.1 400")
+    assert net.resolved == [] and net.connected == []
+    assert [(e.decision, e.reason) for e in log] == [("deny", "invalid-host")]
+
+
+def test_decide_refuses_invalid_host_even_in_log_only() -> None:
+    for host in ("8.8.8.8\x00.example.com", "a_b.example.com", "caf\xe9.example.com"):
+        assert decide(host, 443, frozenset({"*.example.com"}), frozenset({443}), "log-only") == (
+            "deny",
+            "invalid-host",
+        )
+
+
+def test_valid_hostnames() -> None:
+    for host in ("api.example.com", "xn--bcher-kva.example.com", "a-b.c0.example.com", "x"):
+        assert egress.valid_hostname(host), host
+    assert egress.valid_hostname("a" * 63 + ".example.com")
+    for host in ("", "A.example.com", "a..b", "a.b.", "1.2.3.4", "a.123", "\u00e9.com"):
+        assert not egress.valid_hostname(host), host
+
+
+def test_resolver_error_is_logged_as_deny() -> None:
+    class BadNet(FakeNet):
+        async def resolve(self, host: str, port: int) -> list[str]:
+            self.resolved.append(host)
+            raise UnicodeError("label empty or too long")
+
+    net = BadNet([])
+    reply, log = asyncio.run(
+        _with_proxy(
+            frozenset({"api.example.com"}), None, "enforce", _connect("api.example.com"), net
+        )
+    )
+    assert reply.startswith(b"HTTP/1.1 502")
+    assert net.connected == []
+    assert log[0].decision == "deny"
+    assert log[0].reason == "listed;dns-error:UnicodeError"
+
+
+def test_unexpected_error_after_allow_is_logged_as_deny() -> None:
+    class BrokenNet(FakeNet):
+        async def connect(
+            self, host: str, port: int
+        ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+            raise RuntimeError("boom")
+
+    reply, log = asyncio.run(
+        _with_proxy(
+            frozenset({"api.example.com"}),
+            None,
+            "enforce",
+            _connect("api.example.com"),
+            BrokenNet([PUBLIC_IP]),
+        )
+    )
+    assert reply.startswith(b"HTTP/1.1 502")
+    assert log[0].decision == "deny"
+    assert log[0].reason == "listed;internal-error:RuntimeError"
+
+
+def test_real_resolve_returns_each_address_once() -> None:
+    addresses = asyncio.run(egress.resolve("localhost", 443))
+    assert addresses and set(addresses) <= {"127.0.0.1", "::1"}
+    assert len(addresses) == len(set(addresses))
