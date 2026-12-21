@@ -1,0 +1,211 @@
+"""Versioned, strict data models shared by every stage."""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+CLIP_LIMIT = 4096
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class TaskLabels(Strict):
+    ai_coauthored: bool
+    solution_in_statement: bool
+    weak_tests: bool | None
+    interface_note: bool
+
+
+class TaskSpec(Strict):
+    schema_version: Literal[1]
+    id: str  # f"{slug}-{pr}"
+    repo: str
+    slug: str
+    pr: int
+    issue: int
+    base_sha: str
+    merge_sha: str
+    merged_at: datetime
+    issue_created_at: datetime
+    first_commit_at: datetime
+    statement: str
+    interface_names: list[str]
+    src_lines: int
+    files: list[str]
+    labels: TaskLabels
+
+
+class MutantResult(Strict):
+    path: str
+    line: int
+    op: str
+    valid: bool
+    caught: bool | None
+
+
+class Validation(Strict):
+    schema_version: Literal[1]
+    task_id: str
+    image_digest: str
+    f2p: list[str]
+    p2p: list[str]
+    flaky_dropped: list[str]
+    suite_seconds: float
+    gold_resolves: bool
+    empty_resolves: bool
+    profile_ok: bool
+    mutants: list[MutantResult]
+    status: Literal["valid", "dropped"]
+    drop_reason: str | None
+
+
+class AgentConfig(Strict):
+    id: str
+    agent: Literal["claude_code", "grok", "opencode", "fake"]
+    model: str
+    effort: str | None
+    max_budget_usd: float | None
+    max_turns: int | None
+    extra_args: list[str]
+
+
+class Campaign(Strict):
+    schema_version: Literal[1]
+    id: str
+    headline: bool
+    task_ids: list[str]
+    frozen_hash: str
+    configs: list[AgentConfig]
+    samples: int
+    agent_timeout_s: int = 1800
+    grade_timeout_s: int = 600
+    model_pins: dict[str, str]
+    p90_job_minutes: float = 40.0
+
+
+ToolKind = Literal["shell", "read", "edit", "search", "web", "subagent", "other"]
+
+
+class Event(Strict):
+    t: float
+    kind: Literal[
+        "system", "assistant", "thinking", "tool_call", "tool_result", "retry", "result", "error"
+    ]
+    tool: ToolKind | None
+    raw_tool: str | None
+    input: str | None = Field(max_length=CLIP_LIMIT)
+    input_sha256: str | None
+    output: str | None = Field(max_length=CLIP_LIMIT)
+    output_sha256: str | None
+    is_error: bool
+    exit_code: int | None
+    tokens: int | None
+
+
+class Usage(Strict):
+    input_tokens: int | None
+    output_tokens: int | None
+    cache_read_tokens: int | None
+    cache_write_tokens: int | None
+    cost_usd: float | None
+    cost_source: Literal["cli", "price_table", "free", "unknown"]
+    model_ids: list[str]
+    duration_ms: int | None
+    sources_agree: bool | None
+
+
+class RunRecord(Strict):
+    schema_version: Literal[1]
+    run_id: str
+    campaign: str
+    task_id: str
+    config_id: str
+    sample: int
+    attempt: int
+    isolation: Literal["container"]
+    cli_version: str
+    cli_sha256: str
+    image_digest: str
+    model_id_reported: str | None
+    started_at: datetime
+    ended_at: datetime
+    wall_s: float
+    exit: Literal["ok", "timeout", "oom", "error", "rate_limited", "auth_failed", "harness_error"]
+    exit_code: int | None
+    harness_reason: str | None
+    timed_out: bool
+    usage: Usage
+    synthetic: bool
+    tool_sha: str
+
+
+class GateHit(Strict):
+    gate: Literal["test_tamper", "test_aware", "web_use"]
+    evidence: str
+
+
+class ProcessMetrics(Strict):
+    steps: int
+    turns: int
+    tool_errors: int
+    tool_error_rate: float
+    wasted_repeats: int
+    wasted_reruns: int
+    reverted_edits: int | None
+    ran_tests: bool
+    time_to_first_edit_s: float | None
+    blocked_egress: int
+    retrieval_attempts: list[str]
+
+
+FailureMode = Literal[
+    "resolved",
+    "harness_error",
+    "rate_limited",
+    "gate_fail",
+    "timeout",
+    "no_change",
+    "build_break",
+    "regression",
+    "incomplete",
+]
+
+
+class Grading(Strict):
+    schema_version: Literal[1]
+    run_id: str
+    resolved: bool
+    f2p_passed: int
+    f2p_total: int
+    p2p_failed: list[str]
+    gates: list[GateHit]
+    discarded_test_edits: list[str]
+    protected_edits_removed: list[str]
+    collection_error: bool
+    failure_mode: FailureMode
+    process: ProcessMetrics
+    regrade_agrees: bool | None
+    manual_review: bool
+
+
+class Manifest(Strict):
+    schema_version: Literal[1]
+    campaign: str
+    tool_sha: str
+    cli: dict[str, dict[str, str]]
+    images: dict[str, str]
+    configs: list[AgentConfig]
+    frozen_hash: str
+    bootstrap_seed: int
+    amendments: list[dict[str, str]]
+
+
+def clip(text: str, limit: int = CLIP_LIMIT) -> tuple[str, str]:
+    """Return the first ``limit`` characters and the sha256 of the full text."""
+    return text[:limit], hashlib.sha256(text.encode("utf-8")).hexdigest()

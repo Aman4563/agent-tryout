@@ -1,23 +1,9 @@
 import re
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from tryout.config import BRAND_WORDS
 
-BRAND_WORDS = (
-    "GPT",
-    "ChatGPT",
-    "Gemini",
-    "Claude",
-    "OpenAI",
-    "Anthropic",
-    "Grok",
-    "xAI",
-    "Llama",
-    "Mistral",
-    "Qwen",
-    "DeepSeek",
-    "OpenCode",
-)
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def _headline_and_first_paragraph(text: str) -> tuple[str, str]:
