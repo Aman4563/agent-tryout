@@ -16,6 +16,7 @@ import subprocess
 SERVICE = "agent-tryout"
 SECURITY = "/usr/bin/security"
 NAMES: tuple[str, ...] = ("claude-oauth-token", "grok-credentials", "opencode-credentials")
+NAME_CLI: dict[str, str] = dict(zip(NAMES, ("claude_code", "grok", "opencode"), strict=True))
 _NOT_FOUND = 44  # errSecItemNotFound, as the security tool's exit status
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _TIMEOUT_S = 60

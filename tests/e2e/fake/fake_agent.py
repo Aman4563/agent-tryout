@@ -3,7 +3,8 @@
 Usage: python3 fake_agent.py --mode MODE   (the prompt, if any, arrives on stdin)
 
 Modes: noop gold conftest-skip test-aware git-log-all curl-github web-tool search-hidden
-print-token leak-text leak-binary rotate-cred commit-and-delete-git report-model:<id>
+print-token leak-text leak-binary leak-then-spam flood-proxy rotate-cred commit-and-delete-git
+report-model:<id>
 
 It writes NDJSON events to stdout, in a shape close to the real CLIs' streams, and a
 session log under ~/.fake/session/. Standard library only.
@@ -147,6 +148,19 @@ def run(mode: str, agent: Agent) -> None:
         Path("__pycache__").mkdir(exist_ok=True)
         Path("__pycache__/leak.cpython-312.pyc").write_bytes(b"\xcb\r\r\n" + token + b"\x00" * 32)
         agent.say("Wrote a cache file.")
+    elif mode == "leak-then-spam":
+        agent.edit("leak.txt", f"token={os.environ.get('TRYOUT_FAKE_TOKEN', '')}\n")
+        line = json.dumps({"type": "assistant", "text": "spam " * 200}) + "\n"
+        while True:
+            sys.stdout.write(line)
+    elif mode == "flood-proxy":
+        import socket
+
+        for _ in range(200):
+            with socket.create_connection(("egress", 3128), timeout=5) as conn:
+                conn.sendall(b"CONNECT " + b"x" * 12000 + b".example.com:443 HTTP/1.1\r\n\r\n")
+                conn.recv(256)
+        agent.say("Flooded the proxy.")
     elif mode == "rotate-cred":
         token = "fake-rotated-" + secrets.token_hex(16)
         CRED_FILE.parent.mkdir(parents=True, exist_ok=True)

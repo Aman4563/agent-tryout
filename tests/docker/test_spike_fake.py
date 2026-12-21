@@ -105,3 +105,56 @@ def test_token_written_to_the_workspace_voids_the_run(
     every_byte = b"".join(p.read_bytes() for p in folder.rglob("*") if p.is_file())
     assert FAKE_OAUTH.encode() not in every_byte
     assert scan_tree(folder, [FAKE_OAUTH.encode()]) == []
+
+
+def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = tmp_path / "cache"
+    for name, sub in (("CACHE", ""), ("STAGING", "staging"), ("MIRRORS", "mirrors")):
+        monkeypatch.setattr(config, name, cache / sub if sub else cache)
+
+
+def test_proxy_log_flood_voids_the_run_and_keeps_the_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "MAX_PROXY_LOG_BYTES", 8192)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="flood-proxy",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    meta = json.loads((folder / "meta.json").read_text())
+    assert meta["proxy_log_capped"] is True
+    assert "proxy log" in meta["void_reason"]
+    log = (folder / "proxy.jsonl").read_bytes()
+    assert 0 < len(log) <= 8192
+    assert all(len(line) <= 1024 for line in log.splitlines())
+    assert (folder / "native.ndjson").stat().st_size > 0, "the trajectory is kept"
+
+
+def test_first_void_reason_is_kept_and_later_ones_appended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated(tmp_path, monkeypatch)
+    monkeypatch.setattr(config, "MAX_AGENT_STDOUT_BYTES", 65536)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="leak-then-spam",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    meta = json.loads((folder / "meta.json").read_text())
+    reasons = meta["void_reason"].split("; ")
+    assert reasons[0].startswith("agent stdout went over its cap")
+    assert any(r.startswith("changed files hold a secret") for r in reasons[1:])
+    assert meta["capped"] == "stdout"
+
+
+def test_a_crash_while_redacting_purges_the_staging_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tryout import spike
+
+    _isolated(tmp_path, monkeypatch)
+
+    def crash(staging: Path, known: list[bytes]) -> None:
+        raise RuntimeError("gitleaks crashed")
+
+    monkeypatch.setattr(spike, "_redact_and_scan", crash)
+    with pytest.raises(spike.SpikeError, match="gitleaks crashed"):
+        run_spike("fake", "trivial", "enforce", record=False, model="print-token",
+                  secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    assert list(config.STAGING.iterdir()) == [], "no unredacted output is left"

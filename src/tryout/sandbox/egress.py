@@ -44,6 +44,7 @@ _HEADER_LIMIT = 16384
 _HEADER_TIMEOUT_S = 30.0
 _CONNECT_TIMEOUT_S = 30.0
 _CHUNK = 65536
+_LOG_HOST_MAX = 253  # escaped characters of the client's host kept in a log line
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,7 @@ class ProxyEntry:
     bytes_up: int
     bytes_down: int
     ms: int
+    host_len: int  # the host as the client sent it may be longer than the logged ``host``
 
 
 def read_proxy_log(text: str) -> list[ProxyEntry]:
@@ -81,6 +83,7 @@ def read_proxy_log(text: str) -> list[ProxyEntry]:
                 bytes_up=int(raw["bytes_up"]),
                 bytes_down=int(raw["bytes_down"]),
                 ms=int(raw["ms"]),
+                host_len=int(raw.get("host_len", len(str(raw["host"])))),
             )
         )
     return entries
@@ -212,6 +215,20 @@ def _host_of_url(target: str) -> tuple[str, int]:
         return authority.lower(), default
 
 
+def _log_host(host: str) -> str:
+    """The host clipped so its JSON-escaped form stays within ``_LOG_HOST_MAX`` characters:
+    a client can't grow the log by sending long or control-character hosts."""
+    kept: list[str] = []
+    size = 0
+    for char in host:
+        width = len(json.dumps(char)) - 2
+        if size + width > _LOG_HOST_MAX:
+            break
+        kept.append(char)
+        size += width
+    return "".join(kept)
+
+
 async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> int:
     total = 0
     try:
@@ -336,7 +353,8 @@ async def _handle(
                     await stream.wait_closed()
         record = {
             "ts": ts,
-            "host": host,
+            "host": _log_host(host),
+            "host_len": len(host),
             "port": port,
             "decision": decision,
             "reason": reason,

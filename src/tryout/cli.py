@@ -105,9 +105,9 @@ def secrets_scan(
         if sys.platform != "darwin":
             typer.echo("Keychain unavailable; scanning for patterns only", err=True)
         else:
-            for name in keychain.NAMES:
+            for name, cli in keychain.NAME_CLI.items():
                 if keychain.has(name):
-                    known += secret_values(keychain.get(name))
+                    known += secret_values(keychain.get(name), cli)
     findings = scan_tree(path, known)
     for finding in findings:
         typer.echo(f"{finding.path}:{finding.line}:{finding.kind}")

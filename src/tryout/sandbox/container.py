@@ -9,6 +9,7 @@ in the docker CLI's own environment, never on an argv.
 from __future__ import annotations
 
 import contextlib
+import json
 import subprocess
 import tempfile
 import threading
@@ -117,6 +118,7 @@ class AgentSandbox:
     def _start(self) -> None:
         labels = {"tryout.run": self.run_id}
         docker.network_create_internal(self.network, labels=labels)
+        self._refuse_network_gateway()
         docker.run(
             [
                 "run",
@@ -173,6 +175,16 @@ class AgentSandbox:
             ],
             env_extra=self.secret_env or None,
         )
+
+    def _refuse_network_gateway(self) -> None:
+        """Fail closed if the internal network gives the host an address: on a Linux engine a
+        gateway address reaches host services (sshd, the docker API)."""
+        info = json.loads(docker.run(["network", "inspect", self.network]).stdout)
+        configs = (info[0].get("IPAM") or {}).get("Config") or []
+        if any(config_.get("Gateway") for config_ in configs):
+            raise RuntimeError(
+                f"internal network {self.network} has a gateway address; refusing to start"
+            )
 
     def _wait_for_proxy(self) -> None:
         deadline = time.monotonic() + _READY_TIMEOUT_S
@@ -300,20 +312,27 @@ class AgentSandbox:
         # kill -1 reaches every process the agent user owns except PID 1 (sleep) and itself.
         docker.run(["exec", self.agent, "sh", "-c", f"kill -{signal} -1"], check=False)
 
-    def save_proxy_log(self, dest: Path) -> Path:
-        """Stream the proxy's JSON lines to ``dest``, capped at ``config.MAX_PROXY_LOG_BYTES``
-        (CollectError over the cap)."""
-        return collect.stream_to_file(
-            ["docker", "logs", self.proxy],
-            dest,
-            max_bytes=config.MAX_PROXY_LOG_BYTES,
-            timeout_s=config.DOCKER_TIMEOUT_S,
-        )
+    def save_proxy_log(self, dest: Path) -> bool:
+        """Stream the proxy's JSON lines to ``dest``, at most ``config.MAX_PROXY_LOG_BYTES``.
+        Returns True if the log went over the cap; its first part is kept either way."""
+        try:
+            collect.stream_to_file(
+                ["docker", "logs", self.proxy],
+                dest,
+                max_bytes=config.MAX_PROXY_LOG_BYTES,
+                timeout_s=config.DOCKER_TIMEOUT_S,
+                keep_partial=True,
+            )
+        except collect.OutputCapped:
+            return True
+        return False
 
     def proxy_log(self) -> str:
         """The proxy log as text (capped like ``save_proxy_log``)."""
         with tempfile.TemporaryDirectory() as tmp:
-            return self.save_proxy_log(Path(tmp) / "proxy.jsonl").read_text("utf-8", "replace")
+            dest = Path(tmp) / "proxy.jsonl"
+            self.save_proxy_log(dest)
+            return dest.read_text("utf-8", "replace")
 
     def stop(self) -> None:
         """Remove the agent and egress containers and the network; keep the volume."""

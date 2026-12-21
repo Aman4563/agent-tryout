@@ -208,7 +208,9 @@ def test_read_proxy_log_skips_non_json_lines() -> None:
     )
     entries = read_proxy_log(f"egress listening on 0.0.0.0:3128\n{line}\n\n")
     assert entries == [
-        ProxyEntry("2026-12-21T00:00:00+00:00", "github.com", 443, "deny", "not-listed", 0, 0, 1)
+        ProxyEntry(
+            "2026-12-21T00:00:00+00:00", "github.com", 443, "deny", "not-listed", 0, 0, 1, 10
+        )
     ]
 
 
@@ -444,3 +446,56 @@ def test_real_resolve_returns_each_address_once() -> None:
     addresses = asyncio.run(egress.resolve("localhost", 443))
     assert addresses and set(addresses) <= {"127.0.0.1", "::1"}
     assert len(addresses) == len(set(addresses))
+
+
+# --- Fix round 2 (N1): a logged line stays small whatever the client sends ---
+
+
+@pytest.mark.parametrize(
+    "request_line",
+    [
+        b"CONNECT " + b"a" * 15000 + b".example.com:443 HTTP/1.1",
+        b"CONNECT " + b"b" * 300 + b":443 HTTP/1.1",
+        b"GET http://" + b"c" * 15000 + b".example.com/ HTTP/1.1",
+    ],
+)
+def test_logged_host_is_clipped_with_its_length(request_line: bytes) -> None:
+    async def client(proxy_port: int, up_port: int) -> bytes:
+        reader, writer = await asyncio.open_connection("127.0.0.1", proxy_port)
+        writer.write(request_line + b"\r\n\r\n")
+        await writer.drain()
+        head = await reader.readuntil(b"\r\n\r\n")
+        writer.close()
+        return head
+
+    log = io.StringIO()
+
+    async def run() -> None:
+        proxy = await egress.start_connect_server(
+            "127.0.0.1", 0, frozenset({"*.example.com"}), frozenset({443}), "enforce", log
+        )
+        port = proxy.sockets[0].getsockname()[1]
+        try:
+            await asyncio.wait_for(client(port, 0), 10)
+            for _ in range(50):
+                if log.getvalue():
+                    break
+                await asyncio.sleep(0.02)
+        finally:
+            proxy.close()
+            await proxy.wait_closed()
+
+    asyncio.run(run())
+    line = log.getvalue().splitlines()[0]
+    assert len(line.encode()) <= 1024
+    entry = read_proxy_log(line)[0]
+    assert len(entry.host) == 253
+    assert entry.host_len > 253 and entry.decision == "deny"
+
+
+def test_read_proxy_log_defaults_host_len_for_older_lines() -> None:
+    line = (
+        '{"ts":"t","host":"a.example.com","port":443,"decision":"allow","reason":"listed",'
+        '"bytes_up":1,"bytes_down":2,"ms":3}'
+    )
+    assert read_proxy_log(line)[0].host_len == len("a.example.com")

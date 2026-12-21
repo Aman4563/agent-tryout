@@ -103,11 +103,11 @@ def _read_home_file(box: AgentSandbox, rel: str) -> bytes:
         return dest.read_bytes()
 
 
-def _known(blobs: list[bytes]) -> list[bytes]:
+def _known(blobs: list[bytes], cli: str) -> list[bytes]:
     known: list[bytes] = []
     for blob in blobs:
         if blob:
-            known += secret_values(blob)
+            known += secret_values(blob, cli)
     return known
 
 
@@ -205,19 +205,23 @@ def run_spike(
         collect.extract_tree(collect.home_tar(box.agent, d.session_paths), session)
         if d.auth.file_rel is not None:
             after.append(_read_home_file(box, d.auth.file_rel))
-        box.save_proxy_log(staging / "proxy.jsonl")
+        proxy_capped = box.save_proxy_log(staging / "proxy.jsonl")
         box.stop()
-        known = _known([*before, *after])
-        void_reason = (
-            f"agent {result.capped} went over its cap; agent killed" if result.capped else None
-        )
+        known = _known([*before, *after], cli)
+        # Every reason a run is void, in the order found: a later one never hides an earlier.
+        reasons: list[str] = []
+        if result.capped:
+            reasons.append(f"agent {result.capped} went over its cap, agent killed")
+        if proxy_capped:
+            limit = config.MAX_PROXY_LOG_BYTES
+            reasons.append(f"proxy log went over its cap of {limit} bytes, first part kept")
         try:
             final_tar = collect.tar_workspace(volume, image, [], staging / "final.tar")
             diff = collect.diff_trees(base_tar, final_tar, secrets=known)
             (staging / "agent.diff").write_bytes(diff.encode("utf-8", "surrogateescape"))
         except (collect.UnsafeTreeError, collect.CollectError) as exc:
-            # The run is void; the reason is kept, redacted (it may quote file names).
-            void_reason = Redactor(known).redact_text(f"{exc}")[0]
+            # The reason is kept, redacted (it may quote file names).
+            reasons.append(Redactor(known).redact_text(f"{exc}")[0])
         base_tar.unlink(missing_ok=True)
         (staging / "final.tar").unlink(missing_ok=True)
         shown = [a for a in argv if not (adapter.prompt_via == "arg" and a == prompt_text)]
@@ -228,14 +232,20 @@ def run_spike(
             "timed_out": result.timed_out,
             "oom": result.oom,
             "capped": result.capped,
-            "void_reason": void_reason,
+            "proxy_log_capped": proxy_capped,
+            "void_reason": "; ".join(reasons) or None,
             "model": cfg.model,
         }
         (staging / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+        # Inside the try: a crash while redacting or scanning purges staging too.
+        _redact_and_scan(staging, known)
+    except SpikeError:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
     except Exception as exc:
         # Unredacted output never outlives a failed run, and the error text is redacted.
         shutil.rmtree(staging, ignore_errors=True)
-        raise _redacted_failure(exc, _known([*before, *after])) from None
+        raise _redacted_failure(exc, _known([*before, *after], cli)) from None
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -243,7 +253,6 @@ def run_spike(
         box.stop()
         docker.rm_by_label(run_id)
 
-    _redact_and_scan(staging, known)
     if not record:
         return staging
     version = d.version

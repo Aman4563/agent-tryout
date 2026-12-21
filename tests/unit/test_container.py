@@ -1,3 +1,4 @@
+import json
 import subprocess
 from typing import Any
 
@@ -5,6 +6,8 @@ import pytest
 
 from tryout.sandbox import container, docker
 from tryout.sandbox.container import AgentSandbox
+
+NO_GATEWAY = json.dumps([{"IPAM": {"Config": [{"Subnet": "172.30.0.0/16"}]}}]).encode()
 
 
 def _box() -> AgentSandbox:
@@ -31,6 +34,8 @@ def test_failed_start_removes_the_containers(monkeypatch: pytest.MonkeyPatch) ->
             raise subprocess.CalledProcessError(125, args)
         if args[:1] == ["logs"]:
             return subprocess.CompletedProcess(args, 0, b"", b"egress listening\n")
+        if args[:2] == ["network", "inspect"]:
+            return subprocess.CompletedProcess(args, 0, NO_GATEWAY, b"")
         return subprocess.CompletedProcess(args, 0, b"", b"")
 
     monkeypatch.setattr(docker, "run", fake_run)
@@ -59,3 +64,25 @@ def test_internal_network_gets_no_host_address(monkeypatch: pytest.MonkeyPatch) 
     # docker API) stay unreachable through the network's would-be gateway.
     assert "com.docker.network.bridge.inhibit_ipv4=true" in argv
     assert argv[argv.index("com.docker.network.bridge.inhibit_ipv4=true") - 1] == "-o"
+
+
+def test_start_refuses_an_internal_network_with_a_gateway(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+    with_gateway = json.dumps(
+        [{"IPAM": {"Config": [{"Subnet": "172.30.0.0/16", "Gateway": "172.30.0.1"}]}}]
+    ).encode()
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append(list(args))
+        if args[:2] == ["network", "inspect"]:
+            return subprocess.CompletedProcess(args, 0, with_gateway, b"")
+        return subprocess.CompletedProcess(args, 0, b"", b"egress listening\n")
+
+    monkeypatch.setattr(docker, "run", fake_run)
+    monkeypatch.setattr(container, "egress_image", lambda: "egress:x")
+    monkeypatch.setattr(docker, "network_create_internal", lambda name, labels: None)
+    monkeypatch.setattr(docker, "network_rm", lambda name: None)
+    with pytest.raises(RuntimeError, match="gateway"):
+        _box().start()
+    assert not any(a[:2] == ["run", "-d"] for a in calls), "no container starts"
+    assert ["rm", "-f", "agent-unit-1", "egress-unit-1"] in calls

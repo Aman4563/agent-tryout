@@ -211,17 +211,22 @@ def test_proxy_log_is_streamed_with_a_cap(
     make_sandbox: SandboxFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tryout import config
-    from tryout.sandbox.collect import CollectError
 
     box = make_sandbox()
     for _ in range(3):
         sh(box, "curl -sS --max-time 5 https://github.com")
-    saved = box.save_proxy_log(tmp_path / "proxy.jsonl")
-    assert len(read_proxy_log(saved.read_text())) >= 3
+    assert box.save_proxy_log(tmp_path / "proxy.jsonl") is False
+    assert len(read_proxy_log((tmp_path / "proxy.jsonl").read_text())) >= 3
     monkeypatch.setattr(config, "MAX_PROXY_LOG_BYTES", 100)
-    with pytest.raises(CollectError, match="exceeded 100 bytes"):
-        box.save_proxy_log(tmp_path / "small.jsonl")
-    assert not (tmp_path / "small.jsonl").exists()
+    assert box.save_proxy_log(tmp_path / "small.jsonl") is True, "over the cap"
+    assert (tmp_path / "small.jsonl").stat().st_size == 100, "the truncated log is kept"
+
+
+def test_agent_has_no_ipv6_address_but_loopback(make_sandbox: SandboxFactory) -> None:
+    box = make_sandbox()
+    lines = sh(box, "cat /proc/net/if_inet6", check=True).stdout.decode().splitlines()
+    interfaces = {line.split()[-1] for line in lines if line.strip()}
+    assert interfaces <= {"lo"}, lines
 
 
 def test_hardening_flags_hold_at_runtime(make_sandbox: SandboxFactory) -> None:

@@ -50,8 +50,29 @@ _ENC = "utf-8"
 _ERRORS = "surrogateescape"
 
 
-def secret_values(blob: bytes) -> list[bytes]:
-    """The blob itself, plus its JSON string leaves (or whitespace tokens) of 16+ characters."""
+# Fields of each CLI's credential file that hold secrets. Everything else (scopes, tiers,
+# expiry, token types) is public and must not be redacted or void a run.
+SECRET_FIELDS: dict[str, frozenset[str]] = {
+    "claude_code": frozenset({"accessToken", "refreshToken", "access_token", "refresh_token"}),
+    "grok": frozenset(
+        {"access_token", "refresh_token", "id_token", "session_token", "api_key", "apiKey"}
+    ),
+    "opencode": frozenset({"access", "refresh", "key", "token"}),
+}
+_ALL_SECRET_FIELDS = frozenset().union(*SECRET_FIELDS.values())
+# Fail-safe for fields not listed yet: names ending like these are treated as secrets too.
+_SECRET_SUFFIXES = ("token", "secret", "password", "apikey", "api_key", "private_key")
+_MIN_FIELD = 8
+
+
+def _is_secret_field(key: str, fields: frozenset[str]) -> bool:
+    return key in fields or key.lower().replace("-", "_").endswith(_SECRET_SUFFIXES)
+
+
+def secret_values(blob: bytes, cli: str | None = None) -> list[bytes]:
+    """The blob itself, plus its secret fields if it is a JSON credential file (the fields
+    listed for ``cli`` in ``SECRET_FIELDS``, all lists when ``cli`` is None, and any field
+    whose name ends like a secret), or its whitespace tokens of 16+ characters otherwise."""
     values: list[bytes] = []
 
     def add(value: bytes) -> None:
@@ -67,21 +88,23 @@ def secret_values(blob: bytes) -> list[bytes]:
             if len(token) >= _MIN_LEAF:
                 add(token)
         return values
-    for leaf in _string_leaves(parsed):
-        if len(leaf) >= _MIN_LEAF:
+    fields = SECRET_FIELDS.get(cli, _ALL_SECRET_FIELDS) if cli else _ALL_SECRET_FIELDS
+    for leaf in _secret_leaves(parsed, fields, inside=False):
+        if len(leaf) >= _MIN_FIELD:
             add(leaf.encode(_ENC))
     return values
 
 
-def _string_leaves(node: Any) -> Iterator[str]:
+def _secret_leaves(node: Any, fields: frozenset[str], *, inside: bool) -> Iterator[str]:
     if isinstance(node, str):
-        yield node
+        if inside:
+            yield node
     elif isinstance(node, dict):
-        for value in node.values():
-            yield from _string_leaves(value)
+        for key, value in node.items():
+            yield from _secret_leaves(value, fields, inside=inside or _is_secret_field(key, fields))
     elif isinstance(node, list):
         for value in node:
-            yield from _string_leaves(value)
+            yield from _secret_leaves(value, fields, inside=inside)
 
 
 def _base64_forms(raw: bytes) -> set[str]:
@@ -324,27 +347,44 @@ def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
     binary = shutil.which("gitleaks")
     if binary is None:
         raise RuntimeError("gitleaks is not installed; refusing to report a clean scan")
+    # Suppressions never apply to our scans: ``gitleaks:allow`` comments are ignored, no
+    # ``.gitleaksignore`` is read from the working directory (-i points at an empty folder),
+    # and one at the scanned root (which gitleaks always reads) is moved aside meanwhile.
+    ignore_file = root / ".gitleaksignore"
+    hidden = root / f".gitleaksignore.tryout-hidden-{os.getpid()}"
+    moved = ignore_file.is_file() and not ignore_file.is_symlink()
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "report.json"
-        result = subprocess.run(
-            [
-                binary,
-                "dir",
-                str(root),
-                "--no-banner",
-                "--redact",
-                "-c",
-                str(gitleaks_config()),
-                "--report-format",
-                "json",
-                "--report-path",
-                str(report),
-                "--exit-code",
-                "0",
-            ],
-            capture_output=True,
-            timeout=_GITLEAKS_TIMEOUT_S,
-        )
+        empty = Path(tmp) / "no-ignore-file"
+        empty.mkdir()
+        if moved:
+            os.rename(ignore_file, hidden)
+        try:
+            result = subprocess.run(
+                [
+                    binary,
+                    "dir",
+                    str(root),
+                    "--no-banner",
+                    "--redact",
+                    "--ignore-gitleaks-allow",
+                    "--gitleaks-ignore-path",
+                    str(empty),
+                    "-c",
+                    str(gitleaks_config()),
+                    "--report-format",
+                    "json",
+                    "--report-path",
+                    str(report),
+                    "--exit-code",
+                    "0",
+                ],
+                capture_output=True,
+                timeout=_GITLEAKS_TIMEOUT_S,
+            )
+        finally:
+            if moved:
+                os.rename(hidden, ignore_file)
         if result.returncode != 0 or not report.is_file():
             raise RuntimeError(f"gitleaks failed with exit code {result.returncode}")
         entries = json.loads(report.read_text(encoding="utf-8") or "[]")
@@ -352,6 +392,8 @@ def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
     resolved = root.resolve()
     for entry in entries:
         file = Path(entry["File"])
+        if file.name == hidden.name:
+            file = file.with_name(ignore_file.name)
         if file.is_absolute():
             file = file.resolve().relative_to(resolved)
         elif file.parts[: len(root.parts)] == root.parts:

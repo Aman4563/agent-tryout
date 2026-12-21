@@ -25,6 +25,7 @@ import tarfile
 import tempfile
 import threading
 import unicodedata
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 
@@ -45,6 +46,10 @@ class CollectError(RuntimeError):
     """Reading a tree out of a container failed, timed out or went over its cap."""
 
 
+class OutputCapped(CollectError):
+    """Output went over its cap; with ``keep_partial`` the first ``max_bytes`` are kept."""
+
+
 class UnsafeTreeError(ValueError):
     """A collected tree holds something the host refuses to extract."""
 
@@ -54,9 +59,13 @@ class SecretInTreeError(UnsafeTreeError):
     void: a binary patch would carry the secret past redaction. Never names the value."""
 
 
-def stream_to_file(argv: list[str], dest: Path, *, max_bytes: int, timeout_s: float) -> Path:
+def stream_to_file(
+    argv: list[str], dest: Path, *, max_bytes: int, timeout_s: float, keep_partial: bool = False
+) -> Path:
     """Run ``argv`` and stream its stdout into ``dest``, at most ``max_bytes``, within
-    ``timeout_s``. On any failure the partial file is removed and CollectError raised."""
+    ``timeout_s``. On any failure the partial file is removed and CollectError raised, except
+    that with ``keep_partial`` an over-cap stream keeps its first ``max_bytes`` and raises
+    OutputCapped."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     over_cap = threading.Event()
     with open(dest, "wb") as out, tempfile.TemporaryFile() as err:
@@ -67,8 +76,11 @@ def stream_to_file(argv: list[str], dest: Path, *, max_bytes: int, timeout_s: fl
         def pump() -> None:
             written = 0
             while chunk := source.read(_CHUNK):
+                room = max_bytes - written
                 written += len(chunk)
                 if written > max_bytes:
+                    if keep_partial:
+                        out.write(chunk[:room])
                     over_cap.set()
                     proc.kill()
                     return
@@ -94,6 +106,8 @@ def stream_to_file(argv: list[str], dest: Path, *, max_bytes: int, timeout_s: fl
         reason = f"exceeded {max_bytes} bytes"
     elif proc.returncode != 0:
         reason = f"exit {proc.returncode}: {detail}"
+    if over_cap.is_set() and keep_partial and not timed_out:
+        raise OutputCapped(f"collecting {argv[0]} output exceeded {max_bytes} bytes; kept those")
     if reason is not None:
         dest.unlink(missing_ok=True)
         raise CollectError(f"collecting {argv[0]} output {reason}")
@@ -270,25 +284,71 @@ def _empty(folder: Path) -> None:
             child.unlink()
 
 
-def _scan_changed(git: HostGit, tree: Path, scan_dir: Path, secrets: Sequence[bytes]) -> None:
-    """Scan the raw bytes, names and link targets of every added or modified file."""
-    from tryout.secrets.redact import scan_tree
+_KNOWN_SECRET_KINDS = frozenset({"secret", "name:secret", "link:secret"})
 
-    listed = git.run("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=d")
-    scan_dir.mkdir()
-    for raw in filter(None, listed.split(b"\0")):
-        rel = os.fsdecode(raw)
+
+def _copy_changed(tree: Path, scan_dir: Path, changed: list[str]) -> None:
+    for rel in changed:
         source, copy = tree / rel, scan_dir / rel
         copy.parent.mkdir(parents=True, exist_ok=True)
         if source.is_symlink():
             os.symlink(os.readlink(source), copy)
         elif source.is_file():
             shutil.copyfile(source, copy)
-    findings = scan_tree(scan_dir, list(secrets))
-    if findings:
-        shown = ", ".join(f"{f.path}:{f.line}:{f.kind}" for f in findings[:10])
-        more = f" (+{len(findings) - 10} more)" if len(findings) > 10 else ""
-        raise SecretInTreeError(f"changed files hold a secret: {shown}{more}")
+
+
+def _copy_base(git: HostGit, base_dir: Path, changed: set[str]) -> None:
+    """The base commit's version of each changed path that existed there."""
+    listing = git.run("ls-tree", "-r", "-z", "HEAD")
+    for entry in filter(None, listing.split(b"\0")):
+        meta, _, raw_path = entry.partition(b"\t")
+        rel = os.fsdecode(raw_path)
+        if rel not in changed:
+            continue
+        mode, kind, sha = meta.decode("ascii").split()
+        if kind != "blob":
+            continue
+        data = git.run("cat-file", "blob", sha)
+        copy = base_dir / rel
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        if mode == "120000":
+            os.symlink(os.fsdecode(data), copy)
+        else:
+            copy.write_bytes(data)
+
+
+def _scan_changed(git: HostGit, tree: Path, work: Path, secrets: Sequence[bytes]) -> None:
+    """Void the diff if an added or modified file holds a secret.
+
+    Known secret forms (the real values, their encodings and prefixes) always void. Token
+    patterns and gitleaks hits void only where the agent added them: a (path, kind) found
+    more often in the final file than in the base file (0 for a new file), so an existing
+    test fixture plus an unrelated edit stays a valid run.
+    """
+    from tryout.secrets.redact import scan_tree
+
+    listed = git.run("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=d")
+    changed = [os.fsdecode(raw) for raw in filter(None, listed.split(b"\0"))]
+    if not changed:
+        return
+    scan_dir, base_dir = work / "scan", work / "base"
+    scan_dir.mkdir()
+    base_dir.mkdir()
+    _copy_changed(tree, scan_dir, changed)
+    final = scan_tree(scan_dir, list(secrets))
+    if not final:
+        return
+    _copy_base(git, base_dir, set(changed))
+    base = scan_tree(base_dir, list(secrets))
+    always = [f for f in final if f.kind in _KNOWN_SECRET_KINDS]
+    before = Counter((f.path, f.kind) for f in base if f.kind not in _KNOWN_SECRET_KINDS)
+    after = Counter((f.path, f.kind) for f in final if f.kind not in _KNOWN_SECRET_KINDS)
+    added = sorted((key, n - before[key]) for key, n in after.items() if n > before[key])
+    if always or added:
+        shown = [f"{f.path}:{f.line}:{f.kind}" for f in always]
+        shown += [f"{path}:{kind} (+{n})" for (path, kind), n in added]
+        more = f" (+{len(shown) - 10} more)" if len(shown) > 10 else ""
+        raise SecretInTreeError(f"changed files hold a secret: {', '.join(shown[:10])}{more}")
 
 
 def diff_trees(base_tar: Path | bytes, final_tar: Path | bytes, *, secrets: Sequence[bytes]) -> str:
@@ -296,7 +356,8 @@ def diff_trees(base_tar: Path | bytes, final_tar: Path | bytes, *, secrets: Sequ
 
     Before the diff is produced, every added or modified file is scanned on raw bytes for
     ``secrets`` (every form the redactor knows) and token patterns: ``git diff --binary``
-    base85-encodes binaries, so redacting the diff text afterwards cannot work.
+    base85-encodes binaries, so redacting the diff text afterwards cannot work. Patterns
+    count only where the agent added them (see ``_scan_changed``).
 
     Raises UnsafeTreeError if either tree fails the member checks, SecretInTreeError if a
     changed file holds a secret.
@@ -316,7 +377,7 @@ def diff_trees(base_tar: Path | bytes, final_tar: Path | bytes, *, secrets: Sequ
         # reused inode) would look unchanged to the index's stat check.
         git.run("read-tree", "--empty")
         git.run("add", "-A", "-f")
-        _scan_changed(git, tree, Path(tmp) / "scan", secrets)
+        _scan_changed(git, tree, Path(tmp), secrets)
         diff = git.run("diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD")
     return diff.decode("utf-8", "surrogateescape")
 

@@ -408,3 +408,56 @@ def test_extraction_refuses_python_before_3_12_11(
     with pytest.raises(RuntimeError, match=r"3\.12\.11"):
         extract_tree(BASE, tmp_path / "out")
     assert not (tmp_path / "out").exists()
+
+
+# --- Fix round 2 (N2): pattern hits void only when the agent added them ---
+
+
+def _akia() -> str:
+    return "AKIA" + "".join(pysecrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") for _ in range(16))
+
+
+def test_existing_pattern_fixture_plus_unrelated_edit_does_not_void() -> None:
+    fixture = f'KEY = "{_akia()}"\n'
+    base = make_tar({"./a.txt": b"one\n", "./tests/aws_fixture.py": fixture.encode()})
+    final = make_tar(
+        {"./a.txt": b"one\n", "./tests/aws_fixture.py": (fixture + "X = 2\n").encode()}
+    )
+    diff = diff_trees(base, final, secrets=[])
+    assert "+X = 2" in diff
+
+
+def test_agent_adding_a_new_pattern_hit_voids() -> None:
+    fixture = f'KEY = "{_akia()}"\n'
+    base = make_tar({"./a.txt": b"one\n", "./tests/aws_fixture.py": fixture.encode()})
+    grown = fixture + f'OTHER = "{_akia()}"\n'
+    final = make_tar({"./a.txt": b"one\n", "./tests/aws_fixture.py": grown.encode()})
+    with pytest.raises(collect.SecretInTreeError, match="gitleaks:aws-access-token"):
+        diff_trees(base, final, secrets=[])
+    new_file = make_tar({"./a.txt": b"one\n", "./new.py": f'K = "{_akia()}"\n'.encode()})
+    with pytest.raises(collect.SecretInTreeError, match=r"new\.py"):
+        diff_trees(BASE, new_file, secrets=[])
+
+
+def test_known_secret_always_voids_even_where_base_had_patterns() -> None:
+    opaque = "c" + pysecrets.token_urlsafe(45)[:59]
+    fixture = f'KEY = "{_akia()}"\nJWT = "{fake_jwt()}"\n'
+    base = make_tar({"./a.txt": b"one\n", "./tests/fx.py": fixture.encode()})
+    final = make_tar(
+        {"./a.txt": b"one\n", "./tests/fx.py": (fixture + f"T = '{opaque}'\n").encode()}
+    )
+    with pytest.raises(collect.SecretInTreeError, match="secret"):
+        diff_trees(base, final, secrets=[opaque.encode()])
+    # The real token already in the base file still voids once the file changes.
+    held = make_tar({"./a.txt": b"one\n", "./cfg.txt": f"{FAKE_OAUTH}\n".encode()})
+    edited = make_tar({"./a.txt": b"one\n", "./cfg.txt": f"{FAKE_OAUTH}\nmore\n".encode()})
+    with pytest.raises(collect.SecretInTreeError):
+        diff_trees(held, edited, secrets=[FAKE_OAUTH.encode()])
+
+
+def test_gitleaks_allow_comment_does_not_hide_an_added_key() -> None:
+    final = make_tar(
+        {"./a.txt": b"one\n", "./k.py": f'K = "{_akia()}"  # gitleaks:allow\n'.encode()}
+    )
+    with pytest.raises(collect.SecretInTreeError, match="aws-access-token"):
+        diff_trees(BASE, final, secrets=[])

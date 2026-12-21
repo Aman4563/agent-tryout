@@ -321,3 +321,89 @@ def test_cli_scan_prints_no_secret_from_a_file_name(tmp_path: Path) -> None:
 def test_email_address_key_is_redacted() -> None:
     out, count = Redactor([]).redact_text('{"emailAddress": "me@example.com", "x": 1}')
     assert count == 1 and "me@example.com" not in out
+
+
+# --- Fix round 2: gitleaks suppressions never apply; credential fields ---
+
+
+def _akia() -> str:
+    return "AKIA" + "".join(pysecrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") for _ in range(16))
+
+
+def test_scan_ignores_gitleaksignore_files_and_allow_comments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "tree"
+    root.mkdir()
+    (root / "a.py").write_text(f'A = "{_akia()}"\n')
+    (root / "b.py").write_text(f'B = "{_akia()}"  # gitleaks:allow\n')
+    fingerprints = [f"{root.resolve()}/a.py:aws-access-token:1", f"{root}/a.py:aws-access-token:1"]
+    (root / ".gitleaksignore").write_text("\n".join(fingerprints) + "\n")
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    (cwd / ".gitleaksignore").write_text("\n".join(fingerprints) + "\n")
+    monkeypatch.chdir(cwd)
+    found = {(f.path, f.kind) for f in scan_tree(root, [])}
+    assert ("a.py", "gitleaks:aws-access-token") in found
+    assert ("b.py", "gitleaks:aws-access-token") in found
+    assert (root / ".gitleaksignore").is_file(), "the scanned tree is left as it was"
+    assert sorted(p.name for p in root.iterdir()) == [".gitleaksignore", "a.py", "b.py"]
+
+
+def _tok(prefix: str = "") -> str:
+    return prefix + pysecrets.token_urlsafe(30)
+
+
+def test_secret_values_takes_only_secret_fields_from_credential_files() -> None:
+    access, refresh = _tok("sk-ant-oat01-"), _tok("sk-ant-ort01-")
+    claude = json.dumps(
+        {
+            "claudeAiOauth": {
+                "accessToken": access,
+                "refreshToken": refresh,
+                "expiresAt": 1798761600000,
+                "scopes": ["user:inference", "user:profile", "user:sessions:claude_code"],
+                "subscriptionType": "max",
+                "rateLimitTier": "default_claude_max_20x",
+            }
+        }
+    ).encode()
+    values = secret_values(claude, "claude_code")
+    assert {access.encode(), refresh.encode(), claude} <= set(values)
+    for public in (b"default_claude_max_20x", b"user:sessions:claude_code", b"user:inference"):
+        assert public not in values
+
+    a, r, k = _tok(), _tok(), _tok("sk-")
+    opencode = json.dumps(
+        {
+            "opencode": {"type": "oauth", "access": a, "refresh": r, "expires": 1},
+            "anthropic": {"type": "api", "key": k},
+            "provider-with-long-name": {"type": "wellknown-provider-type-name"},
+        }
+    ).encode()
+    values = secret_values(opencode, "opencode")
+    assert {a.encode(), r.encode(), k.encode()} <= set(values)
+    assert b"wellknown-provider-type-name" not in values
+
+    at, rt, it = _tok(), _tok(), fake_jwt()
+    grok = json.dumps(
+        {
+            "access_token": at,
+            "refresh_token": rt,
+            "id_token": it,
+            "token_type": "Bearer",
+            "scope": "openid profile email offline_access api",
+            "expires_in": 3600,
+        }
+    ).encode()
+    values = secret_values(grok, "grok")
+    assert {at.encode(), rt.encode(), it.encode()} <= set(values)
+    assert b"openid profile email offline_access api" not in values
+
+
+def test_secret_values_keeps_unknown_token_named_fields() -> None:
+    hidden = _tok()
+    blob = json.dumps({"session": {"weirdSessionToken": hidden, "plan": "supergrok-heavy-tier"}})
+    values = secret_values(blob.encode(), "grok")
+    assert hidden.encode() in values
+    assert b"supergrok-heavy-tier" not in values
