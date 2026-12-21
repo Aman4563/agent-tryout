@@ -12,6 +12,7 @@ import json
 import secrets
 import shutil
 import tempfile
+import time
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
@@ -26,8 +27,10 @@ from tryout.schema import AgentConfig
 from tryout.secrets import keychain
 from tryout.secrets.redact import (
     ACCOUNT_ID_HARVEST_CAPPED,
+    ID_KINDS,
     AccountIdHarvest,
     Finding,
+    RedactionBudgetError,
     Redactor,
     harvest_account_ids,
     redact_id_names,
@@ -40,6 +43,9 @@ EgressMode = Literal["log-only", "enforce"]
 PROMPTS_DIR = Path("spike") / "prompts"
 FIXTURES = Path("tests") / "fixtures" / "cli"
 AGENT_TIMEOUT_S = 1800
+# Wall-clock budget for redacting and scanning one run (the diff scan included). Past it the
+# run keeps meta.json only: redaction can no longer be shown complete.
+REDACTION_BUDGET_S = 300
 EXPORT_TIMEOUT_S = 120.0
 DEFAULT_MODELS = {
     "claude_code": ("sonnet", "high"),
@@ -124,12 +130,17 @@ def _known(blobs: list[bytes], cli: str) -> list[bytes]:
 
 
 def _harvest_ids(
-    blobs: list[bytes], session: Path | None = None, declared: Sequence[str] = ()
+    injected: list[bytes],
+    session: Path | None = None,
+    declared: Sequence[str] = (),
+    *,
+    read_back: Sequence[bytes] = (),
 ) -> AccountIdHarvest:
     """The account's identifiers, read before anything is redacted: from the injected
-    credentials (as read before and after the run) and from the declared session files read
-    back from HOME. Only exact declared files are read: a declared folder is not walked, and
-    links and paths that leave the session tree are skipped. Capped (``harvest_account_ids``)."""
+    credentials, the credential file read back after the run (``read_back``) and the declared
+    session files read back from HOME. Only exact declared files are read: a declared folder
+    is not walked, and links and paths that leave the session tree are skipped. Capped
+    (``harvest_account_ids``: the read-back file and session files are agent-writable)."""
     files: list[Path] = []
     if session is not None and session.is_dir():
         root = session.resolve()
@@ -141,7 +152,7 @@ def _harvest_ids(
                 continue
             if inside and not path.is_symlink() and path.is_file() and path not in files:
                 files.append(path)
-    return harvest_account_ids(blobs, files)
+    return harvest_account_ids(injected, files, read_back=read_back)
 
 
 def _redacted_failure(
@@ -155,13 +166,43 @@ def _redacted_failure(
 DIFF = "agent.diff"
 
 
+META_ONLY = "the evidence is deleted, only meta.json is kept"
+PROXY = "proxy.jsonl"
+META = "meta.json"
+
+
 def _cap_reason(capped: str) -> str:
     """The void reason for an identifier harvest that went over a cap: which cap, never a
     value."""
+    return f"{ACCOUNT_ID_HARVEST_CAPPED}: {capped} in the credential and session files; {META_ONLY}"
+
+
+def _budget_reason() -> str:
     return (
-        f"{ACCOUNT_ID_HARVEST_CAPPED}: {capped} in the credential and session files; "
-        "the evidence is deleted, only meta.json is kept"
+        f"redaction_budget_exceeded: redaction and scanning took over {REDACTION_BUDGET_S} s; "
+        f"{META_ONLY}"
     )
+
+
+def _harvest_reasons(harvest: AccountIdHarvest) -> list[str]:
+    """Void reasons from the identifier harvest: a cap (then only meta.json is kept) and
+    values refused because they could form part of a placeholder (counts only)."""
+    reasons = [_cap_reason(harvest.capped)] if harvest.capped is not None else []
+    if harvest.rejected:
+        n = harvest.rejected
+        reasons.append(
+            f"account_id_rejected: {n} harvested value{'s' if n > 1 else ''} could form part of "
+            f"a redaction placeholder and {'were' if n > 1 else 'was'} ignored"
+        )
+    return reasons
+
+
+class _MetaOnly(Exception):
+    """Redaction cannot be shown complete: keep meta.json only, with this fixed reason."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def _record_diff(
@@ -170,14 +211,19 @@ def _record_diff(
     final_tar: Path | bytes,
     known: list[bytes],
     ids: list[bytes],
+    *,
+    deadline: float | None = None,
 ) -> list[str]:
     """Write agent.diff, or write none and return why the run is void: a changed file holds a
     known secret form, a token-shaped value or an account identifier the base did not
     (``account_id_in_diff``: the diff is dropped, since redacting it would break the patch),
-    or the diff failed. Reasons are redacted (they may quote file names)."""
+    or the diff failed. Reasons are redacted (they may quote file names). The scan of the
+    changed files raises RedactionBudgetError past ``deadline``."""
     redact = Redactor(known, ids=ids).redact_text
     try:
-        diff = collect.diff_trees(base_tar, final_tar, secrets=known, ids=ids)
+        diff = collect.diff_trees(base_tar, final_tar, secrets=known, ids=ids, deadline=deadline)
+    except RedactionBudgetError:
+        raise
     except (collect.UnsafeTreeError, collect.CollectError) as exc:
         return [redact(f"{exc}")[0]]
     except Exception as exc:
@@ -195,35 +241,93 @@ def _finish(
     known: list[bytes],
     ids: list[bytes],
     *,
-    capped: str | None,
+    meta_only: bool = False,
+    deadline: float | None = None,
 ) -> None:
     """Write meta.json, then redact and scan the staging folder (``_redact_and_scan``) and add
     its void reasons to meta.json.
 
-    A capped identifier harvest (``capped``) keeps meta.json only: every other entry is
-    deleted first (links unlinked, never followed), like a known form that survives
-    redaction, since identifiers crowded out past the cap cannot be redacted. meta.json then
-    holds fixed reasons and counts, and is redacted and scanned like any kept file."""
-    if capped is not None:
-        for entry in list(staging.iterdir()):
-            if entry.is_dir() and not entry.is_symlink():
-                shutil.rmtree(entry)
-            else:
-                entry.unlink()
-    (staging / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
-    _add_void_reasons(staging / "meta.json", _redact_and_scan(staging, known, ids=ids))
+    With ``meta_only`` (a capped identifier harvest, or a diff scan past the budget), and when
+    redaction cannot be shown complete (past ``deadline``, an identifier left after
+    redaction, a rename that failed), only meta.json is kept: every other entry is deleted
+    (links unlinked, never followed), then meta.json is written with its fixed reasons and
+    counts and redacted and scanned on its own, with no deadline."""
+    if not meta_only:
+        _write_meta(staging, meta)
+        try:
+            _add_void_reasons(
+                staging / META, _redact_and_scan(staging, known, ids=ids, deadline=deadline)
+            )
+            return
+        except RedactionBudgetError:
+            reason = _budget_reason()
+        except _MetaOnly as exc:
+            reason = exc.reason
+        earlier = meta.get("void_reason")
+        meta = {**meta, "void_reason": f"{earlier}; {reason}" if earlier else reason}
+    for entry in list(staging.iterdir()):
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    _write_meta(staging, meta)
+    try:
+        _add_void_reasons(staging / META, _redact_and_scan(staging, known, ids=ids))
+    except _MetaOnly as exc:
+        shutil.rmtree(staging)
+        raise SpikeError(f"meta.json could not be kept: {exc.reason}; output deleted") from None
+
+
+def _write_meta(staging: Path, meta: dict[str, object]) -> None:
+    (staging / META).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+
+def _redact_meta(path: Path, redactor: Redactor) -> None:
+    """Redact meta.json value by value (keys are fixed), so a planted value cannot break its
+    JSON or empty its void reason; a file that does not parse is redacted as text."""
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        redactor.redact_file(path)
+        return
+
+    def clean(node: object) -> object:
+        if isinstance(node, str):
+            return redactor.redact_text(node)[0]
+        if isinstance(node, list):
+            return [clean(item) for item in node]
+        if isinstance(node, dict):
+            return {key: clean(value) for key, value in node.items()}
+        return node
+
+    path.write_text(json.dumps(clean(doc), indent=2) + "\n", encoding="utf-8")
+
+
+def _regular(path: Path) -> bool:
+    return path.is_file() and not path.is_symlink()
 
 
 def _redact_and_scan(
-    staging: Path, known: list[bytes], *, ids: list[bytes] | None = None
+    staging: Path,
+    known: list[bytes],
+    *,
+    ids: list[bytes] | None = None,
+    deadline: float | None = None,
 ) -> list[str]:
     """Redact the staging folder, scan it, and return void reasons for meta.json.
 
-    A known secret form (an injected credential, its encodings or prefix) or an account
-    identifier (``ids``) that survives redaction deletes the folder and raises. Identifiers
-    are redacted in contents and in file names and link targets first, like the known forms,
-    which do not void a run either. Other hits (gitleaks rules, token patterns) are redacted
-    in place and reported as a void reason, so the evidence is kept.
+    A known secret form (an injected credential, its encodings or prefix) that survives
+    redaction deletes the folder and raises SpikeError. Identifiers (``ids``) are redacted in
+    contents and in file names and link targets, like the known forms, which do not void a
+    run either. Other hits (gitleaks rules, token patterns) are redacted in place and
+    reported as a void reason, so the evidence is kept.
+
+    Raises _MetaOnly (the caller keeps meta.json only) when an identifier survives redaction
+    or an entry holding one cannot be renamed, and RedactionBudgetError past ``deadline``.
+    Void reasons: redaction changed proxy.jsonl (a host-written log no real identifier or
+    credential belongs in, so a change means planted values), or a name or link target was
+    too long once redacted and became the bare placeholder. meta.json is redacted value by
+    value.
 
     ``agent.diff`` gets the known secret forms only: ``diff_trees`` already compared every
     token-shaped value and account identifier in the changed files with the base, so a repo
@@ -231,15 +335,42 @@ def _redact_and_scan(
     byte and the diff still applies.
     """
     ids = ids or []
-    diff = staging / DIFF
+    diff, proxy, meta = staging / DIFF, staging / PROXY, staging / META
     exempt = frozenset({DIFF})
-    Redactor(known, ids=ids).redact_tree(staging, skip=frozenset({diff}))
-    redact_id_names(staging, ids, exempt=exempt)
+    redactor = Redactor(known, ids=ids, deadline=deadline)
+    redactor.redact_tree(staging, skip=frozenset({diff, proxy, meta}))
     reasons: list[str] = []
-    is_diff = diff.is_file() and not diff.is_symlink()
-    if is_diff and Redactor(known, patterns=False).redact_file(diff):
+    if _regular(proxy) and (n := redactor.redact_file(proxy)):
+        reasons.append(f"redaction_touched_proxy_log: redaction changed the proxy log ({n} "
+                       f"replacement{'s' if n > 1 else ''})")  # fmt: skip
+    if _regular(meta):
+        _redact_meta(meta, redactor)
+    try:
+        shortened = redact_id_names(staging, ids, exempt=exempt, deadline=deadline)
+    except OSError:
+        raise _MetaOnly(
+            "account_id_rename_failed: an entry holding an account identifier could not be "
+            f"renamed; {META_ONLY}"
+        ) from None
+    if shortened:
+        many = shortened > 1
+        reasons.append(
+            f"account_id_name_shortened: {shortened} name{'s' if many else ''} or link "
+            f"target{'s' if many else ''} too long once redacted {'were' if many else 'was'} "
+            "replaced by the bare placeholder"
+        )
+    if _regular(diff) and Redactor(known, patterns=False, deadline=deadline).redact_file(diff):
         reasons.append(f"{DIFF} held a known secret form, redacted (it may no longer apply)")
-    found, left = scrub_tree(staging, known, ids=ids, exempt=exempt)
+    found, left = scrub_tree(
+        staging, known, ids=ids, exempt=exempt, ids_exempt=frozenset({META}), deadline=deadline
+    )
+    if left and all(f.kind in ID_KINDS for f in left):
+        counts = Counter(f.kind for f in left)
+        tally = ", ".join(f"{kind} x{n}" for kind, n in sorted(counts.items()))
+        raise _MetaOnly(
+            f"account_id_survived_redaction: an account identifier was left after redaction "
+            f"({tally}); {META_ONLY}"
+        )
     if left:
         shutil.rmtree(staging)
         where = ", ".join(f"{f.path}:{f.line}:{f.kind}" for f in left[:5])
@@ -358,7 +489,7 @@ def run_spike(
         proxy_capped = box.save_proxy_log(staging / "proxy.jsonl")
         box.stop()
         known = _known([*before, *after], cli)
-        harvest = _harvest_ids([*before, *after], session, d.session_paths)
+        harvest = _harvest_ids(before, session, d.session_paths, read_back=after)
         ids = harvest.ids
         # Every reason a run is void, in the order found: a later one never hides an earlier.
         reasons: list[str] = []
@@ -367,14 +498,18 @@ def run_spike(
         if proxy_capped:
             limit = config.MAX_PROXY_LOG_BYTES
             reasons.append(f"proxy log went over its cap of {limit} bytes, first part kept")
+        reasons += _harvest_reasons(harvest)
+        # A capped harvest makes no diff and reads no final tree: the reasons stay fixed text,
+        # since an identifier past the cap could not be redacted from them.
+        meta_only = harvest.capped is not None
+        deadline = time.monotonic() + REDACTION_BUDGET_S
         try:
-            if harvest.capped is not None:
-                # No diff is trusted and the final tree is not read: the reasons stay fixed
-                # text, since an identifier past the cap could not be redacted from them.
-                reasons.append(_cap_reason(harvest.capped))
-            else:
+            if not meta_only:
                 final_tar = collect.tar_workspace(volume, image, [], staging / "final.tar")
-                reasons += _record_diff(staging, base_tar, final_tar, known, ids)
+                reasons += _record_diff(staging, base_tar, final_tar, known, ids, deadline=deadline)
+        except RedactionBudgetError:
+            reasons.append(_budget_reason())
+            meta_only = True
         except (collect.UnsafeTreeError, collect.CollectError) as exc:
             # The reason is kept, redacted (it may quote file names).
             reasons.append(Redactor(known, ids=ids).redact_text(f"{exc}")[0])
@@ -400,7 +535,7 @@ def run_spike(
             "account_ids": len(ids),  # how many were known (a count only, never a value)
         }
         # Inside the try: a crash while redacting or scanning purges staging too.
-        _finish(staging, meta, known, ids, capped=harvest.capped)
+        _finish(staging, meta, known, ids, meta_only=meta_only, deadline=deadline)
     except SpikeError:
         shutil.rmtree(staging, ignore_errors=True)
         raise

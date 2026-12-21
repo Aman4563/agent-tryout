@@ -259,10 +259,45 @@ def test_a_flooded_account_file_caps_the_harvest_and_keeps_only_meta(
     text = (folder / "meta.json").read_text()
     meta = json.loads(text)
     assert meta["void_reason"] == (
-        "account_id_harvest_capped: more than 32 account identifiers in the credential and "
-        "session files; the evidence is deleted, only meta.json is kept"
+        "account_id_harvest_capped: more than 8 account identifiers in agent-writable files in "
+        "the credential and session files; the evidence is deleted, only meta.json is kept"
     )
-    assert meta["account_ids"] == 32
+    assert meta["account_ids"] == 8
     for value in (FAKE_EMAIL, FAKE_ACCOUNT_UUID, FAKE_OAUTH):
         assert value.lower() not in text.lower()
     assert not list(config.STAGING.glob("*")), "no staging copy is left"
+
+
+# --- Fix round 5: planted proxy hosts, the redaction budget (synthetic values only) ---
+
+
+def test_a_planted_value_hiding_a_proxy_host_voids_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated(tmp_path, monkeypatch)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="plant-proxy-host",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    meta = json.loads((folder / "meta.json").read_text())
+    assert meta["void_reason"].startswith(
+        "redaction_touched_proxy_log: redaction changed the proxy log"
+    )
+    log = (folder / "proxy.jsonl").read_text()
+    assert "[REDACTED:account_id]" in log and "exfil2.attacker.test" not in log
+
+
+def test_redaction_over_its_budget_keeps_only_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tryout import spike
+
+    _isolated(tmp_path, monkeypatch)
+    monkeypatch.setattr(spike, "REDACTION_BUDGET_S", 0)
+    folder = run_spike("fake", "trivial", "enforce", record=True, model="gold",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH},
+                       fixtures_root=tmp_path / "fixtures")  # fmt: skip
+    assert [p.name for p in folder.iterdir()] == ["meta.json"]
+    meta = json.loads((folder / "meta.json").read_text())
+    assert meta["void_reason"] == (
+        "redaction_budget_exceeded: redaction and scanning took over 0 s; the evidence is "
+        "deleted, only meta.json is kept"
+    )

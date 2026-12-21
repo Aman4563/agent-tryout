@@ -565,18 +565,18 @@ def test_account_ids_from_a_credential_blob() -> None:
         }
     ).encode()
     # ID-like keys, an ``id`` under an account-like parent, every email-shaped value of the
-    # credential file (lower-cased) and the identity claims of a JWT inside it.
+    # credential file (case kept) and the identity claims of a JWT inside it.
     assert sorted(redact.account_ids(blob, credential=True)) == sorted(
-        [b"user_7Hq2mZ9x", b"second@example.test", b"auth0|5551234abc", b"third@example.test"]
+        [b"user_7Hq2mZ9x", b"Second@Example.test", b"auth0|5551234abc", b"third@example.test"]
     )
     toml = f'access_token = "{FAKE_OAUTH}"\nemail = "{FAKE_EMAIL.upper()}"\n'.encode()
-    assert redact.account_ids(toml, credential=True) == [FAKE_EMAIL.encode()]
+    assert redact.account_ids(toml, credential=True) == [FAKE_EMAIL.upper().encode()]
 
 
 @pytest.mark.parametrize(
     "value",
     [42, 1234567, True, None, "", "anonymous", "personal", "short1", "--------",
-     "00000000-0000-0000-0000-000000000000", "has space 12345678"],
+     "00000000-0000-0000-0000-000000000000", "has space 12345678", "a@b.c", "ab@c.de"],
 )  # fmt: skip
 def test_account_id_floor_skips_placeholders_and_short_values(value: object) -> None:
     blob = json.dumps({"account": {"user_id": value, "id": value}, "email": value}).encode()
@@ -604,7 +604,8 @@ def test_account_ids_in_session_files_come_from_json_keys_only(tmp_path: Path) -
     (tmp_path / "notes.toml").write_text('email = "toml@else.test"\n')
     files = [tmp_path / name for name in ("s.jsonl", "profile.json", "notes.toml")]
     harvest = redact.harvest_account_ids([], files)
-    assert harvest.capped is None and sorted(harvest.ids) == sorted(IDS)
+    assert harvest.capped is None
+    assert sorted(harvest.ids) == sorted([FAKE_EMAIL.upper().encode(), FAKE_ACCOUNT_UUID.encode()])
 
 
 def test_numeric_account_id_matches_only_as_a_whole_number() -> None:
@@ -735,7 +736,7 @@ def test_identifier_pass_runs_after_token_patterns() -> None:
 def test_bare_jwt_credential_gives_its_identity_claims() -> None:
     token = _unsigned_jwt({"sub": "auth0|5551234abc", "email": FAKE_EMAIL.upper()})
     assert sorted(redact.account_ids(token.encode() + b"\n", credential=True)) == sorted(
-        [b"auth0|5551234abc", FAKE_EMAIL.encode()]
+        [b"auth0|5551234abc", FAKE_EMAIL.upper().encode()]
     )
 
 
@@ -753,15 +754,15 @@ def _emails(n: int, width: int = 0) -> list[str]:
     ids=["too many", "too long", "over the budget"],
 )
 def test_harvest_fails_closed_over_its_caps(tmp_path: Path, values: list[str], reason: str) -> None:
-    path = tmp_path / "profile.json"
-    path.write_text(json.dumps({"members": [{"user_id": v} for v in values]}))
-    harvest = redact.harvest_account_ids([fake_account_blob()], [path])
+    # Injected credentials, so the agent-writable cap of 8 does not trip first.
+    many = json.dumps({"members": [{"user_id": v} for v in values]}).encode()
+    harvest = redact.harvest_account_ids([fake_account_blob(), many], [])
     assert harvest.capped == reason
     # What was taken before the cap stays usable, credentials first, within every cap.
     assert harvest.ids[:3] == [FAKE_EMAIL.encode(), FAKE_ACCOUNT_UUID.encode(),
                                FAKE_ORG_UUID.encode()]  # fmt: skip
     assert len(harvest.ids) <= 32 and sum(map(len, harvest.ids)) <= 8192
-    assert all(3 <= len(v) <= 320 for v in harvest.ids)
+    assert all(8 <= len(v) <= 320 for v in harvest.ids)
 
 
 def test_harvest_fails_closed_on_a_declared_file_over_its_size_cap(
@@ -792,3 +793,178 @@ def test_redactor_builds_one_bounded_matcher_per_identifier() -> None:
         Redactor([], ids=[*ids, b"another@fake.test"])
     with pytest.raises(ValueError, match="320 bytes"):
         Redactor([], ids=[b"user_" + b"7" * 316])
+
+
+# --- Fix round 5: linear-time regexes, planted values, merged spans (synthetic values only) ---
+
+import time  # noqa: E402
+
+MIB = 1 << 20
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["a." * (MIB // 2), "a" * MIB, "a@" + "b" * (MIB - 3) + "@", "a=b" + " " * MIB + "x"],
+    ids=["a.a.", "aaaa", "a@bbb@", "key=value then spaces"],
+)
+def test_harvest_of_a_1_mib_non_json_credential_line_is_linear(line: str) -> None:
+    # The credential read back after the run is agent-writable and may be any text.
+    started = time.monotonic()
+    found = redact.account_ids(line.encode(), credential=True)
+    elapsed = time.monotonic() - started
+    assert found == [] and elapsed < 1, f"took {elapsed:.2f} s"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["eyJ" * (MIB // 3), ("eyJ" + "a" * 12 + ".") * (MIB // 16), "Bearer" + " " * MIB],
+    ids=["eyJ run", "two-part JWTs", "Bearer then spaces"],
+)
+def test_token_patterns_are_linear_on_a_1_mib_line(text: str) -> None:
+    redactor = Redactor([], ids=IDS)
+    started = time.monotonic()
+    redactor.redact_text(text)
+    list(redactor.matches(text))
+    elapsed = time.monotonic() - started
+    assert elapsed < 1, f"took {elapsed:.2f} s"
+
+
+def test_a_jwt_glued_to_a_word_is_still_redacted_from_its_header() -> None:
+    token = _unsigned_jwt({"sub": "auth0|5551234abc"})
+    assert Redactor([]).redact_text(f"tok{token} x") == ("tok[REDACTED:pattern] x", 1)
+    assert Redactor([]).redact_text(f"a.{token}") == ("a.[REDACTED:pattern]", 1)
+    kinds = [(k, text) for k, _, text in Redactor([]).matches(f"tok{token}")]
+    assert kinds == [("pattern:jwt", token)], "the fingerprinted text is the token alone"
+
+
+def test_the_email_pattern_keeps_rfc_lengths() -> None:
+    assert redact._EMAIL.fullmatch(FAKE_EMAIL)
+    assert not redact._EMAIL.fullmatch("x" * 65 + "@example.test"), "local part over 64"
+    assert redact._EMAIL.findall(f"to:{FAKE_EMAIL}, cc:Second@Example.test") == [
+        FAKE_EMAIL, "Second@Example.test"
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "planted",
+    [',"emailAddress":"o', 'example.test","type":"x"', 'Address":"owner@exa'],
+)
+def test_an_overlapping_planted_value_leaves_no_fragment_of_the_real_one(planted: str) -> None:
+    text = '{"a":1,"emailAddress":"owner@example.test","type":"x"}'
+    out, _ = Redactor([], ids=[planted.encode(), *IDS]).redact_text(text)
+    for piece in ("owner", "wner@", "@example", "example.test", ".test"):
+        assert piece not in out, out
+
+
+def test_a_token_glued_to_an_email_is_redacted_whole() -> None:
+    for token in ("sk-ant-oat01-" + "A" * 22, "xai-" + "B" * 22):
+        out, _ = Redactor([], ids=IDS).redact_text(f"x {token}{FAKE_EMAIL} y")
+        assert out == "x [REDACTED:pattern] y"
+    # A known token that is also pattern-shaped runs into the email's letters: one span.
+    out, _ = Redactor([FAKE_OAUTH.encode()], ids=IDS).redact_text(f"{FAKE_OAUTH}{FAKE_EMAIL}")
+    assert out == "[REDACTED:secret]"
+    opaque = "Zq9.opaque.credential.0001"  # no pattern: the two spans only touch
+    out, _ = Redactor([opaque.encode()], ids=IDS).redact_text(f"{opaque}{FAKE_EMAIL}")
+    assert out == "[REDACTED:secret][REDACTED:account_id]", "adjacent spans stay apart"
+
+
+@pytest.mark.parametrize("value", ["a@b.c", "ab@c.de", "x@yz.io"])
+def test_short_emails_are_below_the_floor(value: str) -> None:
+    blob = json.dumps({"email": value, "user": {"emailAddress": value}}).encode()
+    assert redact.account_ids(blob, credential=True) == []
+    assert redact.account_ids(f"{value}\n".encode(), credential=True) == []
+
+
+def test_emails_keep_their_case_and_dedup_ignoring_it(tmp_path: Path) -> None:
+    blob = json.dumps({"oauthAccount": {"emailAddress": "Owner@Example.test"}}).encode()
+    session = tmp_path / "account.json"
+    session.write_text(json.dumps({"user": {"email": FAKE_EMAIL.upper()}}))
+    harvest = redact.harvest_account_ids([blob], [session])
+    assert harvest.ids == [b"Owner@Example.test"], "one identifier, first spelling kept"
+    redactor = Redactor([], ids=harvest.ids)
+    for form in ("Owner@Example.test", FAKE_EMAIL, base64.b64encode(b"Owner@Example.test").decode(),
+                 base64.b64encode(FAKE_EMAIL.encode()).decode()):  # fmt: skip
+        assert redactor.redact_text(f"x {form} y") == ("x [REDACTED:account_id] y", 1), form
+
+
+def test_a_uuid_is_matched_without_its_dashes() -> None:
+    redactor = Redactor([], ids=[FAKE_ACCOUNT_UUID.encode()])
+    bare = FAKE_ACCOUNT_UUID.replace("-", "")
+    for form in (bare, bare.upper(), base64.b64encode(bare.encode()).decode()):
+        assert redactor.redact_text(f"id={form};") == ("id=[REDACTED:account_id];", 1), form
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["REDACTED:account_id", "redacted:pattern]", "[REDACTED:secret", ']","n":12345',
+     "user_[12345678]", "ACCOUNT_ID]-1xyz"],
+)  # fmt: skip
+def test_values_that_could_form_a_placeholder_are_rejected(tmp_path: Path, value: str) -> None:
+    session = tmp_path / "account.json"
+    session.write_text(json.dumps({"accountId": value, "user_id": "user_9KdQ2xw"}))
+    harvest = redact.harvest_account_ids([fake_account_blob()], [session])
+    assert value.encode() not in harvest.ids and b"user_9KdQ2xw" in harvest.ids
+    assert harvest.rejected == 1 and harvest.capped is None
+
+
+def test_agent_writable_sources_give_at_most_8_identifiers(tmp_path: Path) -> None:
+    many = json.dumps({"members": [{"user_id": f"user_{i:08d}"} for i in range(20)]}).encode()
+    # The injected credentials are not agent-writable: outside the 8, within the 32.
+    assert redact.harvest_account_ids([many], []).capped is None
+    session = tmp_path / "account.json"
+    eight = json.dumps({"members": [{"user_id": f"user_{i:08d}x"} for i in range(8)]})
+    session.write_text(eight)
+    harvest = redact.harvest_account_ids([many], [session])
+    assert harvest.capped is None and len(harvest.ids) == 28
+    nine = json.dumps({"members": [{"user_id": f"user_{i:08d}x"} for i in range(9)]})
+    session.write_text(nine)
+    capped = "more than 8 account identifiers in agent-writable files"
+    assert redact.harvest_account_ids([many], [session]).capped == capped
+    read_back = nine.encode()  # the credential file read back after the run
+    assert redact.harvest_account_ids([many], [], read_back=[read_back]).capped == capped
+    # Values the injected credentials already hold are not counted again.
+    assert redact.harvest_account_ids([many], [], read_back=[many]).capped is None
+
+
+def test_redaction_stops_past_its_deadline(tmp_path: Path) -> None:
+    (tmp_path / "a.log").write_text(f"{FAKE_EMAIL}\n")
+    past = time.monotonic() - 1
+    with pytest.raises(redact.RedactionBudgetError):
+        Redactor([], ids=IDS, deadline=past).redact_tree(tmp_path)
+    with pytest.raises(redact.RedactionBudgetError):
+        scan_tree(tmp_path, [], ids=IDS, deadline=past)
+    with pytest.raises(redact.RedactionBudgetError):
+        redact.scrub_tree(tmp_path, [], ids=IDS, deadline=past)
+    assert (tmp_path / "a.log").read_text() == f"{FAKE_EMAIL}\n", "nothing half-done"
+
+
+def test_gitleaks_gets_only_the_remaining_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    seen: list[float] = []
+
+    def slow(*args: object, **kwargs: Any) -> object:
+        seen.append(kwargs["timeout"])
+        raise subprocess.TimeoutExpired("gitleaks", kwargs["timeout"])
+
+    monkeypatch.setattr(redact.subprocess, "run", slow)
+    (tmp_path / "a.log").write_text("x\n")
+    with pytest.raises(redact.RedactionBudgetError):
+        redact._gitleaks_hits(tmp_path, Redactor([], deadline=time.monotonic() + 30))
+    assert 0 < seen[0] <= 30
+
+
+def test_names_too_long_once_redacted_fall_back_to_the_bare_placeholder(tmp_path: Path) -> None:
+    long_name = FAKE_EMAIL * 14  # 252 bytes; 294 once each copy is replaced
+    (tmp_path / long_name).write_text("a\n")
+    (tmp_path / f"x{FAKE_EMAIL.upper() * 13}y").write_text("b\n")  # 275 once replaced
+    (tmp_path / "link").symlink_to(FAKE_EMAIL * 50)  # 900 bytes; 1050 once replaced
+    shortened = redact.redact_id_names(tmp_path, IDS)
+    names = sorted(p.name for p in tmp_path.iterdir())
+    assert names == ["[REDACTED:account_id]", "[REDACTED:account_id]-1", "link"]
+    import os
+
+    assert os.readlink(tmp_path / "link") == "[REDACTED:account_id]"
+    assert shortened == 3

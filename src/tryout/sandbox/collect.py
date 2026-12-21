@@ -356,7 +356,12 @@ def _new_values(
 
 
 def _scan_changed(
-    git: HostGit, tree: Path, work: Path, secrets: Sequence[bytes], ids: Sequence[bytes]
+    git: HostGit,
+    tree: Path,
+    work: Path,
+    secrets: Sequence[bytes],
+    ids: Sequence[bytes],
+    deadline: float | None = None,
 ) -> None:
     """Void the diff if an added or modified file holds a secret or a new account identifier.
 
@@ -378,11 +383,11 @@ def _scan_changed(
     scan_dir.mkdir()
     base_dir.mkdir()
     _copy_changed(tree, scan_dir, changed)
-    final = scan_tree(scan_dir, list(secrets), ids=list(ids))
+    final = scan_tree(scan_dir, list(secrets), ids=list(ids), deadline=deadline)
     if not final:
         return
     _copy_base(git, base_dir, set(changed))
-    base = scan_tree(base_dir, list(secrets), ids=list(ids))
+    base = scan_tree(base_dir, list(secrets), ids=list(ids), deadline=deadline)
     always = [f for f in final if f.kind in _KNOWN_SECRET_KINDS]
     # Pattern hits compare by value (path, kind, hash of the matched text), as multisets and
     # without line numbers: a moved fixture is fine, a replaced or duplicated value is not.
@@ -411,6 +416,7 @@ def diff_trees(
     *,
     secrets: Sequence[bytes],
     ids: Sequence[bytes],
+    deadline: float | None = None,
 ) -> str:
     """``git diff --cached --binary`` from the base tree to the final tree, built on the host.
 
@@ -422,7 +428,8 @@ def diff_trees(
 
     Raises UnsafeTreeError if either tree fails the member checks, SecretInTreeError if a
     changed file holds a secret (its message also names new identifiers, if any), and
-    AccountIdInTreeError if it holds a new account identifier but no secret.
+    AccountIdInTreeError if it holds a new account identifier but no secret. The scan raises
+    RedactionBudgetError past ``deadline`` (``time.monotonic()``).
     """
     config.STAGING.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=config.STAGING, prefix="diff-") as tmp:
@@ -439,7 +446,7 @@ def diff_trees(
         # reused inode) would look unchanged to the index's stat check.
         git.run("read-tree", "--empty")
         git.run("add", "-A", "-f")
-        _scan_changed(git, tree, Path(tmp), secrets, ids)
+        _scan_changed(git, tree, Path(tmp), secrets, ids, deadline)
         diff = git.run("diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD")
     return diff.decode("utf-8", "surrogateescape")
 

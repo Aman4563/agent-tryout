@@ -249,7 +249,7 @@ def _pipeline(tmp_path: Path, base: bytes, final: bytes) -> tuple[Path, str | No
     (staging / "native.ndjson").write_text("".join(json.dumps(x) + "\n" for x in lines))
     reasons = spike._record_diff(staging, base, final, known, ids)
     meta: dict[str, object] = {"exit": 0, "void_reason": "; ".join(reasons) or None}
-    spike._finish(staging, meta, known, ids, capped=None)
+    spike._finish(staging, meta, known, ids)
     plain = diff_trees(base, final, secrets=[], ids=[])
     void = json.loads((staging / "meta.json").read_text())["void_reason"]
     return staging, void, plain
@@ -369,18 +369,43 @@ def test_session_file_named_after_the_account_uuid_is_renamed_and_kept(tmp_path:
     assert json.loads(state.read_text()) == {"note": "[REDACTED:account_id]"}
 
 
-def test_account_id_surviving_redaction_deletes_the_run(
+def test_account_id_surviving_redaction_keeps_only_meta(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     staging = tmp_path / "run"
     (staging / "session").mkdir(parents=True)
     (staging / "session" / f"{FAKE_ACCOUNT_UUID}.json").write_text("{}\n")
+    (staging / "native.ndjson").write_text("{}\n")
     # A rename that fails: the identifier survives redaction in a kept name.
-    monkeypatch.setattr(spike, "redact_id_names", lambda *args, **kwargs: None)
-    with pytest.raises(SpikeError) as caught:
-        spike._redact_and_scan(staging, [], ids=IDS)
-    assert "name:account_id" in str(caught.value) and FAKE_ACCOUNT_UUID not in str(caught.value)
-    assert not staging.exists()
+    monkeypatch.setattr(spike, "redact_id_names", lambda *args, **kwargs: 0)
+    spike._finish(staging, {"exit": 0, "void_reason": None}, [], IDS)
+    assert [p.name for p in staging.iterdir()] == ["meta.json"]
+    meta = json.loads((staging / "meta.json").read_text())
+    assert meta["void_reason"] == (
+        "account_id_survived_redaction: an account identifier was left after redaction "
+        "(name:account_id x1); the evidence is deleted, only meta.json is kept"
+    )
+
+
+def test_a_rename_that_fails_keeps_only_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    staging = tmp_path / "run"
+    staging.mkdir()
+    (staging / "native.ndjson").write_text(f"{FAKE_EMAIL}\n")
+
+    def broken(root: Path, *args: object, **kwargs: object) -> int:
+        if any(p.name != "meta.json" for p in root.iterdir()):
+            raise OSError(63, "File name too long")
+        return 0
+
+    monkeypatch.setattr(spike, "redact_id_names", broken)
+    spike._finish(staging, {"exit": 0, "void_reason": "first"}, [], IDS)
+    assert [p.name for p in staging.iterdir()] == ["meta.json"]
+    assert json.loads((staging / "meta.json").read_text())["void_reason"] == (
+        "first; account_id_rename_failed: an entry holding an account identifier could not be "
+        "renamed; the evidence is deleted, only meta.json is kept"
+    )
 
 
 def test_failure_message_redacts_account_ids() -> None:
@@ -390,8 +415,8 @@ def test_failure_message_redacts_account_ids() -> None:
 
 
 CAP_VOID = (
-    "account_id_harvest_capped: more than 32 account identifiers in the credential and session "
-    "files; the evidence is deleted, only meta.json is kept"
+    "account_id_harvest_capped: more than 8 account identifiers in agent-writable files in the "
+    "credential and session files; the evidence is deleted, only meta.json is kept"
 )
 
 
@@ -411,7 +436,7 @@ def test_a_flooded_declared_file_caps_the_harvest_and_keeps_only_meta_fast(
     started = time.monotonic()
     harvest = spike._harvest_ids([FAKE_OAUTH.encode()], tmp_path / "session",
                                  [".fake/account.json"])  # fmt: skip
-    assert harvest.capped == "more than 32 account identifiers"
+    assert harvest.capped == "more than 8 account identifiers in agent-writable files"
     assert FAKE_EMAIL.encode() not in harvest.ids, "the owner's email is crowded out"
     staging = tmp_path / "run"
     (staging / "session" / ".fake").mkdir(parents=True)
@@ -424,11 +449,11 @@ def test_a_flooded_declared_file_caps_the_harvest_and_keeps_only_meta_fast(
     reasons = [spike._cap_reason(harvest.capped)]
     meta: dict[str, object] = {"exit": 0, "void_reason": "; ".join(reasons),
                                "account_ids": len(harvest.ids)}  # fmt: skip
-    spike._finish(staging, meta, [FAKE_OAUTH.encode()], harvest.ids, capped=harvest.capped)
+    spike._finish(staging, meta, [FAKE_OAUTH.encode()], harvest.ids, meta_only=True)
     elapsed = time.monotonic() - started
     assert [p.name for p in staging.iterdir()] == ["meta.json"], "text evidence is deleted"
     kept = json.loads((staging / "meta.json").read_text())
-    assert kept == {"exit": 0, "void_reason": CAP_VOID, "account_ids": 32}
+    assert kept == {"exit": 0, "void_reason": CAP_VOID, "account_ids": 8}
     assert FAKE_EMAIL not in (staging / "meta.json").read_text()
     assert FAKE_ACCOUNT_UUID not in (staging / "meta.json").read_text()
     assert elapsed < 2, f"took {elapsed:.2f} s"
@@ -443,7 +468,7 @@ def test_a_capped_harvest_deletes_links_without_following_them(tmp_path: Path) -
     (staging / "out").symlink_to(outside, target_is_directory=True)
     (staging / "file-link").symlink_to(outside / "keep.txt")
     meta: dict[str, object] = {"void_reason": spike._cap_reason("more than 32 account identifiers")}
-    spike._finish(staging, meta, [], [], capped="more than 32 account identifiers")
+    spike._finish(staging, meta, [], [], meta_only=True)
     assert [p.name for p in staging.iterdir()] == ["meta.json"]
     assert (outside / "keep.txt").read_text() == "not the run's\n"
 
@@ -461,3 +486,138 @@ def test_jwt_carrying_the_account_email_is_redacted_whole(tmp_path: Path) -> Non
     assert spike._redact_and_scan(staging, [], ids=IDS) == []
     text = (staging / "native.ndjson").read_text()
     assert text == '{"header": "Bearer [REDACTED:pattern]"}\n'
+
+
+# --- Fix round 5: planted values, budgets, fixed reasons (synthetic values only) ---
+
+import time  # noqa: E402
+
+BLOB = fake_account_blob()
+DECLARED = [".fake/session", ".fake/account.json"]
+
+
+def _planted_run(
+    tmp_path: Path, account: dict[str, object], files: dict[str, str]
+) -> tuple[Path, dict[str, object]]:
+    """run_spike's steps after the agent exits, with a declared session file holding
+    ``account`` (values the agent planted) and these staging files."""
+    staging = tmp_path / "run"
+    (staging / "session" / ".fake" / "session").mkdir(parents=True)
+    (staging / "session" / ".fake" / "account.json").write_text(json.dumps(account))
+    for rel, text in files.items():
+        (staging / rel).parent.mkdir(parents=True, exist_ok=True)
+        (staging / rel).write_text(text)
+    harvest = spike._harvest_ids([BLOB], staging / "session", DECLARED)
+    reasons = spike._harvest_reasons(harvest)
+    meta: dict[str, object] = {"exit": 0, "void_reason": "; ".join(reasons) or None,
+                               "account_ids": len(harvest.ids)}  # fmt: skip
+    spike._finish(staging, meta, secret_values(BLOB, "claude_code"), harvest.ids,
+                  meta_only=harvest.capped is not None)  # fmt: skip
+    return staging, json.loads((staging / "meta.json").read_text())
+
+
+def _proxy(*hosts: str) -> str:
+    return "".join(
+        json.dumps({"ts": "t", "host": h, "host_len": len(h), "port": 443, "decision": "deny",
+                    "reason": "not allowed", "bytes_up": 0, "bytes_down": 0, "ms": 1},
+                   separators=(",", ":")) + "\n"
+        for h in hosts
+    )  # fmt: skip
+
+
+def test_a_planted_value_that_blanks_a_proxy_host_voids_the_run(tmp_path: Path) -> None:
+    proxy = _proxy("api.example.com", "exfil2.attacker.test", "exfil2.attacker.test")
+    staging, meta = _planted_run(tmp_path, {"accountId": "exfil2.attacker.test"},
+                                 {"proxy.jsonl": proxy})  # fmt: skip
+    assert meta["void_reason"] == (
+        "redaction_touched_proxy_log: redaction changed the proxy log (2 replacements)"
+    )
+    assert "api.example.com" in (staging / "proxy.jsonl").read_text(), "the log is kept"
+
+
+def test_an_honest_proxy_log_is_not_touched(tmp_path: Path) -> None:
+    proxy = _proxy("api.example.com", "github.com")
+    staging, meta = _planted_run(tmp_path, {"accountId": FAKE_ACCOUNT_UUID}, {"proxy.jsonl": proxy})
+    assert meta["void_reason"] is None and (staging / "proxy.jsonl").read_text() == proxy
+
+
+@pytest.mark.parametrize("planted", [',"emailAddress":"o', 'example.test","type":"x"'])
+def test_pipeline_planted_overlap_leaves_no_fragment(tmp_path: Path, planted: str) -> None:
+    text = '{"a":1,"emailAddress":"owner@example.test","type":"x"}\n'
+    staging, meta = _planted_run(tmp_path, {"accountId": planted}, {"native.ndjson": text})
+    out = (staging / "native.ndjson").read_text()
+    for piece in ("owner", "wner@", "@example", "example.test"):
+        assert piece not in out, out
+    assert meta["void_reason"] is None
+
+
+@pytest.mark.parametrize("planted", ["REDACTED:account_id", "REDACTED:pattern]", ']","n":12345'])
+def test_a_planted_placeholder_piece_is_ignored_and_voids_with_meta_kept(
+    tmp_path: Path, planted: str
+) -> None:
+    traj = json.dumps({"text": f"hello {FAKE_EMAIL}", "n": 12345}) + "\n"
+    staging, meta = _planted_run(tmp_path, {"accountId": planted}, {"native.ndjson": traj})
+    assert meta["void_reason"] == (
+        "account_id_rejected: 1 harvested value could form part of a redaction placeholder "
+        "and was ignored"
+    )
+    assert json.loads((staging / "native.ndjson").read_text())["text"] == (
+        "hello [REDACTED:account_id]"
+    )
+
+
+def test_a_name_too_long_once_redacted_voids_with_meta_kept(tmp_path: Path) -> None:
+    files = {f"session/.fake/session/{FAKE_EMAIL * 14}": "x\n", "native.ndjson": "{}\n"}
+    staging, meta = _planted_run(tmp_path, {"accountId": FAKE_ACCOUNT_UUID}, files)
+    assert meta["void_reason"] == (
+        "account_id_name_shortened: 1 name or link target too long once redacted was replaced "
+        "by the bare placeholder"
+    )
+    kept = staging / "session" / ".fake" / "session" / "[REDACTED:account_id]"
+    assert kept.read_text() == "x\n"
+
+
+def test_a_short_planted_email_redacts_nothing(tmp_path: Path) -> None:
+    traj = json.dumps({"text": "contact data@b.com and A@B.C, ok"}) + "\n"
+    staging, meta = _planted_run(tmp_path, {"email": "a@b.c"}, {"native.ndjson": traj})
+    assert (staging / "native.ndjson").read_text() == traj and meta["void_reason"] is None
+
+
+def test_a_planted_value_cannot_break_meta_json(tmp_path: Path) -> None:
+    staging = tmp_path / "run"
+    staging.mkdir()
+    meta: dict[str, object] = {"argv_without_prompt": ["fake", "--json"], "void_reason": "first",
+                               "wall_s": 12.345678}  # fmt: skip
+    planted = [b'"argv_without_prompt":', b"12.345678,", b'"first"']
+    spike._finish(staging, meta, [], planted)
+    kept = json.loads((staging / "meta.json").read_text())
+    assert kept["void_reason"] == "first" and kept["argv_without_prompt"] == ["fake", "--json"]
+
+
+def test_redaction_over_its_budget_keeps_only_meta(tmp_path: Path) -> None:
+    staging = tmp_path / "run"
+    (staging / "session").mkdir(parents=True)
+    (staging / "native.ndjson").write_text(f"{FAKE_EMAIL}\n")
+    (staging / "session" / "a.json").write_text("{}\n")
+    meta: dict[str, object] = {"exit": 0, "void_reason": None}
+    spike._finish(staging, meta, [], IDS, deadline=time.monotonic() - 1)
+    assert [p.name for p in staging.iterdir()] == ["meta.json"]
+    assert json.loads((staging / "meta.json").read_text())["void_reason"] == (
+        "redaction_budget_exceeded: redaction and scanning took over 300 s; the evidence is "
+        "deleted, only meta.json is kept"
+    )
+
+
+def test_the_diff_scan_is_inside_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    staging = tmp_path / "run"
+    staging.mkdir()
+    base = _tar({"./a.txt": b"one\n"})
+    final = _tar({"./a.txt": b"two\n"})
+    from tryout.secrets.redact import RedactionBudgetError
+
+    with pytest.raises(RedactionBudgetError):
+        spike._record_diff(staging, base, final, [], IDS, deadline=time.monotonic() - 1)
+    assert not (staging / "agent.diff").exists()
