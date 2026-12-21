@@ -100,7 +100,7 @@ class AgentSandbox:
 
     def start(self) -> None:
         if self.egress != "connect":
-            raise NotImplementedError("SNI passthrough egress is not built (plan Task 7b)")
+            raise NotImplementedError("SNI passthrough egress is not built yet")
         labels = {"tryout.run": self.run_id}
         docker.network_create_internal(self.network, labels=labels)
         docker.run(

@@ -9,7 +9,7 @@ import pytest
 
 from tryout import config
 from tryout.sandbox import collect
-from tryout.sandbox.collect import CollectError, UnsafeTreeError, diff_trees
+from tryout.sandbox.collect import CollectError, UnsafeTreeError, diff_trees, extract_tree
 
 
 @pytest.fixture(autouse=True)
@@ -301,3 +301,30 @@ def test_docker_run_has_default_timeout(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(docker.subprocess, "run", fake)
     docker.run(["ps"])
     assert seen["timeout"] == config.DOCKER_TIMEOUT_S > 0
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("./Foo.py", "./foo.py"),
+        ("./src/README", "./SRC/readme"),
+        ("./café.txt", "./café.txt"),
+    ],
+)
+def test_rejects_case_or_normalisation_colliding_paths(
+    tmp_path: Path, first: str, second: str
+) -> None:
+    tar = make_tar({first: b"one\n", second: b"two\n"})
+    with pytest.raises(UnsafeTreeError, match="collid"):
+        extract_tree(tar, tmp_path / "out")
+
+
+def test_exact_duplicate_member_is_not_a_collision(tmp_path: Path) -> None:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for data in (b"old\n", b"new\n"):
+            info = tarfile.TarInfo("./a.txt")
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    extract_tree(buf.getvalue(), tmp_path / "out")
+    assert (tmp_path / "out" / "a.txt").read_bytes() == b"new\n"

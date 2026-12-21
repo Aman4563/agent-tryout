@@ -147,8 +147,13 @@ def is_git_metadata_name(component: str) -> bool:
     return False
 
 
+def _collision_key(name: str) -> str:
+    return unicodedata.normalize("NFC", posixpath.normpath(name)).casefold()
+
+
 def _check_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
     members: list[tarfile.TarInfo] = []
+    seen: dict[str, str] = {}
     total = 0
     for member in tar:
         members.append(member)
@@ -162,6 +167,11 @@ def _check_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
             raise UnsafeTreeError(f"member path escapes the tree: {member.name!r}")
         if any(is_git_metadata_name(part) for part in path.parts):
             raise UnsafeTreeError(f"tree holds git metadata: {member.name!r}")
+        # A case-insensitive host filesystem (APFS) would merge these and corrupt the diff.
+        normal = posixpath.normpath(member.name)
+        earlier = seen.setdefault(_collision_key(member.name), normal)
+        if earlier != normal:
+            raise UnsafeTreeError(f"paths collide on this host: {earlier!r} and {normal!r}")
         if member.issym() or member.islnk():
             target = member.linkname
             base = posixpath.dirname(member.name) if member.issym() else ""

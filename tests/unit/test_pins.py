@@ -62,9 +62,10 @@ def test_pin_tampered_cached_file_refused(cli_dir: Path, monkeypatch: pytest.Mon
     assert len(requests) == 1
 
 
-def test_pin_without_url_refuses(cli_dir: Path) -> None:
+def test_pin_without_url_refuses(cli_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pins, "load_pins", lambda: {"tool": {"version": "1.0.0"}})
     with pytest.raises(PinError, match="no url"):
-        fetch("claude_code", transport=_transport([]))
+        fetch("tool", transport=_transport([]))
 
 
 def test_pin_requires_https(cli_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,11 +75,13 @@ def test_pin_requires_https(cli_dir: Path, monkeypatch: pytest.MonkeyPatch) -> N
         fetch("tool", transport=_transport([]))
 
 
-def test_pins_toml_holds_versions_only() -> None:
+def test_pins_toml_is_complete_or_empty_per_cli() -> None:
     table = pins.load_pins()
-    assert {name: table[name]["version"] for name in table} == {
-        "claude_code": "2.1.346",
-        "grok": "1.0.116",
-        "opencode": "1.19.6",
-    }
-    assert all(not table[name].get("url") and not table[name].get("sha256") for name in table)
+    assert set(table) == {"claude_code", "grok", "opencode"}
+    for name, pin in table.items():
+        assert pin["version"], name
+        filled = [bool(pin.get(key)) for key in ("url", "sha256", "filename")]
+        assert all(filled) or not any(filled), f"{name}: url, sha256 and filename go together"
+        if all(filled):
+            assert pin["url"].startswith("https://"), name
+            assert len(pin["sha256"]) == 64 and "/" not in pin["filename"], name

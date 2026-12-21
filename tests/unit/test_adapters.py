@@ -248,15 +248,16 @@ def test_session_paths_beside_credential_allowed(tmp_path: Path) -> None:
     assert load_decisions(path)["grok"].session_paths == [".grok/sessions", ".grokx"]
 
 
-def test_committed_decision_record_starts_untested() -> None:
+def test_committed_decision_record_is_valid() -> None:
     path = ROOT / "spike" / "decisions.json"
     decisions = load_decisions(path)
     assert set(decisions) == {"claude_code", "grok", "opencode"}
-    assert all(d.mode == "untested" and not runnable(d) for d in decisions.values())
-    assert load_configs(path) == []
-    assert decisions["claude_code"].version == "2.1.346"
-    assert decisions["grok"].version == "1.0.116"
-    assert decisions["opencode"].version == "1.19.6"
+    assert all(name == d.cli for name, d in decisions.items())
+    for d in decisions.values():
+        if runnable(d):
+            assert len(d.artifact.sha256) == 64 and d.artifact.url.startswith("https://")
+    configs = load_configs(path)
+    assert all(c.agent in decisions for c in configs)
 
 
 def test_spike_prompts_exist_and_name_no_brand() -> None:

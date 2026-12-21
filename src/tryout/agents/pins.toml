@@ -1,5 +1,5 @@
 # Pinned agent CLI builds (linux-arm64). Versions only for now: the official artifact
-# URL, its sha256 and the file name are filled in by the M1 spike.
+# URL, its sha256 and the file name are filled in by the spike.
 
 [claude_code]
 version = "2.1.346"

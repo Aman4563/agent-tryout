@@ -65,10 +65,10 @@ class FakeAdapter:
         return []
 
     def normalize(self, raw: RawArtifacts) -> Iterator[Event]:
-        raise NotImplementedError("fake: trajectory normalisation arrives in Task 12")
+        raise NotImplementedError("fake: trajectory normalisation is not built yet")
 
     def usage(self, raw: RawArtifacts) -> Usage:
-        raise NotImplementedError("fake: usage parsing arrives in Task 12")
+        raise NotImplementedError("fake: usage parsing is not built yet")
 
     def classify_exit(self, raw: RawArtifacts, exit_code: int | None) -> ExitClass:
-        raise NotImplementedError("fake: exit classification arrives in Task 12")
+        raise NotImplementedError("fake: exit classification is not built yet")

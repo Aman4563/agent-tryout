@@ -190,8 +190,30 @@ def scan_tree(root: Path, secrets: list[bytes]) -> list[Finding]:
             for name, pattern in _PATTERNS.items():
                 if pattern.search(line):
                     findings.add(Finding(rel, number, f"pattern:{name}"))
+    findings.update(_name_findings(root, redactor))
     findings.update(_gitleaks(root))
     return sorted(findings)
+
+
+def _name_findings(root: Path, redactor: Redactor) -> Iterator[Finding]:
+    """Secrets in file or folder names and in symlink targets. The reported path is
+    itself redacted, so a finding never carries the value."""
+
+    def hits(text: str) -> list[str]:
+        kinds = ["secret"] if redactor.find_secret(text) else []
+        return kinds + [f"pattern:{n}" for n, p in _PATTERNS.items() if p.search(text)]
+
+    for folder, dirs, names in os.walk(root, followlinks=False):
+        dirs.sort()
+        for name in sorted([*dirs, *names]):
+            path = Path(folder) / name
+            rel = path.relative_to(root).as_posix()
+            shown = redactor.redact_text(rel)[0]
+            for kind in hits(name):
+                yield Finding(shown, 0, f"name:{kind}")
+            if path.is_symlink():
+                for kind in hits(os.readlink(path)):
+                    yield Finding(shown, 0, f"link:{kind}")
 
 
 def _gitleaks(root: Path) -> list[Finding]:

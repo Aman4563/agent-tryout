@@ -45,7 +45,7 @@ def _covers(session_path: str, file_rel: str) -> bool:
 
 
 class AgentDecision(Strict):
-    """What the M1 spike decided for one CLI (``spike/decisions.json``)."""
+    """What the spike decided for one CLI (``spike/decisions.json``)."""
 
     cli: AgentName
     version: str
@@ -132,7 +132,7 @@ class AgentAdapter(Protocol):
 
 
 class AdapterBase:
-    """Shared plumbing for the real CLIs. Parsing arrives with the golden files (Task 12)."""
+    """Shared plumbing for the real CLIs. Parsing arrives with the recorded golden files."""
 
     name: str
     synthetic = False
@@ -165,13 +165,13 @@ class AdapterBase:
         return []
 
     def normalize(self, raw: RawArtifacts) -> Iterator[Event]:
-        raise NotImplementedError(f"{self.name}: trajectory normalisation arrives in Task 12")
+        raise NotImplementedError(f"{self.name}: trajectory normalisation is not built yet")
 
     def usage(self, raw: RawArtifacts) -> Usage:
-        raise NotImplementedError(f"{self.name}: usage parsing arrives in Task 12")
+        raise NotImplementedError(f"{self.name}: usage parsing is not built yet")
 
     def classify_exit(self, raw: RawArtifacts, exit_code: int | None) -> ExitClass:
-        raise NotImplementedError(f"{self.name}: exit classification arrives in Task 12")
+        raise NotImplementedError(f"{self.name}: exit classification is not built yet")
 
 
 def session_id(native: Path, keys: tuple[str, ...] = ("session_id", "sessionId")) -> str | None:

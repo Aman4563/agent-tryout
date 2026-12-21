@@ -141,3 +141,19 @@ def test_patterns_match_gitleaks_custom_rules() -> None:
     rules = tomllib.loads((ROOT / ".gitleaks.toml").read_text())["rules"]
     from_toml = {rule["id"]: rule["regex"] for rule in rules}
     assert from_toml == redact.GITLEAKS_CUSTOM_RULES
+
+
+def test_scan_tree_checks_names_and_link_targets(tmp_path: Path) -> None:
+    from tryout.secrets.redact import scan_tree
+
+    secret = "plain-credential-value-1234567890"
+    (tmp_path / "session").mkdir()
+    (tmp_path / "session" / f"cache-{secret}.json").write_text("{}\n")
+    (tmp_path / f"dir-{FAKE_OAUTH}").mkdir()
+    (tmp_path / "link").symlink_to(f"/home/agent/{secret}")
+    findings = scan_tree(tmp_path, [secret.encode()])
+    kinds = sorted(f.kind for f in findings)
+    assert "name:secret" in kinds and "link:secret" in kinds
+    assert "name:pattern:anthropic-oauth" in kinds
+    for f in findings:
+        assert secret not in f.path and FAKE_OAUTH not in f.path

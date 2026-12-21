@@ -1,4 +1,4 @@
-"""The M1 spike: run one agent once on the toy repo in the sandbox and record what it did.
+"""The spike: run one agent once on the toy repo in the sandbox and record what it did.
 
 Raw output lands in ``STAGING/<run_id>/``. It is redacted (every injected credential,
 read before and after the run, plus token patterns) and scanned before anything else
