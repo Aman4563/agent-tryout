@@ -576,16 +576,20 @@ def test_account_ids_from_a_credential_blob() -> None:
 @pytest.mark.parametrize(
     "value",
     [42, 1234567, True, None, "", "anonymous", "personal", "short1", "--------",
-     "00000000-0000-0000-0000-000000000000", "has space 12345678", "x1" * 200],
+     "00000000-0000-0000-0000-000000000000", "has space 12345678"],
 )  # fmt: skip
 def test_account_id_floor_skips_placeholders_and_short_values(value: object) -> None:
     blob = json.dumps({"account": {"user_id": value, "id": value}, "email": value}).encode()
     assert redact.account_ids(blob, credential=True) == []
 
 
+def test_an_over_long_account_id_is_a_cap_not_a_placeholder() -> None:
+    blob = json.dumps({"account": {"user_id": "x1" * 200}}).encode()
+    with pytest.raises(redact.AccountIdCapError, match="over 320 bytes"):
+        redact.account_ids(blob, credential=True)
+
+
 def test_account_ids_in_session_files_come_from_json_keys_only(tmp_path: Path) -> None:
-    session = tmp_path / "session"
-    session.mkdir()
     lines = [
         {"type": "system", "account": {"emailAddress": FAKE_EMAIL.upper()}},
         # Repo content echoed in tool output is a string: never parsed, never harvested.
@@ -594,13 +598,13 @@ def test_account_ids_in_session_files_come_from_json_keys_only(tmp_path: Path) -
         {"type": "assistant", "text": "write to another@else.test", "sessionId": "s-123456789",
          "uuid": "1b4e28ba-2fa1-41d2-883f-0016d3cca427"},
     ]  # fmt: skip
-    (session / "s.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n")
+    (tmp_path / "s.jsonl").write_text("\n".join(json.dumps(line) for line in lines) + "\n")
     profile = {"oauthAccount": {"accountUuid": FAKE_ACCOUNT_UUID}}
-    (session / "profile.json").write_text(json.dumps(profile, indent=2))
-    (session / "notes.toml").write_text('email = "toml@else.test"\n')
-    (session / "link.json").symlink_to("profile.json")
-    assert sorted(redact.account_ids_in_tree(session)) == sorted(IDS)
-    assert redact.account_ids_in_tree(tmp_path / "missing") == []
+    (tmp_path / "profile.json").write_text(json.dumps(profile, indent=2))
+    (tmp_path / "notes.toml").write_text('email = "toml@else.test"\n')
+    files = [tmp_path / name for name in ("s.jsonl", "profile.json", "notes.toml")]
+    harvest = redact.harvest_account_ids([], files)
+    assert harvest.capped is None and sorted(harvest.ids) == sorted(IDS)
 
 
 def test_numeric_account_id_matches_only_as_a_whole_number() -> None:
@@ -713,3 +717,78 @@ def test_cli_scan_flags_account_ids_from_stored_credentials(
     result = CliRunner().invoke(cli.app, ["secrets", "scan", str(tmp_path)])
     assert result.exit_code == 1
     assert result.output == "fixture.json:1:account_id\n"
+
+
+# --- Fix round 4, security review: a bounded harvest and a per-value matcher ---
+
+
+def test_identifier_pass_runs_after_token_patterns() -> None:
+    # A JWT that is not a known secret but carries the account email: the email's base64 core
+    # is inside its payload. Replacing that core first would break the JWT pattern and keep
+    # the rest of the token (R3-7's failure class); the whole token must go.
+    token = _unsigned_jwt({"sub": "auth0|5551234abc", "email": FAKE_EMAIL})
+    assert Redactor([], ids=IDS).redact_text(token) == ("[REDACTED:pattern]", 1)
+    out, _ = Redactor([], ids=IDS).redact_text(f"Authorization: Bearer {token}")
+    assert out == "Authorization: Bearer [REDACTED:pattern]"
+
+
+def test_bare_jwt_credential_gives_its_identity_claims() -> None:
+    token = _unsigned_jwt({"sub": "auth0|5551234abc", "email": FAKE_EMAIL.upper()})
+    assert sorted(redact.account_ids(token.encode() + b"\n", credential=True)) == sorted(
+        [b"auth0|5551234abc", FAKE_EMAIL.encode()]
+    )
+
+
+def _emails(n: int, width: int = 0) -> list[str]:
+    return [f"u{i:0{width}d}@fake.test" for i in range(n)]
+
+
+@pytest.mark.parametrize(
+    ("values", "reason"),
+    [
+        (_emails(33), "more than 32 account identifiers"),
+        (["user_" + "7" * 316], "an account identifier over 320 bytes"),
+        ([f"user_{i:02d}_" + "x" * 300 for i in range(27)], "account identifiers over 8192 bytes"),
+    ],
+    ids=["too many", "too long", "over the budget"],
+)
+def test_harvest_fails_closed_over_its_caps(tmp_path: Path, values: list[str], reason: str) -> None:
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps({"members": [{"user_id": v} for v in values]}))
+    harvest = redact.harvest_account_ids([fake_account_blob()], [path])
+    assert harvest.capped == reason
+    # What was taken before the cap stays usable, credentials first, within every cap.
+    assert harvest.ids[:3] == [FAKE_EMAIL.encode(), FAKE_ACCOUNT_UUID.encode(),
+                               FAKE_ORG_UUID.encode()]  # fmt: skip
+    assert len(harvest.ids) <= 32 and sum(map(len, harvest.ids)) <= 8192
+    assert all(3 <= len(v) <= 320 for v in harvest.ids)
+
+
+def test_harvest_fails_closed_on_a_declared_file_over_its_size_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(redact, "MAX_ACCOUNT_ID_FILE_BYTES", 1024)
+    path = tmp_path / "profile.json"
+    path.write_text(json.dumps({"pad": "x" * 2000}))
+    harvest = redact.harvest_account_ids([fake_account_blob()], [path])
+    assert harvest.capped == "a declared file over 1024 bytes"
+    assert len(harvest.ids) == 3
+
+
+def test_a_normal_credential_blob_harvests_without_a_cap() -> None:
+    harvest = redact.harvest_account_ids([fake_account_blob(), b"", FAKE_OAUTH.encode()], [])
+    assert harvest.capped is None
+    assert harvest.ids == [FAKE_EMAIL.encode(), FAKE_ACCOUNT_UUID.encode(), FAKE_ORG_UUID.encode()]
+
+
+def test_redactor_builds_one_bounded_matcher_per_identifier() -> None:
+    ids = [v.encode() for v in _emails(32, 2)]
+    redactor = Redactor([], ids=ids)
+    assert len(redactor._id_matchers) == 32, "no single alternation over every identifier"
+    text = "".join(f"x {v} y\n" for v in _emails(32, 2))
+    out, count = redactor.redact_text(text)
+    assert count == 32 and "fake.test" not in out
+    with pytest.raises(ValueError, match="at most 32"):
+        Redactor([], ids=[*ids, b"another@fake.test"])
+    with pytest.raises(ValueError, match="320 bytes"):
+        Redactor([], ids=[b"user_" + b"7" * 316])

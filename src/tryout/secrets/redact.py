@@ -6,10 +6,10 @@ Token patterns are redacted even when no secret is known, and account, organisat
 user and email fields in JSON are replaced with ``[REDACTED:id]``.
 
 Account identifiers (the signed-in account's email, account and organisation UUIDs, user
-ids) are matched by value, in any case and in every form a secret is: ``account_ids`` and
-``account_ids_in_tree`` collect them from credential and session files, and they become
-``[REDACTED:account_id]``. They are not credentials, so a diff compares them with its base
-the way it compares token patterns.
+ids) are matched by value, in any case and in every form a secret is: ``harvest_account_ids``
+collects them, within fixed caps, from the credential files and the declared session files,
+and they become ``[REDACTED:account_id]``. They are not credentials, so a diff compares them
+with its base the way it compares token patterns.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ import urllib.parse
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, NamedTuple
 
 SECRET = "[REDACTED:secret]"  # noqa: S105 (a placeholder, not a password)
 PATTERN = "[REDACTED:pattern]"
@@ -162,8 +162,45 @@ _ID_LINE = re.compile(
     r"""^\s*["']?([A-Za-z][\w.-]*)["']?\s*[:=]\s*["']?([^"'\s,;]+)["']?\s*,?\s*$"""
 )
 _MIN_ID = 8  # shorter values (and placeholder words) would match far too much
-_MAX_ID = 320
-_ID_DOC_MAX = 16 << 20  # session files larger than this are read line by line only
+
+# The harvest reads files the agent could write, so it is bounded and fails closed: past any
+# cap it stops, and the caller voids the run (``account_id_harvest_capped``).
+MAX_ACCOUNT_IDS = 32
+MIN_ACCOUNT_ID_BYTES = 3
+MAX_ACCOUNT_ID_BYTES = 320
+ACCOUNT_ID_BUDGET = 8192  # bytes, all identifiers together
+MAX_ACCOUNT_ID_FILE_BYTES = 16 << 20  # a declared session file larger than this is not read
+ACCOUNT_ID_HARVEST_CAPPED = "account_id_harvest_capped"
+
+
+class AccountIdCapError(ValueError):
+    """An account identifier harvest went over a cap. The message names the cap, no value."""
+
+
+class _Collector:
+    """Unique identifiers in the order found, within the caps."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, None] = {}
+        self.size = 0
+
+    def add(self, value: str) -> None:
+        if value in self.values:
+            return
+        size = len(value.encode(_ENC, _ERRORS))
+        if size < MIN_ACCOUNT_ID_BYTES:
+            return
+        if size > MAX_ACCOUNT_ID_BYTES:
+            raise AccountIdCapError(f"an account identifier over {MAX_ACCOUNT_ID_BYTES} bytes")
+        if len(self.values) >= MAX_ACCOUNT_IDS:
+            raise AccountIdCapError(f"more than {MAX_ACCOUNT_IDS} account identifiers")
+        if self.size + size > ACCOUNT_ID_BUDGET:
+            raise AccountIdCapError(f"account identifiers over {ACCOUNT_ID_BUDGET} bytes")
+        self.values[value] = None
+        self.size += size
+
+    def ids(self) -> list[bytes]:
+        return [value.encode(_ENC, _ERRORS) for value in self.values]
 
 
 def _norm_key(key: str) -> str:
@@ -184,11 +221,11 @@ def _id_key(name: str, parent: str, *, claims: bool = False) -> bool:
 def _id_value(value: object) -> str | None:
     """The identifier in one field value, or None for what is too short or generic to match
     on: numbers under 8 digits, booleans, placeholder words (``anonymous``), the nil UUID.
-    Emails are lower-cased."""
+    Emails are lower-cased. Over-long values are returned: the collector's cap refuses them."""
     if isinstance(value, bool) or not isinstance(value, (str, int)):
         return None
     text = str(value).strip()
-    if not text or len(text) > _MAX_ID or _WS.search(text):
+    if not text or _WS.search(text):
         return None
     if _EMAIL.fullmatch(text):
         return text.lower()
@@ -208,7 +245,7 @@ def _jwt_claims(token: str) -> Any:
         return None
 
 
-def _walk_ids(doc: Any, out: list[str], *, credential: bool, claims: bool = False) -> None:
+def _walk_ids(doc: Any, out: _Collector, *, credential: bool, claims: bool = False) -> None:
     """Identifiers under ID-like keys of a parsed JSON document. String values are never
     parsed, so repo content a transcript echoes as text is not taken. In a credential file
     every email-shaped value is the account's too, and so are a JWT's identity claims."""
@@ -225,13 +262,13 @@ def _walk_ids(doc: Any, out: list[str], *, credential: bool, claims: bool = Fals
             if isinstance(node, dict) and _id_key(name, parent, claims=claims):
                 for item in value if isinstance(value, list) else [value]:
                     if (found := _id_value(item)) is not None:
-                        out.append(found)
+                        out.add(found)
             if isinstance(value, (dict, list)):
                 stack.append((value, name))
             elif credential and isinstance(value, str):
                 text = value.strip()
                 if _EMAIL.fullmatch(text):
-                    out.append(text.lower())
+                    out.add(text.lower())
                 elif not claims and _JWT_SHAPE.fullmatch(text):
                     _walk_ids(_jwt_claims(text), out, credential=True, claims=True)
 
@@ -258,8 +295,23 @@ def _json_docs(data: bytes) -> tuple[list[Any], list[bytes]]:
     return docs, rest
 
 
-def _unique(values: list[str]) -> list[bytes]:
-    return [value.encode(_ENC, _ERRORS) for value in dict.fromkeys(values)]
+def _harvest_blob(blob: bytes, out: _Collector, *, credential: bool) -> None:
+    docs, rest = _json_docs(blob)
+    for doc in docs:
+        _walk_ids(doc, out, credential=credential)
+    if not credential:
+        return
+    for line in rest:
+        text = line.decode(_ENC, _ERRORS)
+        m = _ID_LINE.match(text)
+        found = _id_value(m[2]) if m and _id_key(_norm_key(m[1]), "") else None
+        if found is not None:
+            out.add(found)
+        for email in _EMAIL.findall(text):
+            out.add(email.lower())
+        for word in text.split():
+            if _JWT_SHAPE.fullmatch(word):
+                _walk_ids(_jwt_claims(word), out, credential=True, claims=True)
 
 
 def account_ids(blob: bytes, *, credential: bool = False) -> list[bytes]:
@@ -267,43 +319,43 @@ def account_ids(blob: bytes, *, credential: bool = False) -> list[bytes]:
     organisation, user, team or workspace id or UUID, and similar) in its JSON or NDJSON,
     emails lower-cased. With ``credential`` (a credential file the run injects or reads back),
     every email-shaped value and a JWT's identity claims count too, and a non-JSON file's
-    ``key = value`` lines are read."""
-    out: list[str] = []
-    docs, rest = _json_docs(blob)
-    for doc in docs:
-        _walk_ids(doc, out, credential=credential)
-    if credential:
-        for line in rest:
-            text = line.decode(_ENC, _ERRORS)
-            m = _ID_LINE.match(text)
-            found = _id_value(m[2]) if m and _id_key(_norm_key(m[1]), "") else None
-            if found is not None:
-                out.append(found)
-            out += [email.lower() for email in _EMAIL.findall(text)]
-    return _unique(out)
+    ``key = value`` lines and bare JWTs are read. Raises AccountIdCapError past a cap."""
+    out = _Collector()
+    _harvest_blob(blob, out, credential=credential)
+    return out.ids()
 
 
-def account_ids_in_tree(root: Path) -> list[bytes]:
-    """Account identifiers in the JSON and NDJSON files under ``root`` (session files read back
-    from HOME), from ID-like keys only. Links are not followed; a missing root has none."""
-    if not root.is_dir() or root.is_symlink():
-        return []
-    out: list[str] = []
-    for path in _files(root):
-        if path.stat().st_size <= _ID_DOC_MAX:
-            out += [v.decode(_ENC, _ERRORS) for v in account_ids(path.read_bytes())]
-            continue
-        with open(path, "rb") as source:
-            for line in source:
-                stripped = line.strip()
-                if stripped[:1] not in (b"{", b"["):
-                    continue
-                try:
-                    doc = json.loads(stripped)
-                except (ValueError, RecursionError):
-                    continue
-                _walk_ids(doc, out, credential=False)
-    return _unique(out)
+@dataclass(frozen=True)
+class AccountIdHarvest:
+    """Identifiers in the order found (credentials first), and the cap that stopped the
+    harvest, if any (a description, never a value): then the run must be voided."""
+
+    ids: list[bytes]
+    capped: str | None = None
+
+
+def harvest_account_ids(credentials: Sequence[bytes], files: Sequence[Path]) -> AccountIdHarvest:
+    """Account identifiers from credential blobs (every form ``account_ids`` reads with
+    ``credential``), then from ``files``, the declared session files (ID-like JSON keys only).
+
+    Bounded, because the agent can write these files: at most ``MAX_ACCOUNT_IDS`` unique values
+    of ``MIN_ACCOUNT_ID_BYTES``-``MAX_ACCOUNT_ID_BYTES`` bytes, ``ACCOUNT_ID_BUDGET`` bytes in
+    all, and no file over ``MAX_ACCOUNT_ID_FILE_BYTES``. Past a cap the harvest stops and
+    ``capped`` says which; the values taken until then are kept for redaction."""
+    out = _Collector()
+    try:
+        for blob in credentials:
+            if blob:
+                _harvest_blob(blob, out, credential=True)
+        for path in files:
+            with open(path, "rb") as source:
+                data = source.read(MAX_ACCOUNT_ID_FILE_BYTES + 1)
+            if len(data) > MAX_ACCOUNT_ID_FILE_BYTES:
+                raise AccountIdCapError(f"a declared file over {MAX_ACCOUNT_ID_FILE_BYTES} bytes")
+            _harvest_blob(data, out, credential=False)
+    except AccountIdCapError as exc:
+        return AccountIdHarvest(out.ids(), str(exc))
+    return AccountIdHarvest(out.ids())
 
 
 def _base64_forms(raw: bytes) -> set[str]:
@@ -360,30 +412,44 @@ def _alternation(exact: set[str], tolerant: set[str]) -> re.Pattern[str] | None:
     return re.compile("|".join(rx for _, rx in pieces)) if pieces else None
 
 
-def _id_alternation(ids: Sequence[bytes]) -> tuple[re.Pattern[str] | None, set[str]]:
-    """(matcher, forms) for account identifiers: every form of each value and of its lower
-    case, gaps allowed as for secrets, ASCII case ignored; an all-digit value only literally
-    and not inside a longer number."""
-    pieces: list[tuple[str, str]] = []
-    forms: set[str] = set()
-    for raw in ids:
-        text = raw.decode(_ENC, _ERRORS).strip()
-        if not text:
-            continue
+class _IdMatcher(NamedTuple):
+    """One account identifier: a pattern over its own forms only, the needles of a cheap
+    case-insensitive presence test, and how far a streaming cut must look ahead."""
+
+    pattern: re.Pattern[str]
+    needles: tuple[str, ...]
+    hold: int
+
+
+def _id_matchers(ids: Sequence[bytes]) -> list[_IdMatcher]:
+    """One matcher per identifier, never one alternation over all of them, so the cost stays
+    linear in the text times the (capped) number of identifiers. Each covers every form of
+    the value and of its lower case, gaps allowed as for secrets, ASCII case ignored; an
+    all-digit value matches only literally and not inside a longer number."""
+    values = [v for v in dict.fromkeys(raw.decode(_ENC, _ERRORS).strip() for raw in ids) if v]
+    if len(values) > MAX_ACCOUNT_IDS:
+        raise ValueError(f"at most {MAX_ACCOUNT_IDS} account identifiers can be matched")
+    if any(len(v.encode(_ENC, _ERRORS)) > MAX_ACCOUNT_ID_BYTES for v in values):
+        raise ValueError(f"an account identifier over {MAX_ACCOUNT_ID_BYTES} bytes")
+    matchers: list[_IdMatcher] = []
+    for text in sorted(values, key=lambda v: (-len(v), v)):  # a value inside another: later
         if text.isdigit():
-            pieces.append((text, rf"(?<!\d){re.escape(text)}(?!\d)"))
-            forms.add(text)
+            rx = re.compile(rf"(?<!\d){re.escape(text)}(?!\d)")
+            matchers.append(_IdMatcher(rx, (text,), len(text) + 2))
             continue
+        pieces: dict[str, str] = {}
         for variant in dict.fromkeys([text, text.lower()]):
             exact, tolerant, prefixes = _forms(variant.encode(_ENC, _ERRORS))
-            pieces += [(f, re.escape(f)) for f in exact - forms]
-            pieces += [(f, _SEP.join(map(re.escape, f))) for f in (tolerant | prefixes) - forms]
-            forms |= exact | tolerant | prefixes
-    if not pieces:
-        return None, set()
-    pieces.sort(key=lambda piece: (-len(piece[0]), piece[0]))
-    rx = re.compile("|".join(dict.fromkeys(rx for _, rx in pieces)), re.IGNORECASE | re.ASCII)
-    return rx, forms
+            pieces.update({f: re.escape(f) for f in exact if f not in pieces})
+            pieces.update({f: _SEP.join(map(re.escape, f)) for f in tolerant | prefixes})
+        ordered = sorted(pieces, key=lambda f: (-len(f), f))
+        rx = re.compile("|".join(dict.fromkeys(pieces[f] for f in ordered)), re.I | re.ASCII)
+        needles: list[str] = []
+        for form in sorted({_WS.sub("", f).lower() for f in pieces}, key=len):
+            if not any(needle in form for needle in needles):
+                needles.append(form)
+        matchers.append(_IdMatcher(rx, tuple(needles), 5 * max(map(len, pieces))))
+    return matchers
 
 
 class Redactor:
@@ -394,9 +460,10 @@ class Redactor:
 
     ``patterns=False`` handles the known secret forms only (no token patterns, no IDs);
     ``literal=True`` takes each value as one exact string, with no encodings, gaps or prefix.
-    ``ids`` are account identifiers: matched in every form a secret is, ignoring ASCII case
-    (an all-digit one only as a whole number), and replaced with ``[REDACTED:account_id]``
-    whatever ``patterns`` is.
+    ``ids`` are account identifiers (at most ``MAX_ACCOUNT_IDS``, each at most
+    ``MAX_ACCOUNT_ID_BYTES``): matched in every form a secret is, ignoring ASCII case (an
+    all-digit one only as a whole number), one pattern per identifier, and replaced with
+    ``[REDACTED:account_id]`` after the token patterns, whatever ``patterns`` is.
     """
 
     def __init__(
@@ -432,10 +499,12 @@ class Redactor:
         self._secrets = _alternation(exact, tolerant | prefixes)
         self._exact = sorted(exact, key=len)
         self._needles = sorted(tolerant | prefixes, key=len)
-        self._ids, id_forms = _id_alternation(ids)
-        self._id_needles = sorted({_WS.sub("", f).lower() for f in id_forms}, key=len)
+        self._id_matchers = _id_matchers(ids)
         longest = max(
-            [5 * len(f) for f in tolerant | prefixes | id_forms] + [len(f) for f in exact] + [0]
+            [5 * len(f) for f in tolerant | prefixes]
+            + [len(f) for f in exact]
+            + [m.hold for m in self._id_matchers]
+            + [0]
         )
         self.hold = longest + _HOLD_SLACK
 
@@ -448,21 +517,18 @@ class Redactor:
         squeezed = _WS.sub("", text)
         return any(form in squeezed for form in self._needles)
 
-    def _may_hold_id(self, text: str) -> bool:
-        """The same superset test for account identifiers, ignoring case."""
-        if self._ids is None:
-            return False
+    def _ids_in(self, text: str) -> list[_IdMatcher]:
+        """The identifiers that may be in ``text``: the same superset test, ignoring case."""
+        if not self._id_matchers:
+            return []
         squeezed = _WS.sub("", text).lower()
-        return any(form in squeezed for form in self._id_needles)
+        return [m for m in self._id_matchers if any(n in squeezed for n in m.needles)]
 
     def redact_text(self, s: str) -> tuple[str, int]:
         total = 0
         held = self._secrets is not None and self._may_hold_secret(s)
         if held and self._full is not None:
             s, n = self._full.subn(self._placeholder, s)
-            total += n
-        if self._ids is not None and self._may_hold_id(s):
-            s, n = self._ids.subn(ACCOUNT_ID, s)
             total += n
         if self._patterns:
             for name, pattern in _PATTERNS.items():
@@ -471,6 +537,11 @@ class Redactor:
                 total += n
         if held and self._prefix is not None:
             s, n = self._prefix.subn(self._placeholder, s)
+            total += n
+        # Identifiers after the token patterns: a JWT or Bearer value whose payload carries
+        # the account's email is replaced whole, never cut open at the email's base64 run.
+        for matcher in self._ids_in(s):
+            s, n = matcher.pattern.subn(ACCOUNT_ID, s)
             total += n
         if self._patterns:
             s, n = _ID_ESCAPED.subn(lambda m: m.group(1) + '\\"' + ID + '\\"', s)
@@ -485,8 +556,8 @@ class Redactor:
         if self._secrets is not None and self._may_hold_secret(text):
             for m in self._secrets.finditer(text):
                 yield "secret", m.start(), m.group(0)
-        if self._ids is not None and self._may_hold_id(text):
-            for m in self._ids.finditer(text):
+        for matcher in self._ids_in(text):
+            for m in matcher.pattern.finditer(text):
                 yield "account_id", m.start(), m.group(0)
         if self._patterns:
             for name, pattern in _PATTERNS.items():
@@ -498,8 +569,8 @@ class Redactor:
 
     def _regexes(self) -> list[re.Pattern[str]]:
         found = [*_PATTERNS.values(), _ID_ESCAPED, _ID_PLAIN] if self._patterns else []
-        known = [rx for rx in (self._secrets, self._ids) if rx is not None]
-        return [*known, *found]
+        known = [self._secrets] if self._secrets is not None else []
+        return [*known, *(m.pattern for m in self._id_matchers), *found]
 
     def _safe_cut(self, text: str, cut: int) -> int:
         """Move ``cut`` left until no match (or its lookbehind) crosses it."""

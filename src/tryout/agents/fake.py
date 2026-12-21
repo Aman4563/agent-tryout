@@ -45,7 +45,7 @@ class FakeAdapter:
                 "env": {},
                 "deny_tools": [],
                 "extra_args": [],
-                "session_paths": [".fake/session"],
+                "session_paths": [".fake/session", ".fake/account.json"],
                 "terms": "clear",
                 "terms_notes": "Scripted test double; never reported.",
                 "reason": "",

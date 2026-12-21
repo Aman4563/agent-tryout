@@ -213,14 +213,27 @@ IDS = [FAKE_EMAIL.encode(), FAKE_ACCOUNT_UUID.encode()]
 ACCOUNT_VOID = "account_id_in_diff: changed files hold an account identifier"
 
 
-def test_spike_account_ids_come_from_credentials_and_session_files(tmp_path: Path) -> None:
-    session = tmp_path / "session" / ".fake"
-    session.mkdir(parents=True)
-    (session / "profile.json").write_text(json.dumps({"user": {"id": "user_9KdQ2xw"}}))
+def test_spike_account_ids_come_from_credentials_and_declared_session_files(
+    tmp_path: Path,
+) -> None:
+    session = tmp_path / "session"
+    (session / ".fake" / "session").mkdir(parents=True)
+    (session / ".fake" / "account.json").write_text(json.dumps({"user": {"id": "user_9KdQ2xw"}}))
+    # Identifiers outside the declared files are ignored: inside a declared folder, beside it,
+    # behind a link, or escaping the session tree.
+    other = {"email": "notdeclared@else.test"}
+    (session / ".fake" / "session" / "notes.json").write_text(json.dumps(other))
+    (session / ".fake" / "other.json").write_text(json.dumps(other))
+    (session / ".fake" / "linked.json").symlink_to("other.json")
+    (tmp_path / "outside.json").write_text(json.dumps(other))
+    declared = [".fake/session", ".fake/account.json", ".fake/linked.json", "../outside.json",
+                ".fake/missing.json"]  # fmt: skip
     blobs = [fake_account_blob(), b"", FAKE_OAUTH.encode()]
-    ids = spike._account_ids(blobs, tmp_path / "session")
+    harvest = spike._harvest_ids(blobs, session, declared)
+    assert harvest.capped is None
     expected = [FAKE_EMAIL, FAKE_ACCOUNT_UUID, FAKE_ORG_UUID, "user_9KdQ2xw"]
-    assert sorted(ids) == sorted(v.encode() for v in expected)
+    assert harvest.ids == [v.encode() for v in expected]
+    assert spike._harvest_ids(blobs).ids == [v.encode() for v in expected[:3]]
 
 
 def _pipeline(tmp_path: Path, base: bytes, final: bytes) -> tuple[Path, str | None, str]:
@@ -228,7 +241,7 @@ def _pipeline(tmp_path: Path, base: bytes, final: bytes) -> tuple[Path, str | No
     meta.json, then redact and scan. Returns (staging, void_reason, diff_trees' own diff)."""
     blob = fake_account_blob()
     known = secret_values(blob, "claude_code")
-    ids = spike._account_ids([blob], tmp_path / "no-session")
+    ids = spike._harvest_ids([blob]).ids
     staging = tmp_path / "run"
     staging.mkdir()
     lines = [{"type": "assistant", "text": f"Signed in as {FAKE_EMAIL.upper()}"},
@@ -375,3 +388,51 @@ def test_failure_message_redacts_account_ids() -> None:
     exc = UnsafeTreeError(f"member path escapes the tree: '../{FAKE_EMAIL.upper()}'")
     error = spike._redacted_failure(exc, [], ids=IDS)
     assert "[REDACTED:account_id]" in str(error) and "owner" not in str(error).lower()
+
+
+def test_a_flooded_declared_file_caps_the_harvest_and_voids_the_run_fast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    session = tmp_path / "session" / ".fake"
+    session.mkdir(parents=True)
+    flood = {"members": [{"email": f"u{i}@fake.test", "user_id": f"user_{i:08d}"}
+                         for i in range(5000)]}  # fmt: skip
+    (session / "account.json").write_text(json.dumps(flood))  # 10,000 fake identifiers
+    blob = fake_account_blob()
+    known = secret_values(blob, "claude_code")
+    started = time.monotonic()
+    harvest = spike._harvest_ids([blob], tmp_path / "session", [".fake/account.json"])
+    assert harvest.capped == "more than 32 account identifiers"
+    staging = tmp_path / "run"
+    staging.mkdir()
+    (staging / "native.ndjson").write_text(json.dumps({"text": f"I am {FAKE_EMAIL}"}) + "\n")
+    base = _tar({"./a.txt": b"one\n"})
+    final = _tar({"./a.txt": b"two\n"})
+    reasons = spike._record_diff(staging, base, final, known, harvest.ids, capped=harvest.capped)
+    reasons += spike._redact_and_scan(staging, known, ids=harvest.ids)
+    elapsed = time.monotonic() - started
+    assert reasons == [
+        "account_id_harvest_capped: more than 32 account identifiers in the credential and "
+        "session files"
+    ]
+    assert not (staging / "agent.diff").exists(), "fail closed: no diff"
+    assert (staging / "native.ndjson").read_text() == '{"text": "I am [REDACTED:account_id]"}\n'
+    assert elapsed < 2, f"took {elapsed:.2f} s"
+
+
+def test_jwt_carrying_the_account_email_is_redacted_whole(tmp_path: Path) -> None:
+    import base64
+
+    def part(obj: object) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj).encode()).decode().rstrip("=")
+
+    token = f"{part({'alg': 'none'})}.{part({'email': FAKE_EMAIL, 'n': 1})}.{'s' * 24}"
+    staging = tmp_path / "run"
+    staging.mkdir()
+    (staging / "native.ndjson").write_text(json.dumps({"header": f"Bearer {token}"}) + "\n")
+    assert spike._redact_and_scan(staging, [], ids=IDS) == []
+    text = (staging / "native.ndjson").read_text()
+    assert text == '{"header": "Bearer [REDACTED:pattern]"}\n'

@@ -13,6 +13,7 @@ import secrets
 import shutil
 import tempfile
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -24,10 +25,11 @@ from tryout.sandbox.workspace import populate
 from tryout.schema import AgentConfig
 from tryout.secrets import keychain
 from tryout.secrets.redact import (
+    ACCOUNT_ID_HARVEST_CAPPED,
+    AccountIdHarvest,
     Finding,
     Redactor,
-    account_ids,
-    account_ids_in_tree,
+    harvest_account_ids,
     redact_id_names,
     scrub_tree,
     secret_values,
@@ -121,16 +123,25 @@ def _known(blobs: list[bytes], cli: str) -> list[bytes]:
     return known
 
 
-def _account_ids(blobs: list[bytes], session: Path | None = None) -> list[bytes]:
-    """The account's identifiers: from the injected credentials (as read before and after the
-    run) and from the session files read back from HOME. Read before anything is redacted."""
-    found: list[bytes] = []
-    for blob in blobs:
-        if blob:
-            found += account_ids(blob, credential=True)
-    if session is not None:
-        found += account_ids_in_tree(session)
-    return list(dict.fromkeys(found))
+def _harvest_ids(
+    blobs: list[bytes], session: Path | None = None, declared: Sequence[str] = ()
+) -> AccountIdHarvest:
+    """The account's identifiers, read before anything is redacted: from the injected
+    credentials (as read before and after the run) and from the declared session files read
+    back from HOME. Only exact declared files are read: a declared folder is not walked, and
+    links and paths that leave the session tree are skipped. Capped (``harvest_account_ids``)."""
+    files: list[Path] = []
+    if session is not None and session.is_dir():
+        root = session.resolve()
+        for rel in declared:
+            path = session / rel
+            try:
+                inside = path.resolve().is_relative_to(root)
+            except (OSError, RuntimeError):
+                continue
+            if inside and not path.is_symlink() and path.is_file() and path not in files:
+                files.append(path)
+    return harvest_account_ids(blobs, files)
 
 
 def _redacted_failure(
@@ -150,11 +161,17 @@ def _record_diff(
     final_tar: Path | bytes,
     known: list[bytes],
     ids: list[bytes],
+    *,
+    capped: str | None = None,
 ) -> list[str]:
-    """Write agent.diff, or write none and return why the run is void: a changed file holds a
-    known secret form, a token-shaped value or an account identifier the base did not
-    (``account_id_in_diff``: the diff is dropped, since redacting it would break the patch),
-    or the diff failed. Reasons are redacted (they may quote file names)."""
+    """Write agent.diff, or write none and return why the run is void: the identifier harvest
+    went over a cap (``account_id_harvest_capped``: the identifiers are not all known, so no
+    diff is trusted), a changed file holds a known secret form, a token-shaped value or an
+    account identifier the base did not (``account_id_in_diff``: the diff is dropped, since
+    redacting it would break the patch), or the diff failed. Reasons are redacted (they may
+    quote file names)."""
+    if capped is not None:
+        return [f"{ACCOUNT_ID_HARVEST_CAPPED}: {capped} in the credential and session files"]
     redact = Redactor(known, ids=ids).redact_text
     try:
         diff = collect.diff_trees(base_tar, final_tar, secrets=known, ids=ids)
@@ -263,7 +280,8 @@ def run_spike(
     prompt_text = (config.REPO_ROOT / PROMPTS_DIR / f"{prompt}.md").read_text(encoding="utf-8")
     secret_env, cred_file = _credentials(d, secret_override)
     before = [v.encode() for v in secret_env.values()] + ([cred_file] if cred_file else [])
-    ids = _account_ids(before)
+    harvest = _harvest_ids(before)
+    ids = harvest.ids
 
     run_id = f"spike-{cli.replace('_', '-')}-{prompt}-{secrets.token_hex(3)}"
     staging = config.STAGING / run_id
@@ -312,7 +330,8 @@ def run_spike(
         proxy_capped = box.save_proxy_log(staging / "proxy.jsonl")
         box.stop()
         known = _known([*before, *after], cli)
-        ids = _account_ids([*before, *after], session)
+        harvest = _harvest_ids([*before, *after], session, d.session_paths)
+        ids = harvest.ids
         # Every reason a run is void, in the order found: a later one never hides an earlier.
         reasons: list[str] = []
         if result.capped:
@@ -322,7 +341,7 @@ def run_spike(
             reasons.append(f"proxy log went over its cap of {limit} bytes, first part kept")
         try:
             final_tar = collect.tar_workspace(volume, image, [], staging / "final.tar")
-            reasons += _record_diff(staging, base_tar, final_tar, known, ids)
+            reasons += _record_diff(staging, base_tar, final_tar, known, ids, capped=harvest.capped)
         except (collect.UnsafeTreeError, collect.CollectError) as exc:
             # The reason is kept, redacted (it may quote file names).
             reasons.append(Redactor(known, ids=ids).redact_text(f"{exc}")[0])
@@ -345,6 +364,7 @@ def run_spike(
             "proxy_log_capped": proxy_capped,
             "void_reason": "; ".join(reasons) or None,
             "model": cfg.model,
+            "account_ids": len(ids),  # how many were known (a count only, never a value)
         }
         (staging / "meta.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
         # Inside the try: a crash while redacting or scanning purges staging too.

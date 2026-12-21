@@ -238,6 +238,9 @@ def test_account_id_written_to_the_workspace_voids_the_run_and_keeps_the_traject
     every_byte = b"".join(p.read_bytes() for p in folder.rglob("*") if p.is_file()).lower()
     assert FAKE_EMAIL.encode() not in every_byte
     assert FAKE_ACCOUNT_UUID.encode() not in every_byte
-    assert FAKE_OAUTH.encode() not in every_byte
-    cached = [p.name for p in (folder / "session").rglob("account.json")]
-    assert cached == (["account.json"] if source == "session file" else [])
+    assert FAKE_OAUTH.lower().encode() not in every_byte
+    # The fake caches the account in a declared session file (source ii) only when no
+    # credential file was injected (source i); either way the harvest found the identifiers.
+    cached = (folder / "session" / ".fake" / "account.json").is_file()
+    assert cached is (source == "session file")
+    assert meta["account_ids"] == (2 if source == "session file" else 3)

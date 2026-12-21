@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 GOLD = HERE / "gold.patch"
 SESSION = Path.home() / ".fake" / "session" / "session.jsonl"
 CRED_FILE = Path.home() / os.environ.get("TRYOUT_FAKE_CRED_FILE", ".fake/credentials.json")
+ACCOUNT_FILE = Path.home() / ".fake" / "account.json"
 # Synthetic account identifiers, never a real account's (tests/unit/tokens.py has the same).
 FAKE_ACCOUNT = {
     "emailAddress": "owner@example.test",
@@ -179,13 +180,13 @@ def run(mode: str, agent: Agent) -> None:
         agent.say("Sent key-shaped hosts to the proxy.")
     elif mode == "leak-account-id":
         # The signed-in account: from the injected credential file if there is one, else
-        # cached in the session folder first, the way a CLI keeps its profile.
+        # cached first in a declared session file, the way a CLI keeps its profile.
         if CRED_FILE.is_file():
             account = json.loads(CRED_FILE.read_text(encoding="utf-8"))["oauthAccount"]
         else:
             account = FAKE_ACCOUNT
             cache = {"oauthAccount": account}
-            (SESSION.parent / "account.json").write_text(json.dumps(cache), encoding="utf-8")
+            ACCOUNT_FILE.write_text(json.dumps(cache), encoding="utf-8")
         email, uuid = account["emailAddress"], account["accountUuid"]
         settings = {"emailAddress": email.upper(), "accountUuid": uuid}
         agent.edit("settings.json", json.dumps(settings, indent=2) + "\n")
