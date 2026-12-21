@@ -70,8 +70,10 @@ def secrets_put(
         typer.echo("choose exactly one of --from-clipboard, --from-file, --stdin", err=True)
         raise typer.Exit(2)
     if from_clipboard:
-        data = subprocess.run(["pbpaste"], capture_output=True, check=True).stdout.strip()
-        subprocess.run(["pbcopy"], input=b"", check=True)
+        data = subprocess.run(
+            ["pbpaste"], capture_output=True, check=True, timeout=10
+        ).stdout.strip()
+        subprocess.run(["pbcopy"], input=b"", check=True, timeout=10)
     elif from_file is not None:
         data = from_file.read_bytes()
     else:

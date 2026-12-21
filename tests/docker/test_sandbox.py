@@ -102,12 +102,12 @@ AGENT_ACTIONS = {
 
 @pytest.mark.parametrize("case", sorted(AGENT_ACTIONS))
 def test_diff_survives_agent_commit_and_git_delete(
-    make_sandbox: SandboxFactory, toy_image: str, case: str
+    make_sandbox: SandboxFactory, toy_image: str, case: str, tmp_path: Path
 ) -> None:
     box = make_sandbox()
-    base = tar_workspace(box.volume, toy_image, [])
+    base = tar_workspace(box.volume, toy_image, [], tmp_path / "base.tar")
     sh(box, AGENT_ACTIONS[case], check=True)
-    final = tar_workspace(box.volume, toy_image, [])
+    final = tar_workspace(box.volume, toy_image, [], tmp_path / "final.tar")
     diff = diff_trees(base, final)
     assert "-    return a - b" in diff and "+    return a + b" in diff
     if case == "gitignore":

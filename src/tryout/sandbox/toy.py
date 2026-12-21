@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from tryout import config
 from tryout.sandbox import docker
 from tryout.sandbox.workspace import mirror, mirror_path
 
@@ -47,6 +48,7 @@ def _git(cwd: Path, *args: str) -> str:
         capture_output=True,
         text=True,
         check=True,
+        timeout=config.GIT_TIMEOUT_S,
     )
     return out.stdout.strip()
 

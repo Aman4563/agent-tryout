@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from tryout import config
+
 
 def run(
     args: list[str],
@@ -22,13 +24,16 @@ def run(
     check: bool = True,
     capture: bool = True,
 ) -> subprocess.CompletedProcess[bytes]:
-    """Run ``docker <args>``. ``capture=False`` lets an interactive container use the terminal."""
+    """Run ``docker <args>``. ``capture=False`` lets an interactive container use the terminal.
+
+    ``timeout`` defaults to ``config.DOCKER_TIMEOUT_S``; every call has one.
+    """
     env = {**os.environ, **env_extra} if env_extra else None
     return subprocess.run(
         ["docker", *args],
         input=input,
         env=env,
-        timeout=timeout,
+        timeout=timeout if timeout is not None else config.DOCKER_TIMEOUT_S,
         check=check,
         capture_output=capture,
     )
@@ -84,7 +89,7 @@ def build(
     name: str,
     build_args: dict[str, str] | None = None,
     *,
-    timeout: float = 20 * 60,
+    timeout: float | None = None,
 ) -> str:
     """Build ``dockerfile`` with an empty context as ``<name>:<sha12>``, or reuse that tag.
 
@@ -101,5 +106,8 @@ def build(
     for key, value in args.items():
         flags += ["--build-arg", f"{key}={value}"]
     with tempfile.TemporaryDirectory() as context:
-        run(["build", "-q", "-t", tag, "-f", str(dockerfile), *flags, context], timeout=timeout)
+        run(
+            ["build", "-q", "-t", tag, "-f", str(dockerfile), *flags, context],
+            timeout=timeout if timeout is not None else config.BUILD_TIMEOUT_S,
+        )
     return tag

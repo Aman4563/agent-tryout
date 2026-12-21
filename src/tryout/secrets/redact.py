@@ -44,6 +44,7 @@ _ID_KEY = r"(?i:(?:account|org|organization|user)[_-]?(?:id|uuid)|email(?:_addre
 _ID_ESCAPED = re.compile(r'(\\"' + _ID_KEY + r'\\"\s*:\s*)(?:\\"(?:(?!\\").)*\\"|-?\d+(?:\.\d+)?)')
 _ID_PLAIN = re.compile(r'("' + _ID_KEY + r'"\s*:\s*)(?:"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?)')
 
+_GITLEAKS_TIMEOUT_S = 600
 _MIN_LEAF = 16
 _MIN_CORE = 16
 _ENC = "utf-8"
@@ -216,6 +217,7 @@ def _gitleaks(root: Path) -> list[Finding]:
                 "0",
             ],
             capture_output=True,
+            timeout=_GITLEAKS_TIMEOUT_S,
         )
         if result.returncode != 0 or not report.is_file():
             raise RuntimeError(f"gitleaks failed with exit code {result.returncode}")

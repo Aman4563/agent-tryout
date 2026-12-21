@@ -15,6 +15,7 @@ from tryout.secrets import keychain
 # The agent base image (docker/base.Dockerfile). The caller passes the built tag.
 LOGIN_IMAGE = "tryout/agent-base:latest"
 HOME = "/home/agent"
+LOGIN_TIMEOUT_S = 3600.0  # the owner signs in by hand
 
 
 class LoginError(RuntimeError):
@@ -59,7 +60,12 @@ def login(
         ]
         if publish_port is not None:
             interactive += ["-p", f"127.0.0.1:{publish_port}:{publish_port}"]
-        docker.run([*interactive, image, *login_argv], check=False, capture=False)
+        docker.run(
+            [*interactive, image, *login_argv],
+            check=False,
+            capture=False,
+            timeout=LOGIN_TIMEOUT_S,
+        )
         read = docker.run(
             [
                 "run",

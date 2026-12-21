@@ -22,11 +22,19 @@ def mirror(repo: str, url: str | None = None) -> Path:
     """
     path = mirror_path(repo)
     if path.is_dir():
-        subprocess.run(["git", "-C", str(path), "fetch", "--prune", "--quiet"], check=True)
+        subprocess.run(
+            ["git", "-C", str(path), "fetch", "--prune", "--quiet"],
+            check=True,
+            timeout=config.MIRROR_TIMEOUT_S,
+        )
     else:
         path.parent.mkdir(parents=True, exist_ok=True)
         source = url or f"https://github.com/{repo}.git"
-        subprocess.run(["git", "clone", "--mirror", "--quiet", source, str(path)], check=True)
+        subprocess.run(
+            ["git", "clone", "--mirror", "--quiet", source, str(path)],
+            check=True,
+            timeout=config.MIRROR_TIMEOUT_S,
+        )
     return path
 
 
@@ -46,6 +54,7 @@ def populate(
         ["git", "-C", str(mirror_path(repo)), "archive", "--format=tar", base_sha],
         capture_output=True,
         check=True,
+        timeout=config.GIT_TIMEOUT_S,
     ).stdout
     steps = [
         "set -eu",
@@ -85,5 +94,6 @@ def populate(
             "\n".join(steps),
         ],
         input=archive,
+        timeout=config.BUILD_TIMEOUT_S,
     )
     return out.stdout.decode().strip().splitlines()[-1]

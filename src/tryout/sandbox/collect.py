@@ -1,17 +1,29 @@
 """Collect what the agent left: the workspace tree, its diff against the base, HOME files.
 
-The diff is computed on the host from two tars. It never reads the agent's ``.git``, forced
-adds defeat ``.gitignore`` tricks, and in-tree ``.gitattributes`` are ignored.
+Agent output is untrusted. So:
+- trees are streamed to files with a byte cap and a timeout, never buffered whole;
+- every tar member is checked before extraction: no git metadata under any spelling that
+  a case-insensitive or Unicode-normalising filesystem (APFS) would treat as ``.git``, no
+  absolute or escaping paths or links, and caps on member count and total size; then
+  ``tarfile``'s ``data`` filter extracts;
+- the diff is computed on the host with the git directory *outside* the extracted tree
+  (``--git-dir``/``--work-tree``), hooks and fsmonitor off, no global or system config and
+  in-tree ``.gitattributes`` ignored. It never reads the agent's ``.git``, and forced adds
+  defeat ``.gitignore`` tricks.
 """
 
 from __future__ import annotations
 
 import io
 import os
+import posixpath
+import secrets
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import threading
+import unicodedata
 from pathlib import Path, PurePosixPath
 
 from tryout import config
@@ -20,96 +32,238 @@ from tryout.sandbox import docker
 HOME = "/home/agent"
 # The well-known empty tree: reading attributes from it ignores in-tree .gitattributes.
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+# Code points HFS+/APFS ignore when comparing names (the set git's is_hfs_dotgit skips).
+_IGNORABLE = frozenset(
+    "\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u206a\u206b\u206c\u206d\u206e\u206f\ufeff"
+)
+_CHUNK = 1 << 20
 
 
-def tar_workspace(volume: str, image: str, ignore_globs: list[str]) -> bytes:
-    """Stream the workspace (minus ``.git`` and ``ignore_globs``) from a read-only collector."""
+class CollectError(RuntimeError):
+    """Reading a tree out of a container failed, timed out or went over its cap."""
+
+
+class UnsafeTreeError(ValueError):
+    """A collected tree holds something the host refuses to extract."""
+
+
+def stream_to_file(argv: list[str], dest: Path, *, max_bytes: int, timeout_s: float) -> Path:
+    """Run ``argv`` and stream its stdout into ``dest``, at most ``max_bytes``, within
+    ``timeout_s``. On any failure the partial file is removed and CollectError raised."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    over_cap = threading.Event()
+    with open(dest, "wb") as out, tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err)
+        assert proc.stdout is not None
+        source = proc.stdout
+
+        def pump() -> None:
+            written = 0
+            while chunk := source.read(_CHUNK):
+                written += len(chunk)
+                if written > max_bytes:
+                    over_cap.set()
+                    proc.kill()
+                    return
+                out.write(chunk)
+
+        reader = threading.Thread(target=pump, daemon=True)
+        reader.start()
+        timed_out = False
+        try:
+            proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            proc.kill()
+            proc.wait()
+        reader.join(timeout=10)
+        source.close()
+        err.seek(0)
+        detail = err.read()[-300:].decode("utf-8", "replace").strip()
+    reason = None
+    if timed_out:
+        reason = f"timed out after {timeout_s:g} s"
+    elif over_cap.is_set():
+        reason = f"exceeded {max_bytes} bytes"
+    elif proc.returncode != 0:
+        reason = f"exit {proc.returncode}: {detail}"
+    if reason is not None:
+        dest.unlink(missing_ok=True)
+        raise CollectError(f"collecting {argv[0]} output {reason}")
+    return dest
+
+
+def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) -> Path:
+    """Stream the workspace (minus ``.git`` and ``ignore_globs``) from a read-only collector
+    container into ``dest``, capped at ``config.MAX_TAR_BYTES``."""
+    name = f"collect-{secrets.token_hex(6)}"
     excludes = ["--exclude=.git", *(f"--exclude={glob}" for glob in ignore_globs)]
-    out = docker.run(
-        [
-            "run",
-            "--rm",
-            "--network",
-            "none",
-            "--read-only",
-            "--cap-drop",
-            "ALL",
-            "--security-opt",
-            "no-new-privileges",
-            "--user",
-            "1000:1000",
-            "-v",
-            f"{volume}:/workspace:ro",
-            "-w",
-            "/workspace",
-            image,
-            "tar",
-            *excludes,
-            "-cf",
-            "-",
-            ".",
-        ]
-    )
-    return out.stdout
+    argv = [
+        "docker",
+        "run",
+        "--rm",
+        "--name",
+        name,
+        "--label",
+        "tryout.collect=1",
+        "--network",
+        "none",
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--user",
+        "1000:1000",
+        "-v",
+        f"{volume}:/workspace:ro",
+        "-w",
+        "/workspace",
+        image,
+        "tar",
+        *excludes,
+        "-cf",
+        "-",
+        ".",
+    ]
+    try:
+        return stream_to_file(
+            argv, dest, max_bytes=config.MAX_TAR_BYTES, timeout_s=config.COLLECT_TIMEOUT_S
+        )
+    except CollectError:
+        docker.run(["rm", "-f", name], check=False)
+        raise
 
 
-def _git(repo: Path, *args: str) -> bytes:
-    env = {
-        **os.environ,
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_ATTR_SOURCE": _EMPTY_TREE,
-    }
-    out = subprocess.run(
-        [
-            "git",
-            "-c",
-            "user.name=tryout",
-            "-c",
-            "user.email=tryout@localhost",
-            "-c",
-            "core.autocrlf=false",
-            "-c",
-            "core.hooksPath=/dev/null",
-            *args,
-        ],
-        cwd=repo,
-        env=env,
-        capture_output=True,
-        check=True,
-    )
-    return out.stdout
+def is_git_metadata_name(component: str) -> bool:
+    """True if a filesystem might treat ``component`` as ``.git``: any case, Unicode
+    normalisation (NFC/NFKC), ignorable code points, or trailing dots and spaces."""
+    for form in ("NFC", "NFKC"):
+        name = unicodedata.normalize(form, component)
+        name = "".join(ch for ch in name if ch not in _IGNORABLE).rstrip(". ")
+        folded = name.casefold()
+        if folded == ".git" or folded == "git~1":
+            return True
+    return False
 
 
-def _extract(data: bytes, dest: Path) -> None:
-    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-        members = [m for m in tar.getmembers() if ".git" not in PurePosixPath(m.name).parts]
-        tar.extractall(dest, members=members, filter="data")
+def _check_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
+    members: list[tarfile.TarInfo] = []
+    total = 0
+    for member in tar:
+        members.append(member)
+        if len(members) > config.MAX_TREE_MEMBERS:
+            raise UnsafeTreeError(f"tree has more than {config.MAX_TREE_MEMBERS} members")
+        total += max(member.size, 0)
+        if total > config.MAX_TREE_BYTES:
+            raise UnsafeTreeError(f"tree exceeds {config.MAX_TREE_BYTES} bytes")
+        path = PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts:
+            raise UnsafeTreeError(f"member path escapes the tree: {member.name!r}")
+        if any(is_git_metadata_name(part) for part in path.parts):
+            raise UnsafeTreeError(f"tree holds git metadata: {member.name!r}")
+        if member.issym() or member.islnk():
+            target = member.linkname
+            base = posixpath.dirname(member.name) if member.issym() else ""
+            resolved = posixpath.normpath(posixpath.join(base, target))
+            if posixpath.isabs(target) or resolved == ".." or resolved.startswith("../"):
+                raise UnsafeTreeError(f"link points outside the tree: {member.name!r}")
+            if any(is_git_metadata_name(part) for part in PurePosixPath(resolved).parts):
+                raise UnsafeTreeError(f"link points at git metadata: {member.name!r}")
+        elif not (member.isfile() or member.isdir()):
+            raise UnsafeTreeError(f"unsupported member type: {member.name!r}")
+    return members
 
 
-def _empty_except_git(repo: Path) -> None:
-    for child in repo.iterdir():
-        if child.name == ".git":
-            continue
+def _open_tar(source: Path | bytes) -> tarfile.TarFile:
+    if isinstance(source, bytes):
+        return tarfile.open(fileobj=io.BytesIO(source), mode="r:")
+    return tarfile.open(source, mode="r:")
+
+
+def _extract(source: Path | bytes, dest: Path) -> None:
+    try:
+        with _open_tar(source) as tar:
+            members = _check_members(tar)
+            tar.extractall(dest, members=members, filter="data")
+    except tarfile.FilterError as exc:
+        raise UnsafeTreeError(f"tar filter refused a member: {exc}") from exc
+    except tarfile.TarError as exc:
+        raise UnsafeTreeError(f"unreadable tree archive: {exc}") from exc
+
+
+class HostGit:
+    """git on the host over an untrusted work tree, with the git directory kept outside it."""
+
+    def __init__(self, git_dir: Path, work_tree: Path) -> None:
+        self.git_dir = git_dir
+        self.work_tree = work_tree
+
+    def run(self, *args: str) -> bytes:
+        env = {
+            **os.environ,
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_ATTR_SOURCE": _EMPTY_TREE,
+        }
+        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS"):
+            env.pop(key, None)
+        out = subprocess.run(
+            [
+                "git",
+                f"--git-dir={self.git_dir}",
+                f"--work-tree={self.work_tree}",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=false",
+                "-c",
+                "core.untrackedCache=false",
+                "-c",
+                "core.autocrlf=false",
+                "-c",
+                "protocol.allow=never",
+                "-c",
+                "user.name=tryout",
+                "-c",
+                "user.email=tryout@localhost",
+                *args,
+            ],
+            cwd=self.work_tree,
+            env=env,
+            capture_output=True,
+            check=True,
+            timeout=config.GIT_TIMEOUT_S,
+        )
+        return out.stdout
+
+
+def _empty(folder: Path) -> None:
+    for child in folder.iterdir():
         if child.is_dir() and not child.is_symlink():
             shutil.rmtree(child)
         else:
             child.unlink()
 
 
-def diff_trees(base_tar: bytes, final_tar: bytes) -> str:
-    """``git diff --cached --binary`` from the base tree to the final tree, built on the host."""
+def diff_trees(base_tar: Path | bytes, final_tar: Path | bytes) -> str:
+    """``git diff --cached --binary`` from the base tree to the final tree, built on the host.
+
+    Raises UnsafeTreeError if either tree fails the member checks.
+    """
     config.STAGING.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=config.STAGING, prefix="diff-") as tmp:
-        repo = Path(tmp)
-        _git(repo, "init", "-q", "-b", "base")
-        _extract(base_tar, repo)
-        _git(repo, "add", "-A", "-f")
-        _git(repo, "commit", "-q", "--allow-empty", "--no-verify", "--no-gpg-sign", "-m", "base")
-        _empty_except_git(repo)
-        _extract(final_tar, repo)
-        _git(repo, "add", "-A", "-f")
-        diff = _git(repo, "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD")
+        git_dir, tree = Path(tmp) / "git", Path(tmp) / "tree"
+        tree.mkdir()
+        git = HostGit(git_dir, tree)
+        git.run("init", "-q", "-b", "base")
+        _extract(base_tar, tree)
+        git.run("add", "-A", "-f")
+        git.run("commit", "-q", "--allow-empty", "--no-verify", "--no-gpg-sign", "-m", "base")
+        _empty(tree)
+        _extract(final_tar, tree)
+        git.run("add", "-A", "-f")
+        diff = git.run("diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD")
     return diff.decode("utf-8", "surrogateescape")
 
 
@@ -121,16 +275,24 @@ def _safe_home_path(rel: str) -> str:
 
 
 def home_tar(container: str, paths: list[str]) -> bytes:
-    """Tar HOME-relative paths out of a running container (``docker cp`` can't read tmpfs)."""
+    """Tar HOME-relative paths out of a running container (``docker cp`` can't read tmpfs).
+
+    Capped at ``config.MAX_HOME_TAR_BYTES`` (HOME itself is a 512m tmpfs)."""
     safe = [_safe_home_path(p) for p in paths]
     if not safe:
         buf = io.BytesIO()
         tarfile.open(fileobj=buf, mode="w").close()
         return buf.getvalue()
-    out = docker.run(
-        ["exec", container, "tar", "-C", HOME, "-cf", "-", "--ignore-failed-read", "--", *safe],
-        check=False,
-    )
-    if out.returncode != 0 or not out.stdout:
-        raise RuntimeError(f"could not read HOME files from {container} (exit {out.returncode})")
-    return out.stdout
+    argv = ["docker", "exec", container, "tar", "-C", HOME, "-cf", "-", "--ignore-failed-read"]
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp) / "home.tar"
+        stream_to_file(
+            [*argv, "--", *safe],
+            dest,
+            max_bytes=config.MAX_HOME_TAR_BYTES,
+            timeout_s=config.COLLECT_TIMEOUT_S,
+        )
+        data = dest.read_bytes()
+    if not data:
+        raise CollectError(f"no HOME archive from {container}")
+    return data

@@ -23,8 +23,9 @@ def _git_toplevel(start: Path) -> Path | None:
             capture_output=True,
             text=True,
             check=True,
+            timeout=60,
         )
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
         return None
     return Path(out.stdout.strip())
 
@@ -57,6 +58,19 @@ BRAND_WORDS: tuple[str, ...] = (
 
 BOOTSTRAP_SEED = 4563
 
+# Bounds on what is read back from a container (agent output is untrusted).
+MAX_TAR_BYTES = 1536 * 1024 * 1024  # bytes streamed from a collector, archive overhead included
+MAX_TREE_BYTES = 1024 * 1024 * 1024  # total size of the files in one collected tree
+MAX_TREE_MEMBERS = 200_000  # entries in one collected tree
+MAX_HOME_TAR_BYTES = 600 * 1024 * 1024  # HOME is a 512m tmpfs
+
+# Subprocess timeouts, in seconds.
+DOCKER_TIMEOUT_S = 300.0  # default for one docker CLI call
+GIT_TIMEOUT_S = 300.0  # one host git call
+COLLECT_TIMEOUT_S = 600.0  # streaming a tree out of a container
+MIRROR_TIMEOUT_S = 1800.0  # cloning or fetching a mirror
+BUILD_TIMEOUT_S = 1200.0  # one image build
+
 # The tool's inputs: a change here is drift; bookkeeping files elsewhere are not.
 TOOL_INPUTS: tuple[str, ...] = ("src", "docker", "recipes", "spike/decisions.json", "uv.lock")
 
@@ -66,6 +80,7 @@ def _git(root: Path, *args: str) -> bytes:
         ["git", "-C", str(root), *args],
         capture_output=True,
         check=True,
+        timeout=GIT_TIMEOUT_S,
     ).stdout
 
 
