@@ -5,6 +5,12 @@ library only. Run it as ``python -m tryout.sandbox.egress`` or ``python egress.p
 ``TRYOUT_ALLOW`` (comma list), ``TRYOUT_EGRESS_MODE`` (``enforce`` or ``log-only``) and
 ``TRYOUT_EGRESS_PORTS`` (default ``443``), listens on 0.0.0.0:3128 and writes one JSON line
 per connection to stdout.
+
+An allowed name is resolved once by the proxy; if any of its addresses is loopback, private,
+link-local, reserved, multicast, unspecified or otherwise non-global (and not listed
+exactly), the connection is refused. Otherwise the proxy connects to the checked address,
+never to the name, so DNS rebinding can't reach internal services. The client still does
+TLS with the original name, since this is a CONNECT tunnel.
 """
 
 from __future__ import annotations
@@ -15,9 +21,11 @@ import hashlib
 import ipaddress
 import json
 import os
+import socket
 import sys
 import tempfile
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -25,6 +33,10 @@ from typing import Literal, TextIO
 
 Mode = Literal["enforce", "log-only"]
 Decision = Literal["allow", "deny"]
+StreamPair = tuple[asyncio.StreamReader, asyncio.StreamWriter]
+Resolver = Callable[[str, int], Awaitable[list[str]]]
+Connector = Callable[[str, int], Awaitable[StreamPair]]
+IPAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 LISTEN_PORT = 3128
 _HEADER_LIMIT = 16384
@@ -73,12 +85,50 @@ def read_proxy_log(text: str) -> list[ProxyEntry]:
     return entries
 
 
-def _is_ip(host: str) -> bool:
+def _ip(text: str) -> IPAddress | None:
     try:
-        ipaddress.ip_address(host)
+        return ipaddress.ip_address(text.split("%", 1)[0])  # drop an IPv6 zone index
     except ValueError:
-        return False
-    return True
+        return None
+
+
+def _is_ip(host: str) -> bool:
+    return _ip(host) is not None
+
+
+def _listed_ips(allow: frozenset[str]) -> set[IPAddress]:
+    return {ip for ip in map(_ip, allow) if ip is not None}
+
+
+def address_block(address: str, allow: frozenset[str]) -> str | None:
+    """Why the proxy must not connect to ``address``, or None if it may.
+
+    Loopback, private, link-local, reserved, multicast, unspecified and other non-global
+    addresses (IPv4, IPv6 and IPv4-mapped IPv6) are refused unless listed exactly.
+    """
+    ip = _ip(address)
+    if ip is None:
+        return "not-an-address"
+    listed = _listed_ips(allow)
+    candidates: list[IPAddress] = [ip]
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        candidates.append(ip.ipv4_mapped)
+    if any(candidate in listed for candidate in candidates):
+        return None
+    for candidate in candidates:
+        for category in (
+            "unspecified",
+            "loopback",
+            "link_local",
+            "multicast",
+            "private",
+            "reserved",
+        ):
+            if getattr(candidate, f"is_{category}"):
+                return category.replace("_", "-")
+        if not candidate.is_global:
+            return "non-global"
+    return None
 
 
 def _listed(host: str, allow: frozenset[str]) -> bool:
@@ -103,8 +153,8 @@ def decide(
     host = host.lower()
     if port not in ports:
         verdict = "port-not-allowed"
-    elif _is_ip(host):
-        verdict = "listed" if host in {a.lower() for a in allow} else "ip-literal"
+    elif (ip := _ip(host)) is not None:
+        verdict = "listed" if ip in _listed_ips(allow) else "ip-literal"
     else:
         verdict = "listed" if _listed(host, allow) else "not-listed"
     if verdict == "listed":
@@ -162,6 +212,21 @@ async def _respond(writer: asyncio.StreamWriter, status: str, extra: str = "") -
         await writer.drain()
 
 
+async def resolve(host: str, port: int) -> list[str]:
+    """Every address ``host`` resolves to, once, in resolver order."""
+    infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addresses: list[str] = []
+    for *_, sockaddr in infos:
+        address = str(sockaddr[0])
+        if address not in addresses:
+            addresses.append(address)
+    return addresses
+
+
+async def _open(host: str, port: int) -> StreamPair:
+    return await asyncio.open_connection(host, port)
+
+
 async def _handle(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
@@ -169,6 +234,8 @@ async def _handle(
     ports: frozenset[int],
     mode: Mode,
     log: TextIO,
+    resolver: Resolver,
+    connector: Connector,
 ) -> None:
     started = time.monotonic()
     ts = datetime.now(UTC).isoformat()
@@ -196,12 +263,35 @@ async def _handle(
         if decision == "deny":
             await _respond(writer, "403 Forbidden")
             return
-        try:
-            up_reader, upstream = await asyncio.wait_for(
-                asyncio.open_connection(host, port), _CONNECT_TIMEOUT_S
-            )
-        except (OSError, TimeoutError) as exc:
-            reason = f"{reason};upstream-error:{type(exc).__name__}"
+        # Resolve once, check every address, then connect to a checked address, never
+        # the name: a second lookup could be rebound to an internal address.
+        if _is_ip(host):
+            addresses = [host]
+        else:
+            try:
+                addresses = await asyncio.wait_for(resolver(host, port), _CONNECT_TIMEOUT_S)
+            except (OSError, TimeoutError) as exc:
+                reason = f"{reason};dns-error:{type(exc).__name__}"
+                await _respond(writer, "502 Bad Gateway")
+                return
+        blocked = [(a, why) for a in addresses if (why := address_block(a, allow)) is not None]
+        if blocked or not addresses:
+            address, why = blocked[0] if blocked else ("none", "no-address")
+            decision, reason = "deny", f"blocked-address:{why}:{address}"
+            await _respond(writer, "403 Forbidden")
+            return
+        up_reader: asyncio.StreamReader | None = None
+        error = "none"
+        for address in addresses:
+            try:
+                up_reader, upstream = await asyncio.wait_for(
+                    connector(address, port), _CONNECT_TIMEOUT_S
+                )
+                break
+            except (OSError, TimeoutError) as exc:
+                error = type(exc).__name__
+        if up_reader is None or upstream is None:
+            reason = f"{reason};upstream-error:{error}"
             await _respond(writer, "502 Bad Gateway")
             return
         writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
@@ -236,13 +326,19 @@ async def start_connect_server(
     ports: frozenset[int],
     mode: Mode,
     log: TextIO,
+    *,
+    resolver: Resolver = resolve,
+    connector: Connector = _open,
 ) -> asyncio.Server:
-    """Start listening and return the server (port 0 picks a free port)."""
+    """Start listening and return the server (port 0 picks a free port).
+
+    ``resolver`` and ``connector`` are seams for tests; production uses DNS and TCP.
+    """
     if mode not in ("enforce", "log-only"):
         raise ValueError(f"unknown egress mode: {mode!r}")
 
     async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        await _handle(reader, writer, allow, ports, mode, log)
+        await _handle(reader, writer, allow, ports, mode, log, resolver, connector)
 
     return await asyncio.start_server(handler, bind, port, limit=_HEADER_LIMIT)
 

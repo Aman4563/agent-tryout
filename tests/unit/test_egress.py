@@ -8,7 +8,7 @@ import pytest
 from tryout.sandbox import egress
 from tryout.sandbox.egress import ProxyEntry, decide, read_proxy_log
 
-Handler = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
+PUBLIC_IP = "93.184.215.14"
 
 
 async def _echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -18,14 +18,40 @@ async def _echo(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> N
     writer.close()
 
 
+class FakeNet:
+    """Resolves every name to fixed addresses and records where the proxy connects.
+
+    Every connection really goes to the local echo server, whatever address was asked for.
+    """
+
+    def __init__(self, addresses: list[str]) -> None:
+        self.addresses = addresses
+        self.resolved: list[str] = []
+        self.connected: list[tuple[str, int]] = []
+        self.upstream_port = 0
+
+    async def resolve(self, host: str, port: int) -> list[str]:
+        self.resolved.append(host)
+        return list(self.addresses)
+
+    async def connect(
+        self, host: str, port: int
+    ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        self.connected.append((host, port))
+        return await asyncio.open_connection("127.0.0.1", self.upstream_port)
+
+
 async def _with_proxy(
     allow: frozenset[str],
     ports: frozenset[int] | None,
     mode: str,
     client: Callable[[int, int], Awaitable[bytes]],
+    net: FakeNet | None = None,
 ) -> tuple[bytes, list[ProxyEntry]]:
+    net = net if net is not None else FakeNet([PUBLIC_IP])
     upstream = await asyncio.start_server(_echo, "127.0.0.1", 0)
     up_port = upstream.sockets[0].getsockname()[1]
+    net.upstream_port = up_port
     log = io.StringIO()
     proxy = await egress.start_connect_server(
         "127.0.0.1",
@@ -34,6 +60,8 @@ async def _with_proxy(
         ports if ports is not None else frozenset({up_port}),
         mode,  # type: ignore[arg-type]
         log,
+        resolver=net.resolve,
+        connector=net.connect,
     )
     proxy_port = proxy.sockets[0].getsockname()[1]
     try:
@@ -187,3 +215,86 @@ def test_read_proxy_log_skips_non_json_lines() -> None:
 def test_bad_mode_rejected() -> None:
     with pytest.raises(ValueError):
         decide("a.com", 443, frozenset(), frozenset({443}), "open")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "address", ["127.0.0.1", "10.0.0.5", "169.254.169.254", "::1", "::ffff:127.0.0.1"]
+)
+def test_allowed_name_resolving_to_internal_address_blocked(address: str) -> None:
+    net = FakeNet([address])
+    reply, log = asyncio.run(
+        _with_proxy(
+            frozenset({"api.example.com"}), None, "enforce", _connect("api.example.com"), net
+        )
+    )
+    assert reply.startswith(b"HTTP/1.1 403")
+    assert net.connected == []
+    assert log[0].decision == "deny"
+    assert log[0].reason.startswith("blocked-address:")
+
+
+def test_mixed_resolution_with_one_internal_address_blocked() -> None:
+    net = FakeNet([PUBLIC_IP, "192.168.65.254"])
+    reply, log = asyncio.run(
+        _with_proxy(
+            frozenset({"api.example.com"}), None, "enforce", _connect("api.example.com"), net
+        )
+    )
+    assert reply.startswith(b"HTTP/1.1 403")
+    assert net.connected == []
+    assert log[0].reason == "blocked-address:private:192.168.65.254"
+
+
+def test_public_address_connected_by_ip_not_name() -> None:
+    net = FakeNet([PUBLIC_IP])
+    reply, log = asyncio.run(
+        _with_proxy(
+            frozenset({"api.example.com"}), None, "enforce", _connect("api.example.com"), net
+        )
+    )
+    assert reply.endswith(b"echo:hello")
+    assert net.resolved == ["api.example.com"]
+    assert [host for host, _ in net.connected] == [PUBLIC_IP]
+    assert log[0].host == "api.example.com"
+    assert (log[0].decision, log[0].reason) == ("allow", "listed")
+
+
+def test_explicitly_listed_internal_ip_allowed() -> None:
+    net = FakeNet(["10.0.0.5"])
+    reply, _ = asyncio.run(
+        _with_proxy(
+            frozenset({"api.example.com", "10.0.0.5"}),
+            None,
+            "enforce",
+            _connect("api.example.com"),
+            net,
+        )
+    )
+    assert reply.endswith(b"echo:hello")
+    assert net.connected and net.connected[0][0] == "10.0.0.5"
+
+
+def test_log_only_still_blocks_internal_addresses() -> None:
+    net = FakeNet(["127.0.0.1"])
+    reply, log = asyncio.run(
+        _with_proxy(frozenset(), None, "log-only", _connect("anything.test"), net)
+    )
+    assert reply.startswith(b"HTTP/1.1 403")
+    assert net.connected == []
+    assert (log[0].decision, log[0].reason) == ("deny", "blocked-address:loopback:127.0.0.1")
+    literal, log2 = asyncio.run(
+        _with_proxy(frozenset(), None, "log-only", _connect("169.254.169.254"), FakeNet([]))
+    )
+    assert literal.startswith(b"HTTP/1.1 403")
+    assert log2[0].reason.startswith("blocked-address:")
+
+
+def test_address_block_categories() -> None:
+    none: frozenset[str] = frozenset()
+    assert egress.address_block("8.8.8.8", none) is None
+    assert egress.address_block("2606:4700::1111", none) is None
+    for address in ("127.0.0.1", "10.0.0.5", "172.17.0.1", "192.168.65.254", "169.254.169.254",
+                    "0.0.0.0", "224.0.0.1",  # noqa: S104 "240.0.0.1", "100.64.0.1", "::", "::1", "fe80::1",
+                    "fd00::1", "ff02::1", "::ffff:10.0.0.1", "::ffff:127.0.0.1"):  # fmt: skip
+        assert egress.address_block(address, none) is not None, address
+    assert egress.address_block("::ffff:127.0.0.1", frozenset({"127.0.0.1"})) is None
