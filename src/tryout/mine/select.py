@@ -7,6 +7,7 @@ import re
 from tryout.env.recipe import Recipe, matches_any
 from tryout.mine.authorship import ai_markers
 from tryout.mine.github import FileChange, IssueRef, PRRecord
+from tryout.mine.markdown import TooComplexError
 from tryout.schema import Strict
 
 SOURCE_RE = re.compile(r"\.(py|pyi|ts|tsx|mts|cts|js|mjs)$")
@@ -100,8 +101,11 @@ def _reason(pr: PRRecord, recipe: Recipe) -> str:
     if not early:
         # An issue left unread may be the early one, so a cut-off list proves no lateness.
         return "size" if pr.closing_issues_truncated else "issue_after_first_commit"
-    if ai_markers(pr):
-        return "ai_coauthored"
+    try:
+        if ai_markers(pr):
+            return "ai_coauthored"
+    except TooComplexError:
+        return "statement_too_complex"
     if any(i.repo.casefold() != recipe.repo.casefold() for i in pr.closing_issues):
         return "foreign_issue"  # its number and links would be read as this repository's
     if pr.closing_issues_truncated:

@@ -9,13 +9,13 @@ from __future__ import annotations
 import re
 from bisect import bisect_right
 from collections import deque
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime
 from functools import cached_property
 from itertools import groupby
 
-from tryout.mine.github import IssueRef
-from tryout.mine.markdown import code_blocks
+from tryout.mine.github import Comment, IssueRef
+from tryout.mine.markdown import TooComplexError, code_blocks
 from tryout.mine.split import added_lines
 
 LINK_REMOVED = "[link removed]"
@@ -440,6 +440,14 @@ def title_was_changed(issue: IssueRef, pr_created_at: datetime) -> bool:
     return _title_at(issue, pr_created_at) != issue.title
 
 
+def _statement(
+    issue: IssueRef, comments: list[Comment], title: str, clean: Callable[[str], str]
+) -> str:
+    parts = [f"{clean(title)}\n\n{clean(issue.body)}"]
+    parts += [f"\n\n---\nComment by @{c.author}:\n{clean(c.body)}" for c in comments]
+    return "".join(parts)
+
+
 def build_statement(
     issue: IssueRef, pr_created_at: datetime, repo: str, pr: int, *, fix_shas: Sequence[str] = ()
 ) -> str:
@@ -450,7 +458,8 @@ def build_statement(
     ("statement_cut_off"), does not say whether a comment is hidden
     ("comment_visibility_unknown"), or shows that the body or a comment used here was edited
     after the pull request was opened ("statement_edited"): what it said before is then not
-    known here. Comments that a maintainer hid are left out.
+    known here. A text that would take too long to read raises "statement_too_complex".
+    Comments that a maintainer hid are left out.
     """
     comments = [c for c in issue.comments if c.created_at < pr_created_at]
     # Comments come oldest first, so one from after the opening shows that none is missing.
@@ -480,9 +489,10 @@ def build_statement(
         text = _without_diffs_and_images(text)
         return _HASH.sub(commit, links.sub(LINK_REMOVED, text))
 
-    parts = [f"{clean(_title_at(issue, pr_created_at))}\n\n{clean(issue.body)}"]
-    parts += [f"\n\n---\nComment by @{c.author}:\n{clean(c.body)}" for c in comments]
-    return "".join(parts)
+    try:
+        return _statement(issue, comments, _title_at(issue, pr_created_at), clean)
+    except TooComplexError as error:
+        raise StatementError("statement_too_complex", f"issue #{issue.number}: {error}") from None
 
 
 def _found(needles: set[str], text: str) -> set[str]:

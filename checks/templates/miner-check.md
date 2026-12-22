@@ -37,6 +37,8 @@ Name the first reason that applies, in this order:
 
 The miner has five more reasons that need the repository itself and cannot be judged from the
 JSON: `unreadable_diff`, `unsafe_path`, `diff_too_large`, `diff_mismatch` and `colliding_paths`.
+A sixth, `statement_too_complex`, means that the description, a commit message or the issue's text
+is built so that the Markdown parser reads over 20,000 lines of it again; no real text does that.
 
 ## 2. Split
 

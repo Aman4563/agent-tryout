@@ -292,6 +292,23 @@ def test_a_diff_after_a_hidden_fence_is_removed() -> None:
     assert body(sample) == sample
 
 
+def test_a_text_that_takes_too_long_to_read_is_refused() -> None:
+    text = "x\n> ```\n" * 2_000
+    assert reason(issue(text)) == "statement_too_complex"
+    assert reason(issue(comments=(said(text),))) == "statement_too_complex"
+    build_statement(issue(comments=(said(text, OPENED),)), OPENED, REPO, 77)
+
+
+def test_a_diff_after_a_hidden_block_with_longer_marks_is_removed() -> None:
+    text = (
+        "<b>\n````\n```diff\n-a\nq\n```\n\ny\n````\n\nText\n\n"
+        "```diff\ndef f():\n-old\nNEWFIX\n\n+NEWFIX()\n```\n\n````\nlog\n````\nEnd"
+    )
+    assert body(text) == (
+        "<b>\n````\n[diff removed]\n\ny\n````\n\nText\n\n[diff removed]\n\n````\nlog\n````\nEnd"
+    )
+
+
 def test_which_mark_ends_a_hidden_fence() -> None:
     later = "\n\nText\n\n> ```\n> code\n> ```"
     assert body(f"> <b>\n> ```diff\n> +a{later}") == f"> <b>\n[diff removed]{later}"
@@ -472,6 +489,7 @@ STATEMENTS: dict[str, Callable[[int], str]] = {
     "steps to a reference": lambda n: "[a]: " + "../" * (n // 3),
     "pre ends": lambda n: "<pre>" + "</pre " * (n // 6),
     "marked fences with deeper ends": lambda n: "<b>\n" + "- ```diff\n    ```\n" * (n // 18),
+    "quotes that end after a line": lambda n: "x\n> ```\n" * (n // 8),
     "hidden unclosed diff fences": lambda n: "<b>\n" + "```diff\n" * (n // 8),
     "hidden fences closed too short": lambda n: "<b>\n" + "````diff\nx\n```\n" * (n // 15),
     "hidden fences, longer each time": lambda n: "<b>\n" + "".join(
@@ -512,7 +530,11 @@ def test_hostile_statements_are_fast_and_linear(name: str) -> None:
         text = {**STATEMENTS, **INPUTS}[name](size)
         start = time.thread_time()
         ref = issue(text, title=text, comments=(said(text),))
-        statement = build_statement(ref, OPENED, REPO, 77, fix_shas=("a" * 40,))
+        try:
+            statement = build_statement(ref, OPENED, REPO, 77, fix_shas=("a" * 40,))
+        except StatementError as error:
+            assert error.reason == "statement_too_complex"
+            statement = text
         solution_in_statement(statement, section("a.py", text.replace("\n", "\n+")))
         took.append(time.thread_time() - start)
     assert took[1] < 10.0

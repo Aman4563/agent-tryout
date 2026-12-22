@@ -7,6 +7,10 @@ reader would see. Three rules are changed for that, or to follow what GitHub sho
   indented lines too;
 - past ``MAX_DEPTH`` quote and list marks are plain text, where the parser would skip the rest;
 - ``<!--`` with no ``-->`` after it opens nothing.
+
+One cost stays: to find where a quote ends, the parser reads up to the next blank line, also when
+the quote is over long before. The lines it reads in vain are counted, and past ``MAX_REREAD`` of
+them the text is refused with ``TooComplexError``.
 """
 
 from __future__ import annotations
@@ -19,15 +23,20 @@ from typing import Any
 
 from markdown_it import MarkdownIt
 from markdown_it.ruler import RuleOptionsType
-from markdown_it.rules_block import StateBlock, fence
+from markdown_it.rules_block import StateBlock, blockquote, fence
 from markdown_it.token import Token
 
 MAX_DEPTH = 16  # nested quote and list levels
+MAX_REREAD = 20_000  # lines read past the end of a quote, in all quotes of a text
 _FENCE = re.compile(r"`{3,}|~{3,}")
 _QUOTE = re.compile(r"(?: {0,3}> ?)*")
 _UNTICKED = re.compile(r"\[\s*\](?=\s|\Z)")
 _TAG = re.compile(r"<(?=[A-Za-z/!?])[^<>]*>")
 _HTML_MARKS = re.compile(r"(?<![A-Za-z0-9])[*_`]+|[*_`]+(?![A-Za-z0-9])")
+
+
+class TooComplexError(ValueError):
+    """The text would take the parser too long: its quotes end again and again after a line."""
 
 
 @dataclass(frozen=True)
@@ -132,6 +141,29 @@ def _after_unclosed(state: StateBlock, start: int, end: int, silent: bool) -> bo
     return True
 
 
+def _quote(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    """The parser's own rule, with a count of the lines it looked at past the quote's end."""
+    if silent:
+        return blockquote(state, start, end, silent)
+    looked: list[int] = state.env.setdefault("quotes_looked_to", [])
+    looked.append(0)  # set by the first rule that reads the inside of the quote
+    is_quote = blockquote(state, start, end, silent)
+    reread = looked.pop() - state.line
+    if is_quote and reread > 0:
+        state.env["reread"] = state.env.get("reread", 0) + reread
+    if state.env.get("reread", 0) > MAX_REREAD:
+        raise TooComplexError(f"over {MAX_REREAD} lines were read past the end of a quote")
+    return is_quote
+
+
+def _inside_quote(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    """Notes how far the quote just opened was looked for; never a block itself."""
+    looked = state.env.get("quotes_looked_to")
+    if looked and not looked[-1]:
+        looked[-1] = end
+    return False
+
+
 def _too_deep(state: StateBlock, start: int, end: int, silent: bool) -> bool:
     # Indented lines too: under a flattened list they would otherwise read as code.
     if silent or state.level < MAX_DEPTH:
@@ -145,7 +177,10 @@ def _parser() -> MarkdownIt:
     parser = MarkdownIt("commonmark", {"maxNesting": MAX_DEPTH + 4}).enable("table")
     ends: RuleOptionsType = {"alt": ["paragraph", "reference", "blockquote", "list"]}
     parser.block.ruler.at("fence", _fence, ends)
+    quote_ends: RuleOptionsType = {"alt": ["paragraph", "reference", "blockquote", "list"]}
+    parser.block.ruler.at("blockquote", _quote, quote_ends)
     parser.block.ruler.before("table", "too_deep", _too_deep)
+    parser.block.ruler.before("too_deep", "inside_quote", _inside_quote)
     parser.block.ruler.before("code", "after_unclosed", _after_unclosed)
     return parser
 

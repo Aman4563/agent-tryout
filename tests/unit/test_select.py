@@ -121,6 +121,12 @@ def test_an_issue_of_another_repository_is_not_this_ones(others: list[IssueRef])
     assert filter_pr(pr(closing_issues=[same]), recipe()).keep
 
 
+def test_a_text_that_takes_too_long_to_read_drops_the_pull_request() -> None:
+    text = "x\n> # a\n" * 2_000
+    for hostile in (pr(body=text), pr(commit_messages=[text])):
+        assert filter_pr(hostile, recipe()).reason == "statement_too_complex"
+
+
 def test_its_own_commits_do_not_use_up_an_issue() -> None:
     early = pr().merged_at - timedelta(hours=1)
 

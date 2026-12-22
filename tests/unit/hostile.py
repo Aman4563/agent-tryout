@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from itertools import count
 
@@ -103,3 +104,35 @@ INPUTS: dict[str, Callable[[int], str]] = {
     "open tags": _repeat("<a ", "<div>\n"),
 }
 SIZES = (65_000, 130_000)
+
+# A quote that is over after one line. The parser looks for its end up to the next blank line, so
+# each unit makes it read the rest of the text again.
+SHORT_QUOTES = {
+    "fence": "x\n> ```\n",
+    "fence alone": "> ```\nx\n",
+    "closed fence": "x\n> ```\n> ```\n",
+    "heading": "x\n> # a\n",
+    "rule": "x\n> ---\n",
+    "indented code": "x\n>     a\n",
+    "tag": "x\n> <div>\n",
+    "nested": "> x\n> > ```\n",
+    "deep": "x\n> > > > # a\n",
+}
+
+
+def calls(run: Callable[[], object]) -> int:
+    """How many functions ``run`` calls: a measure of its work that a busy machine does not
+    change."""
+    count = 0
+
+    def note(frame: object, event: str, arg: object) -> None:
+        nonlocal count
+        count += event == "call"
+
+    before = sys.getprofile()
+    sys.setprofile(note)
+    try:
+        run()
+    finally:
+        sys.setprofile(before)
+    return count
