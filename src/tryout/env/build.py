@@ -48,16 +48,24 @@ import importlib.util, json, sys
 spec = importlib.util.find_spec(sys.argv[1])
 print(json.dumps([sys.prefix, None if spec is None else str(spec.origin)]))
 """
-# The folders that .pth files add to the import path. Python leaves out one that does not exist
-# yet, so a probe for the target cannot see what a folder in the image would add.
+# The folders that .pth files add to the import path. One may be missing from the image, or hold
+# nothing but links into the workspace, which is empty here. Python cannot say what would be
+# importable through them, so a probe for the target does not see it.
 _PYTHON_PTH = """
 import os, pathlib, sysconfig
 site = pathlib.Path(sysconfig.get_path("purelib"))
+def leads_to_the_workspace(path):
+    return path.is_symlink() and os.path.normpath(os.readlink(path)).startswith("/workspace/")
 for file in sorted(site.glob("*.pth")):
     for line in file.read_text().splitlines():
-        if line.strip() and not line.startswith(("#", "import ", "import\\t")):
-            if os.path.lexists(site / line.rstrip()):
-                print(f"{file.name} adds {line}, which is in the image")
+        if not line.strip() or line.startswith(("#", "import ", "import\\t")):
+            continue
+        folder = site / line.rstrip()
+        if not os.path.lexists(folder):
+            continue
+        inside = list(folder.iterdir()) if folder.is_dir() else []
+        if not inside or not all(map(leads_to_the_workspace, inside)):
+            print(f"{file.name} adds {line}, which is in the image")
 """
 
 

@@ -33,6 +33,7 @@ COMMITS = {
 
 
 SITE = "/opt/venv/lib/python3.12/site-packages"
+LINK = "/opt/venv/workspace/click"
 
 
 @pytest.fixture(scope="module")
@@ -111,8 +112,8 @@ def test_target_package_not_in_deps_image(click_mirror: Path) -> None:
     """
     flags = ["--rm", "--network", "none", "--user", "0:0"]
     out = docker.run(["run", *flags, image, "bash", "-c", script]).stdout.decode()
-    assert out.splitlines() == [
-        info,
+    assert sorted(out.splitlines()[:2]) == [info, LINK]
+    assert out.splitlines()[2:] == [
         "/opt/venv",
         "ModuleNotFoundError: No module named 'click'",
         f"{info}/METADATA",
@@ -130,10 +131,11 @@ def test_the_import_path_file_holds_one_path_and_runs_no_code(click_mirror: Path
     script = f"""
         find / -xdev -name '*.pth'
         cat {SITE}/workspace.pth
-        wc -c < {SITE}/sitecustomize.py
+        ls -A /opt/venv/workspace
+        readlink {LINK}
         find /opt/venv ! -user root -o ! -type l -perm /022
         ls -d /workspace/src
-        for f in {SITE}/workspace.pth {SITE}/new.pth {SITE}/sitecustomize.py; do
+        for f in {SITE}/workspace.pth {SITE}/new.pth /opt/venv/workspace/new.py; do
             (echo 'import os' >> $f) 2>/dev/null && echo "wrote $f"
         done
         true
@@ -141,7 +143,12 @@ def test_the_import_path_file_holds_one_path_and_runs_no_code(click_mirror: Path
     # The agent's user, here even with a root filesystem that could be written.
     flags = ["--rm", "--network", "none", "--user", "1000:1000"]
     out = docker.run(["run", *flags, image, "bash", "-c", script]).stdout.decode()
-    assert out.splitlines() == [f"{SITE}/workspace.pth", "/workspace/src", "0"]
+    assert out.splitlines() == [
+        f"{SITE}/workspace.pth",
+        "/opt/venv/workspace",
+        "click",
+        "/workspace/src/click",
+    ]
 
 
 @pytest.mark.docker
@@ -152,14 +159,14 @@ def test_the_suite_imports_click_from_the_workspace(click_mirror: Path, volume: 
     image = build.build_deps(recipe, sha)
     populate(volume, recipe.repo, sha, recipe.prepare, image, recipe.env)
     probe = (
-        "import subprocess\nimport sys\n\nimport click\n\n\n"
+        "import os\nimport subprocess\nimport sys\n\nimport click\n\n\n"
         "def test_subprocess():\n"
-        "    code = 'import click; print(click.__file__)'\n"
+        "    code = 'import click, os; print(os.path.realpath(click.__file__))'\n"
         "    for more in ({}, {'env': {}}, {'cwd': '/'}):\n"
         "        done = subprocess.run([sys.executable, '-c', code], capture_output=True, **more)\n"
         "        assert done.stdout == b'/workspace/src/click/__init__.py\\n', done.stderr\n\n\n"
         "def test_origin():\n"
-        "    assert click.__file__ == '/workspace/src/click/__init__.py'\n"
+        "    assert os.path.realpath(click.__file__) == '/workspace/src/click/__init__.py'\n"
         "    assert click.PROBE == 1\n"
     )
     added = "".join(f"+{line}\n" for line in probe.splitlines())
@@ -195,7 +202,8 @@ def _new_file(path: str, text: str) -> str:
     )
 
 
-# Pytest, what it needs, a module of Python, and the two that Python itself looks for at its start.
+# Pytest, what it needs, a module of Python, the two that Python itself looks for at its start, and
+# modules of Windows that Python's subprocess looks for on every system.
 STAND_INS = (
     "pytest.py",
     "_pytest/__init__.py",
@@ -206,15 +214,21 @@ STAND_INS = (
     "token.py",
     "sitecustomize.py",
     "usercustomize.py",
+    "msvcrt.py",
+    "_winapi.py",
 )
 PROBE = f"""\
+import importlib.util
+import os
 def test_a():
     import _pytest, click, iniconfig, packaging, pluggy, pygments, pytest, token
 
     for tool in (_pytest, iniconfig, packaging, pluggy, pygments, pytest):
         assert tool.__file__.startswith("{SITE}/"), tool.__file__
     assert token.__file__ == "/usr/local/lib/python3.12/token.py"
-    assert click.__file__ == "/workspace/src/click/__init__.py"
+    assert os.path.realpath(click.__file__) == "/workspace/src/click/__init__.py"
+    for name in ("zz", "msvcrt", "_winapi", "sitecustomize", "usercustomize"):
+        assert importlib.util.find_spec(name) is None, name
 def test_b():
     assert 0
 """

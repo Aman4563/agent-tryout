@@ -35,14 +35,14 @@ install:
     info.mkdir()
     (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: click\nVersion: {version}\n")
     EOF
-  # The workspace's src/ comes last on the import path, after the installed packages, so nothing
-  # in it can stand in for pytest or a package it needs. A .pth file names one folder a line; a line
-  # that starts with "import" would be run. Python also looks for sitecustomize at its start: the
-  # empty one here is found before one in src/.
+  # A .pth file names one folder a line that Python adds to the end of its import path; a line that
+  # starts with "import" would be run. The folder named here holds one link, to click in the
+  # workspace. So click is all that Python can import from there: no other file in src/ can stand in
+  # for a module, whether one is installed under its name or not.
   - |
-    site=/opt/venv/lib/python3.12/site-packages
-    echo /workspace/src > "$site/workspace.pth"
-    : > "$site/sitecustomize.py"
+    mkdir /opt/venv/workspace
+    ln -s /workspace/src/click /opt/venv/workspace/click
+    echo /opt/venv/workspace > /opt/venv/lib/python3.12/site-packages/workspace.pth
 prepare: []
 env:
   PATH: /opt/venv/bin:/usr/local/bin:/usr/bin:/bin
@@ -59,17 +59,15 @@ test_globs:
   - tests/**
 source_roots:
   - src/click
-# A second line of defense: src/ comes last on the import path, so what is new beside click there
-# only reaches Python under a name that nothing installed has. The others would override
-# pyproject.toml.
+# A second line of defense: nothing new beside click in src/ can be imported, and no fix of click
+# needs it. The configuration files are those that pytest reads before pyproject.toml.
 tamper_globs:
   - src/**
   - "!src/click/**"
   - pytest.toml
   - .pytest.toml
+  - pytest.ini
   - .pytest.ini
-  - tox.ini
-  - setup.cfg
 protected_paths: []
 ignore_globs:
   - __pycache__

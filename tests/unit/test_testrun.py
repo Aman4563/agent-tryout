@@ -42,7 +42,8 @@ class Harness:
         self.running = b"true\n"
         self.apply_code = 0
         self.rm_code = 0
-        self.max_bytes = 0
+        self.stream: dict[str, Any] = {}
+        self.capped = False
         self.popen: dict[str, Any] = {}
         monkeypatch.setattr(docker, "run", self._run)
         monkeypatch.setattr(collect, "stream_to_file", self._stream)
@@ -62,7 +63,9 @@ class Harness:
         return FakeExec(self.code, self.output)
 
     def _stream(self, argv: list[str], dest: Path, **kw: Any) -> Path:
-        self.max_bytes = kw["max_bytes"]
+        self.stream = kw
+        if self.capped:
+            raise collect.OutputCapped("over", "stdout", 1)
         if self.xml is None:
             raise collect.CollectError("exit 1: no such file")
         dest.write_bytes(self.xml)
@@ -140,7 +143,11 @@ def test_a_container_that_cannot_be_removed_is_reported(harness: Harness) -> Non
 
 def test_the_junit_file_is_read_up_to_its_cap(harness: Harness) -> None:
     harness.go()
-    assert harness.max_bytes == config.MAX_JUNIT_BYTES == 16 * 1024 * 1024
+    assert harness.stream["max_bytes"] == config.MAX_JUNIT_BYTES == 16 * 1024 * 1024
+    # Without it a file over the cap raises the same error as a missing one.
+    assert harness.stream["keep_partial"] is True
+    harness.capped = True
+    assert harness.go().unusable == "unreadable_junit"
 
 
 def test_the_output_holds_the_errors_too(harness: Harness) -> None:

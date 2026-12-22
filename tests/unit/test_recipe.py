@@ -122,6 +122,7 @@ def test_a_glob_with_an_exclamation_mark_takes_paths_out() -> None:
     [
         ("src/pytest.py", True),
         ("src/token.py", True),
+        ("src/msvcrt.py", True),
         ("src/zz-1.dist-info/entry_points.txt", True),
         ("src/zz.pth", True),
         ("src/_pytest/__init__.py", True),
@@ -129,6 +130,11 @@ def test_a_glob_with_an_exclamation_mark_takes_paths_out() -> None:
         ("src/clicker/a.py", True),
         ("src/click", True),  # a file or a link in place of the package
         ("pytest.toml", True),
+        (".pytest.toml", True),
+        ("pytest.ini", True),
+        (".pytest.ini", True),
+        ("tox.ini", False),  # pytest reads pyproject.toml before these two
+        ("setup.cfg", False),
         ("src/click/core.py", False),
         ("src/click/new/a.py", False),
         ("docs/a.md", False),

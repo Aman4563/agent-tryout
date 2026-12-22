@@ -105,6 +105,18 @@ def test_a_folder_that_a_pth_file_adds_must_not_exist(derived: Callable[[str], s
     assert _failed(derived(linked)) == "target_not_installed"
 
 
+def test_a_folder_of_links_into_the_workspace_may_exist(derived: Callable[[str], str]) -> None:
+    links = f"echo /srv/in > {SITE}/w.pth && mkdir /srv/in && ln -s /workspace/src/click /srv/in/"
+    build.check_image(derived(links), recipe(env=ENV))
+    for more in (
+        "echo > /srv/in/other.py",
+        "ln -s /srv/code /srv/in/other",
+        "ln -s /workspace/../srv/code /srv/in/other",
+        "ln -s ../code /srv/in/other",
+    ):
+        assert _failed(derived(f"{links} && {more}")) == "target_not_installed", more
+
+
 def test_a_name_and_version_without_files_is_no_installation(
     derived: Callable[[str], str],
 ) -> None:
