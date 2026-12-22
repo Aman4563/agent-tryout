@@ -1252,6 +1252,8 @@ class _RusageInfo(ctypes.Structure):
 
 
 _libproc: Any = None
+# Read once, at import: tests stand in another platform through ``sys.platform``.
+_MACOS = sys.platform == "darwin"
 
 
 def _memory_of(pid: int) -> int | None:
@@ -1259,7 +1261,7 @@ def _memory_of(pid: int) -> int | None:
     its resident size and its footprint (compressed pages leave the first, not the second);
     Linux: its resident size."""
     global _libproc
-    if sys.platform == "darwin":
+    if _MACOS:
         if _libproc is None:
             _libproc = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
         info = _RusageInfo()

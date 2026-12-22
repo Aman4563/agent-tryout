@@ -1446,3 +1446,14 @@ def test_the_scan_stops_at_the_hit_cap_before_reading_further(
     with pytest.raises(redact.ScrubCapError):
         redact._scan_hits(tmp_path, Redactor([]))
     assert len(built) <= 51 and gitleaks_calls == []
+
+
+def test_the_gitleaks_memory_watch_does_not_follow_a_patched_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CI: a test that stands in macOS through ``sys.platform`` made the watch load libproc on
+    Linux, and every gitleaks scan failed. The platform is read once, at import."""
+    _fake_gitleaks(tmp_path, monkeypatch, "sleep 0.3; echo '[]'")
+    (tmp_path / "tree").mkdir()
+    monkeypatch.setattr(sys, "platform", "linux" if sys.platform == "darwin" else "darwin")
+    assert redact._gitleaks_hits(tmp_path / "tree", Redactor([])) == []
