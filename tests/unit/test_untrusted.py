@@ -1,8 +1,8 @@
-"""Task 6b: every value derived from an agent-writable file is untrusted (synthetic values only).
+"""Every value derived from an agent-writable file is untrusted (synthetic values only).
 
-The reviewer's round-6 probes, each as a regression test with a wall-clock bound:
-readback_known, readback_known2, readback_staged, worst_hex, overshoot, probe_known_plant,
-probe_proxy_scrub, probe_meta_codes and probe_final.
+Planted credentials, identifiers, file names and output must not erase a run, blank its proxy
+log, rewrite a void reason or cost unbounded time or memory: the costly inputs have a
+wall-clock bound.
 """
 
 from __future__ import annotations
@@ -117,7 +117,7 @@ def _every_byte(root: Path) -> bytes:
     return b"".join(p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file())
 
 
-# --- Finding 1: values read back from the agent-writable credential file ---
+# --- Values read back from the agent-writable credential file ---
 
 
 def test_every_adapter_declares_the_secret_fields_of_its_credential_file() -> None:
@@ -201,8 +201,8 @@ def test_readback_values_that_cannot_be_matched_safely_are_rejected(value: str, 
 
 @pytest.mark.parametrize("n", [16_000, 61_000])
 def test_a_flood_of_readback_tokens_costs_no_matcher_time(n: int) -> None:
-    """readback_known.py, readback_known2.py, readback_staged.py: 16,000 tokens took 21.6 s per
-    matcher build; 61,000 did not finish in 11 CPU-minutes."""
+    """When every token of the file was matched, 16,000 of them took 21.6 s per matcher build
+    and 61,000 did not finish in 11 CPU-minutes."""
     tokens = [pysecrets.token_hex(8) for _ in range(n)]
     shapes = {
         "not json": " ".join(tokens).encode(),
@@ -265,7 +265,7 @@ PLANTED = {
 
 @pytest.mark.parametrize("case", sorted(PLANTED))
 def test_planted_readback_values_never_erase_the_run(tmp_path: Path, case: str) -> None:
-    """probe_known_plant.py: each case deleted the run with no meta.json."""
+    """Matched as secrets, each of these values deleted the run with no meta.json."""
     after, traj, code = PLANTED[case]
     staging = _staging(tmp_path, {"native.ndjson": json.dumps({"text": traj}) + "\n"})
     started = time.monotonic()
@@ -322,7 +322,7 @@ def test_a_file_auth_cli_must_declare_its_secret_fields(
                         secret_override={".fake/credentials.json": "{}"})  # fmt: skip
 
 
-# --- Finding 2: every matcher pass inside the time budget; planted values linear ---
+# --- Every matcher pass inside the time budget; planted values linear ---
 
 KIB = 1024
 
@@ -335,7 +335,7 @@ def _planted_ids(values: list[str]) -> list[bytes]:
 
 
 def _worst(kind: str, length: int) -> tuple[list[str], str, list[str]]:
-    """worst_hex.py: planted values whose encoded forms are long period-1 runs."""
+    """Planted values whose encoded forms are long period-1 runs."""
     tail = "ABCDEGHI"
     if kind == "hex":
         planted = ["f" * (length - 1) + c for c in tail]
@@ -353,7 +353,8 @@ def _worst(kind: str, length: int) -> tuple[list[str], str, list[str]]:
 @pytest.mark.parametrize("length", [128, 320])
 @pytest.mark.parametrize("kind", ["hex", "hexgap", "url", "b64"])
 def test_planted_values_cost_linear_time_whatever_their_shape(kind: str, length: int) -> None:
-    """worst_hex.py: 8 planted 320-byte values cost 122-139 s/MiB (hex), 67-77 (URL)."""
+    """Before matching was linear, 8 planted 320-byte values cost 122-139 s/MiB (hex) and
+    67-77 s/MiB (URL)."""
     planted, filler, tails = _worst(kind, length)
     redactor = Redactor(KNOWN, ids=_planted_ids(planted))
     text = filler * (MIB // len(filler)) + " " + " ".join(tails)
@@ -421,7 +422,7 @@ def test_the_post_run_steps_start_the_budget_before_the_harvest(
     )
 
 
-# --- Finding 3: no pass may change proxy.jsonl without voiding ---
+# --- No pass may change proxy.jsonl without voiding ---
 
 
 def _proxy_line(host: str) -> str:
@@ -432,7 +433,8 @@ def _proxy_line(host: str) -> str:
 
 @pytest.mark.parametrize("traj", ["api_key: {host}", "password={host}"])
 def test_the_scrub_changing_the_proxy_log_voids_the_run(tmp_path: Path, traj: str) -> None:
-    """probe_proxy_scrub.py: the residue pass blanked an exfiltration host with no proxy void."""
+    """The scrub blanks a host the agent made look like a credential, so the run is void: the
+    host it reached must not vanish from the log unnoticed."""
     host = "k3x9q2m7z8w4v1b6p5n0.attacker.test"
     proxy = _proxy_line("api.example.com") + "\n" + _proxy_line(host) + "\n"
     staging = _staging(tmp_path, {"native.ndjson": json.dumps({"text": traj.format(host=host)})
@@ -452,7 +454,7 @@ def test_fixed_top_level_names_are_never_renamed(tmp_path: Path) -> None:
     assert (staging / "proxy.jsonl").is_file() and (staging / "native.ndjson").is_file()
 
 
-# --- Finding 4: an agent-triggerable failure keeps meta.json ---
+# --- An agent-triggerable failure keeps meta.json ---
 
 
 def test_a_readback_over_1_mib_keeps_only_meta(
@@ -489,7 +491,8 @@ def test_a_refused_session_tree_keeps_only_meta(
     links: dict[str, str] | None,
     code: str,
 ) -> None:
-    """probe_final.py (c): extract_tree refusals on agent-made session trees deleted the run."""
+    """A session tree extract_tree refuses is the agent's doing: a fixed code, never an error
+    that deletes the run."""
     monkeypatch.setattr(collect, "home_tar", lambda container, paths, dest: _tar(files, links))
     staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n'})
     found = spike._collect_session("agent", [".fake"], staging / "session")
@@ -576,11 +579,11 @@ def test_a_known_token_inside_a_long_bearer_token_at_a_cut_leaves_no_fragment(
         assert not [p for p in pieces if p in out], lead
 
 
-# --- Finding 5: void reasons are fixed codes, written after redaction, never matched ---
+# --- Void reasons are fixed codes, written after redaction, never matched ---
 
 
 def test_a_planted_value_cannot_erase_a_void_reason(tmp_path: Path) -> None:
-    """probe_final.py (d) and probe_meta_codes.py: a void reason became [REDACTED:account_id]."""
+    """A void reason passed through the matchers would become [REDACTED:account_id]."""
     whole = (
         "redaction_budget_exceeded:redactionandscanningtookover300s;theevidenceisdeleted,"
         "onlymeta.jsoniskept"
@@ -616,7 +619,7 @@ def test_void_reasons_hold_no_agent_chosen_text(
     assert not (staging / "agent.diff").exists()
 
 
-# --- probe_final.py (a) and (b): the merged spans and the kept diff still hold ---
+# --- Merged spans leave no known form, and a clean diff is kept ---
 
 
 def test_span_merge_fuzz_leaves_no_known_form_and_is_idempotent() -> None:
@@ -718,7 +721,7 @@ def test_the_linear_matcher_covers_every_gap_tolerant_regex_match() -> None:
             assert not redact._LONG_WS.search(text[start:end])
 
 
-# --- Fix round 1 (1): gitleaks' memory and report are bounded; a killed gitleaks keeps meta ---
+# --- gitleaks' memory and report are bounded; a killed gitleaks keeps meta ---
 
 _B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
@@ -771,7 +774,7 @@ print(json.dumps({"code": code, "elapsed": elapsed, "parsed": parsed,
 
 
 def test_a_gitleaks_flood_is_stopped_with_its_memory_bounded(tmp_path: Path) -> None:
-    """e3_gl.py / e3b_mem.py: 8 MiB of key-shaped lines made a 433 MB report, 2.2 GB peak in
+    """Unwatched, 8 MiB of key-shaped lines made a 433 MB report, 2.2 GB peak in
     Python and 2.1 GB in gitleaks (2 MiB: 869 MB in gitleaks, 576 MB in Python). gitleaks keeps
     every finding until it writes its report, so its memory is watched and it is stopped."""
     root = _akia_flood(tmp_path / "flood", 2)
@@ -941,7 +944,7 @@ def test_any_failure_collecting_the_session_files_keeps_only_meta(
     assert list((staging / "session").iterdir()) == []
 
 
-# --- Fix round 1 (2): U+FFFF (the gap marker) and lone surrogates are refused at intake ---
+# --- U+FFFF (the gap marker) and lone surrogates are refused at intake ---
 
 
 @pytest.mark.parametrize(
@@ -983,8 +986,8 @@ def test_matchers_never_take_a_value_with_the_gap_marker() -> None:
 def test_an_unmatchable_readback_value_voids_with_the_evidence_kept(
     tmp_path: Path, case: str
 ) -> None:
-    """e7_probes.py 3 and 6: U+FFFF blanked 280 KiB of whitespace; a lone surrogate crashed
-    into redaction_failed."""
+    """Matched, a value holding U+FFFF would blank 280 KiB of whitespace, and one holding a
+    lone surrogate would crash the redaction."""
     x, y = "Xq7Zp2Lm", "Yk9Wd4Rt"
     value = x + "\\uffff" + y if case == "gap marker" else "abcdefghijklmnop\\ud800"
     after = ('{"claudeAiOauth": {"accessToken": "' + FAKE_OAUTH + '", "refreshToken": "'
@@ -999,7 +1002,7 @@ def test_an_unmatchable_readback_value_voids_with_the_evidence_kept(
     assert (staging / "native.ndjson").read_text() == text
 
 
-# --- Fix round 1 (3): the proxy log is checked for the injected credentials in any case ---
+# --- The proxy log is checked for the injected credentials in any case ---
 
 
 def _jwt(seed: int) -> str:
@@ -1042,8 +1045,8 @@ _PROXY_LEAK = (
 def test_an_injected_credential_in_the_proxy_log_in_any_form_keeps_only_meta(
     tmp_path: Path, way: str, path: str
 ) -> None:
-    """e7_probes.py 4 (R6b-6): the proxy lower-cases hosts, and known forms match one case,
-    so a lower-cased credential, its dotted hex or base32 were kept with no void."""
+    """The proxy lower-cases hosts and known forms match one case, so the redactor alone would
+    keep a lower-cased credential, its dotted hex or its base32 with no void."""
     value, host = _exfil_hosts()[way]
     proxy = _proxy_line("api.example.com") + "\n" + _proxy_line(host) + "\n"
     staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n', "proxy.jsonl": proxy})
@@ -1102,7 +1105,7 @@ def test_the_proxy_check_is_bounded_on_a_full_proxy_log(tmp_path: Path) -> None:
     assert time.monotonic() - started < 10
 
 
-# --- Fix round 1 (4): read-back secrets up to 512 bytes are matched in every form ---
+# --- Read-back secrets up to 512 bytes are matched in every form ---
 
 
 def test_a_readback_secret_of_300_bytes_is_matched_in_every_form() -> None:
@@ -1119,7 +1122,7 @@ def test_a_readback_secret_of_300_bytes_is_matched_in_every_form() -> None:
 def test_a_rotated_300_byte_token_is_redacted_in_every_form_through_the_run(
     tmp_path: Path,
 ) -> None:
-    """e7_probes.py 5: a 200-byte rotated token's base64 form was kept."""
+    """A token this long must go in its base64 form too, not only as it is written."""
     rotated = "rot-" + _opaque(296, seed=6)
     after = json.dumps({"claudeAiOauth": {"accessToken": FAKE_OAUTH,
                                           "refreshToken": rotated}}).encode()  # fmt: skip
@@ -1149,7 +1152,7 @@ def test_planted_512_byte_readback_values_cost_linear_time(kind: str) -> None:
     assert all(t not in out for t in tails), "read-back values up to 512 bytes: every form"
 
 
-# --- Fix round 1 (5): every step inside the deadline, no step O(hits x window) ---
+# --- Every step inside the deadline, no step O(hits x window) ---
 
 
 def test_the_final_merge_is_inside_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1318,7 +1321,7 @@ def test_git_gets_only_the_remaining_budget(
     assert 0 < seen[0] <= 30
 
 
-# --- Fix round 1 (6): mutations the review found unguarded ---
+# --- Guards whose removal no other test notices ---
 
 
 class _Tripwire:
@@ -1483,7 +1486,7 @@ def test_the_gitleaks_memory_watch_does_not_follow_a_patched_platform(
     assert redact._gitleaks_hits(tmp_path / "tree", Redactor([])) == []
 
 
-# --- Fix round 2 (I1): the proxy check reads the hosts the proxy logged, JSON escapes decoded ---
+# --- The proxy check reads the hosts the proxy logged, JSON escapes decoded ---
 
 
 def _proxied_log(host: bytes) -> str:
@@ -1533,9 +1536,9 @@ def _split_hex(separator: bytes, every: int = 20) -> bytes:
 
 @pytest.mark.parametrize("name", list(_ESCAPED_SEPARATORS))
 def test_an_escaped_separator_in_a_proxied_host_keeps_only_meta(tmp_path: Path, name: str) -> None:
-    """rr6b proxy_e2e.py (I1): the squash ran on JSON-escaped bytes, so a separator the proxy
-    escapes added letters and digits (``\\u0001``) between the pieces of the token's hex: the
-    log was kept unchanged with no void, and the whole token could be read back from it."""
+    """Squashed without dropping JSON escapes, a separator the proxy escapes adds letters and
+    digits (``\\u0001``) between the pieces of the token's hex: the log would be kept unchanged
+    with no void, and the whole token could be read back from it."""
     separator, escape = _ESCAPED_SEPARATORS[name]
     line = _proxied_log(_split_hex(separator))
     assert escape in line, "the proxy logs the separator JSON-escaped"
@@ -1581,7 +1584,7 @@ def test_the_proxy_check_is_bounded_on_a_full_log_of_escaped_hosts(tmp_path: Pat
     assert time.monotonic() - started < 10
 
 
-# --- Fix round 2 (I2): the diff streams to a private file, capped, and stays bytes ---
+# --- The diff streams to a private file, capped, and stays bytes ---
 
 
 def _honest_text(mib: float, *, seed: int = 1) -> bytes:
@@ -1601,9 +1604,9 @@ def _tar_file(path: Path, files: dict[str, bytes]) -> Path:
 
 
 def test_the_diff_is_never_held_in_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """rr6b diff_mem.py (I2): the diff was captured whole, decoded to str and encoded again
-    (a 128 MiB file of newlines: a 256 MiB diff, a 938 MiB Python peak). It now goes from git
-    straight to a file, and the scans read it in windows."""
+    """The diff goes from git straight to a file, and the scans read it in windows: captured
+    whole, decoded to str and encoded again, a 128 MiB file of newlines made a 256 MiB diff
+    and a 938 MiB Python peak."""
     import tracemalloc
 
     monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
@@ -1699,15 +1702,15 @@ def test_git_over_its_memory_cap_is_stopped_and_keeps_no_diff(tmp_path: Path) ->
     assert probe["elapsed"] < 30
 
 
-# --- Fix round 2 (M2, M3): unreadable memory fails closed; the report has no name on disk ---
+# --- Unreadable memory fails closed; the report has no name on disk ---
 
 
 @pytest.mark.parametrize("step", ["_finish", "_conclude"])
 def test_unreadable_gitleaks_memory_keeps_only_meta(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
 ) -> None:
-    """rr6b mem_unreadable.py (mutation G): with the unreadable-memory check removed, a run
-    whose gitleaks could not be watched kept its evidence."""
+    """A gitleaks whose memory cannot be read is not bounded, so its scan proves nothing: the
+    evidence is not kept."""
     _fake_gitleaks(tmp_path, monkeypatch, "sleep 0.3; echo '[]'")
     polls: list[int] = []
 
@@ -1750,7 +1753,7 @@ def test_the_gitleaks_report_has_no_name_on_disk(
     assert links == [0, 0], "the report file has a name"
 
 
-# --- Fix round 2: the session id is looked up without reading agent stdout whole ---
+# --- The session id is looked up without reading agent stdout whole ---
 
 
 def test_the_session_id_is_found_without_reading_the_stream_whole(tmp_path: Path) -> None:

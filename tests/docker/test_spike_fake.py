@@ -99,7 +99,7 @@ def test_token_written_to_the_workspace_voids_the_run(
         fixtures_root=tmp_path / "fixtures",
     )
     meta = json.loads((folder / "meta.json").read_text())
-    # Task 6b (R6b-5): a fixed code with kinds and counts, never a path.
+    # A fixed code with kinds and counts, never a path: the agent chooses file names.
     assert meta["void_reason"].startswith("secret_in_diff: changed files hold a secret (")
     assert "secret x1" in meta["void_reason"] and path not in meta["void_reason"]
     assert not (folder / "agent.diff").exists()
@@ -155,7 +155,7 @@ def test_a_crash_while_redacting_keeps_only_meta(
         raise RuntimeError("gitleaks crashed")
 
     monkeypatch.setattr(spike, "_redact_and_scan", crash)
-    # Task 6b (R6b-4): a failure agent input could cause keeps meta.json, nothing unredacted.
+    # Agent input could cause such a failure, so meta.json is kept and nothing unredacted is.
     folder = run_spike("fake", "trivial", "enforce", record=False, model="print-token",
                        secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
     assert [p.name for p in folder.iterdir()] == ["meta.json"], "no unredacted output is left"
@@ -175,7 +175,7 @@ def test_key_shaped_proxy_hosts_void_the_run_and_keep_the_log(
                        secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
     meta = json.loads((folder / "meta.json").read_text())
     assert "redacted in place" in meta["void_reason"] and "proxy.jsonl" in meta["void_reason"]
-    # Task 6b (R6b-3): the scrub changed the proxy log, so that is a void reason too.
+    # The scrub changed the proxy log, which holds no credential of its own: void for that too.
     assert meta["void_reason"].startswith("redaction_touched_proxy_log: ")
     log = (folder / "proxy.jsonl").read_text()
     assert len(log.splitlines()) >= 30, "the proxy log is kept"
@@ -208,7 +208,7 @@ def test_an_unexpected_diff_failure_voids_the_run_and_keeps_the_evidence(
     assert FAKE_OAUTH.encode() not in (folder / "native.ndjson").read_bytes()
 
 
-# --- Fix round 4: an account identifier written to the workspace (synthetic values only) ---
+# --- An account identifier written to the workspace (synthetic values only) ---
 
 
 @pytest.mark.parametrize("source", ["session file", "credential file"])
@@ -275,7 +275,7 @@ def test_a_flooded_account_file_caps_the_harvest_and_keeps_only_meta(
     assert not list(config.STAGING.glob("*")), "no staging copy is left"
 
 
-# --- Fix round 5: planted proxy hosts, the redaction budget (synthetic values only) ---
+# --- Planted proxy hosts and the redaction budget (synthetic values only) ---
 
 
 def test_a_planted_value_hiding_a_proxy_host_voids_the_run(
@@ -310,7 +310,7 @@ def test_redaction_over_its_budget_keeps_only_meta(
     )
 
 
-# --- Task 6b: agent-writable input never costs unbounded time or erases meta.json ---
+# --- Agent-writable input never costs unbounded time or erases meta.json ---
 
 META_ONLY = "the evidence is deleted, only meta.json is kept"
 
@@ -386,7 +386,7 @@ def test_a_path_only_scan_hit_keeps_only_meta(
     )
 
 
-# --- Task 6b fix round 1: the injected token in a proxy host, lower-cased by the proxy ---
+# --- The injected token in a proxy host, lower-cased by the proxy ---
 
 
 def test_the_injected_token_in_a_proxy_host_keeps_only_meta(

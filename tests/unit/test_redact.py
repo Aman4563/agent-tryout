@@ -166,7 +166,7 @@ def test_scan_tree_checks_names_and_link_targets(tmp_path: Path) -> None:
         assert secret not in f.path and FAKE_OAUTH not in f.path
 
 
-# --- Fix round 1: encodings that slip through (S6), paths in findings (S4), streaming ---
+# --- Encoded secrets, paths in findings, streaming ---
 
 
 def _opaque() -> str:
@@ -323,7 +323,7 @@ def test_email_address_key_is_redacted() -> None:
     assert count == 1 and "me@example.com" not in out
 
 
-# --- Fix round 2: gitleaks suppressions never apply; credential fields ---
+# --- gitleaks suppressions never apply; credential fields ---
 
 
 def _akia() -> str:
@@ -428,7 +428,7 @@ def test_findings_carry_a_value_fingerprint_never_the_value(tmp_path: Path) -> N
         assert key not in text and other not in text and FAKE_OAUTH not in text
 
 
-# --- Fix round 3 ---
+# --- Symlinked ignore files, truncated tokens and more field names ---
 
 
 def test_symlinked_gitleaksignore_is_moved_aside_too(tmp_path: Path) -> None:
@@ -534,7 +534,7 @@ def test_scrub_leaves_known_forms_for_the_caller_and_exempt_files_alone(tmp_path
     assert (tmp_path / "log.txt").read_text() == before, "nothing touched when a known form is left"
 
 
-# --- Fix round 4: account identifiers, matched by value (synthetic values only) ---
+# --- Account identifiers, matched by value (synthetic values only) ---
 
 from tests.unit.tokens import (  # noqa: E402
     FAKE_ACCOUNT_UUID,
@@ -720,13 +720,13 @@ def test_cli_scan_flags_account_ids_from_stored_credentials(
     assert result.output == "fixture.json:1:account_id\n"
 
 
-# --- Fix round 4, security review: a bounded harvest and a per-value matcher ---
+# --- A bounded harvest and a per-value matcher ---
 
 
 def test_identifier_pass_runs_after_token_patterns() -> None:
     # A JWT that is not a known secret but carries the account email: the email's base64 core
     # is inside its payload. Replacing that core first would break the JWT pattern and keep
-    # the rest of the token (R3-7's failure class); the whole token must go.
+    # the rest of the token readable; the whole token must go.
     token = _unsigned_jwt({"sub": "auth0|5551234abc", "email": FAKE_EMAIL})
     assert Redactor([], ids=IDS).redact_text(token) == ("[REDACTED:pattern]", 1)
     out, _ = Redactor([], ids=IDS).redact_text(f"Authorization: Bearer {token}")
@@ -795,7 +795,7 @@ def test_redactor_builds_one_bounded_matcher_per_identifier() -> None:
         Redactor([], ids=[b"user_" + b"7" * 316])
 
 
-# --- Fix round 5: linear-time regexes, planted values, merged spans (synthetic values only) ---
+# --- Linear-time regexes, planted values, merged spans (synthetic values only) ---
 
 import time  # noqa: E402
 

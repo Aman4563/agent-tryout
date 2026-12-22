@@ -448,7 +448,7 @@ def test_real_resolve_returns_each_address_once() -> None:
     assert len(addresses) == len(set(addresses))
 
 
-# --- Fix round 2 (N1): a logged line stays small whatever the client sends ---
+# --- A logged line stays small whatever the client sends ---
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,7 @@ from tryout.spike import SpikeError
 
 
 def _no_secret_renames(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A redactor bug: known secret forms in names are no longer renamed (Task 6b renames
+    """A redactor bug: known secret forms in names are left as they are (redaction renames
     them, so a survivor needs a broken redactor, never agent input)."""
     monkeypatch.setattr(spike, "redact_secret_names", lambda *args, **kwargs: 0)
 
@@ -46,7 +46,7 @@ def test_failure_message_is_redacted() -> None:
     assert "UnsafeTreeError" in str(error) and FAKE_OAUTH not in str(error)
 
 
-# --- Fix round 3: the staging scan respects the base-aware diff and keeps evidence ---
+# --- The staging scan respects the base-aware diff and keeps evidence ---
 
 import io  # noqa: E402
 import json  # noqa: E402
@@ -158,12 +158,12 @@ def test_crafted_proxy_host_is_redacted_and_the_log_kept(tmp_path: Path) -> None
     (staging / "proxy.jsonl").write_text("\n".join(lines) + "\n")
     reasons = spike._redact_and_scan(staging, [])
     log = (staging / "proxy.jsonl").read_text()
-    # gitleaks' generic rule passes over the odd random value (about 1 in 300 in a probe), so
+    # gitleaks' generic rule passes over the odd random value (about 1 in 300 when measured), so
     # the test holds the guarantee: whatever the scan flags is redacted, nothing is deleted.
     redacted = log.count("[REDACTED:residue]")
     assert len(log.splitlines()) == 40 and redacted >= 35
     assert sum(value in log for value in hexes) == 40 - redacted
-    # Task 6b: the scrub changed proxy.jsonl, so the run is void for it (R6b-3).
+    # The scrub changed proxy.jsonl, so the run is void for that too.
     assert reasons[0] == "redaction_touched_proxy_log: redaction changed the proxy log (the scrub)"
     assert len(reasons) == 2 and f"proxy.jsonl (gitleaks:generic-api-key x{redacted})" in reasons[1]
     assert scan_tree(staging, []) == []
@@ -197,7 +197,7 @@ def test_known_token_surviving_redaction_still_deletes(
 
 
 def test_meta_json_is_written_last_with_every_void_reason(tmp_path: Path) -> None:
-    """Task 6b (R6b-5): meta.json is written once, after redaction and the scrub, its void
+    """meta.json is written once, after redaction and the scrub, its void
     reason never passed through a matcher; its other values get the injected credentials
     only."""
     staging = tmp_path / "run"
@@ -211,7 +211,7 @@ def test_meta_json_is_written_last_with_every_void_reason(tmp_path: Path) -> Non
     assert kept["void_reason"].startswith("first; token-shaped text left after redaction")
 
 
-# --- Fix round 4: account identifiers (synthetic values only) ---
+# --- Account identifiers (synthetic values only) ---
 
 import os  # noqa: E402
 
@@ -502,7 +502,7 @@ def test_jwt_carrying_the_account_email_is_redacted_whole(tmp_path: Path) -> Non
     assert text == '{"header": "Bearer [REDACTED:pattern]"}\n'
 
 
-# --- Fix round 5: planted values, budgets, fixed reasons (synthetic values only) ---
+# --- Planted values, budgets, fixed reasons (synthetic values only) ---
 
 import time  # noqa: E402
 

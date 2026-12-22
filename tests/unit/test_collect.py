@@ -349,7 +349,7 @@ def test_exact_duplicate_member_is_not_a_collision(tmp_path: Path) -> None:
     assert (tmp_path / "out" / "a.txt").read_bytes() == b"new\n"
 
 
-# --- Fix round 1 (S2): a secret in any changed file voids the diff ---
+# --- A secret in any changed file voids the diff ---
 
 PYC_WITH_TOKEN = b"\x00\x01\x02\x03" + FAKE_OAUTH.encode() + b"\x00" * 64
 
@@ -412,7 +412,7 @@ def test_extraction_refuses_python_before_3_12_11(
     assert not (tmp_path / "out").exists()
 
 
-# --- Fix round 2 (N2): pattern hits void only when the agent added them ---
+# --- Pattern hits void only when the agent added them ---
 
 
 def _akia() -> str:
@@ -465,7 +465,7 @@ def test_gitleaks_allow_comment_does_not_hide_an_added_key() -> None:
         diff_trees(BASE, final, secrets=[], ids=[])
 
 
-# --- Fix round 2 (N2, refined): compare value fingerprints, not counts ---
+# --- Findings are compared by value fingerprint, not by count ---
 
 
 def test_replacing_a_fixture_key_with_a_different_key_voids() -> None:
@@ -492,7 +492,7 @@ def test_adding_a_second_copy_of_a_fixture_key_voids() -> None:
         diff_trees(base, final, secrets=[], ids=[])
 
 
-# --- Fix round 3: findings are a true multiset ---
+# --- Findings are a multiset: a repeated value counts each time ---
 
 
 def test_same_line_duplicate_of_a_fixture_value_voids() -> None:
@@ -508,7 +508,7 @@ def test_same_line_duplicate_of_a_fixture_value_voids() -> None:
         diff_trees(base, final, secrets=[], ids=[])
 
 
-# --- Fix round 4: an account identifier the agent adds to a changed file voids the diff ---
+# --- An account identifier the agent adds to a changed file voids the diff ---
 
 import json  # noqa: E402
 

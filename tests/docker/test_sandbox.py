@@ -164,7 +164,7 @@ def test_stop_removes_containers_and_network_keeps_volume(make_sandbox: SandboxF
     assert toy.TOY_REPO
 
 
-# --- Fix round 1 (S3): output caps; leftover processes; (S5) the network boundary ---
+# --- Output caps, leftover processes and the network boundary ---
 
 
 def test_agent_stdout_over_cap_kills_agent(
