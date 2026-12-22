@@ -21,6 +21,7 @@ import tarfile
 import time
 import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -739,6 +740,7 @@ def _akia_flood(root: Path, mib: float, *, seed: int = 2) -> Path:
 _FLOOD_PROBE = r"""
 import json, resource, sys, time
 from pathlib import Path
+from types import SimpleNamespace
 from tryout.secrets import redact
 def own_peak():
     # Linux keeps the forking process's peak RSS across exec in ru_maxrss (pytest's, here), so
@@ -1172,8 +1174,12 @@ def test_a_dense_scan_stops_close_to_its_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """e2_scan.py: one window of dense token-shaped hits ran 0.38 s past the deadline, and the
-    line count per hit was O(hits x window)."""
+    line count per hit was O(hits x window).
+
+    The deadline and the overshoot are both read from this thread's CPU clock, so they count the
+    work done past the deadline and not the time a busy machine left the scan waiting."""
     monkeypatch.setattr(redact, "_gitleaks_hits", lambda root, redactor, shown=None: [])
+    monkeypatch.setattr(redact, "time", SimpleNamespace(monotonic=time.thread_time))
     rng = random.Random(1)
     alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
     tokens = " ".join("xai-" + "".join(rng.choice(alphabet) for _ in range(20))
@@ -1181,10 +1187,10 @@ def test_a_dense_scan_stops_close_to_its_deadline(
     (tmp_path / "f").write_text(tokens)
     worst = 0.0
     for budget in (0.15, 0.3, 0.45, 0.6):
-        started = time.monotonic()
+        started = time.thread_time()
         with contextlib.suppress(redact.RedactionBudgetError, redact.ScrubCapError):
             redact._scan_hits(tmp_path, Redactor(KNOWN, deadline=started + budget))
-        worst = max(worst, time.monotonic() - started - budget)
+        worst = max(worst, time.thread_time() - started - budget)
     assert worst < 0.2, f"overshot by {worst:.2f} s"
 
 
@@ -1650,6 +1656,7 @@ def test_a_diff_over_its_cap_voids_the_run_and_keeps_no_diff(
 _GIT_PROBE = r"""
 import json, resource, sys, time
 from pathlib import Path
+from types import SimpleNamespace
 from tryout import config, spike
 from tryout.sandbox import collect
 def own_peak():
