@@ -67,6 +67,20 @@ def test_filters_recorded_pull_requests(number: int, reason: str) -> None:
 
 
 def test_first_matching_reason_wins() -> None:
+    """Start with every rule broken and mend them one at a time, in order."""
+    source = change("src/click/core.py")
+    late = [issue(T0 + timedelta(days=1))]
+    steps: list[tuple[str, dict[str, Any]]] = [
+        ("bot_author", {"author_is_bot": False}),
+        ("no_tests", {"files": [TEST]}),
+        ("no_source", {"files": [TEST, change("src/click/core.py", 500), change("uv.lock")]}),
+        ("size", {"files": [TEST, source, change("uv.lock")]}),
+        ("lockfile_or_manifest", {"files": [TEST, source]}),
+        ("revert_or_release", {"title": "Fix it"}),
+        ("no_closing_issue", {"closing_issues": late}),
+        ("issue_after_first_commit", {"closing_issues": [issue()]}),
+        ("ai_coauthored", {"body": ""}),
+    ]
     broken: dict[str, Any] = {
         "author_is_bot": True,
         "files": [],
@@ -74,16 +88,10 @@ def test_first_matching_reason_wins() -> None:
         "closing_issues": [],
         "body": "🤖 Generated",
     }
-    order = ["bot_author", "no_tests", "revert_or_release"]
-    assert filter_pr(pr(**broken), recipe()).reason == order[0]
-    del broken["author_is_bot"]
-    assert filter_pr(pr(**broken), recipe()).reason == order[1]
-    del broken["files"]
-    assert filter_pr(pr(**broken), recipe()).reason == order[2]
-    del broken["title"]
-    assert filter_pr(pr(**broken), recipe()).reason == "no_closing_issue"
-    del broken["closing_issues"]
-    assert filter_pr(pr(**broken), recipe()).reason == "ai_coauthored"
+    for reason, mend in steps:
+        assert filter_pr(pr(**broken), recipe()).reason == reason
+        broken.update(mend)
+    assert filter_pr(pr(**broken), recipe()).reason == "ok"
 
 
 def test_issue_created_after_first_commit_rejected() -> None:
