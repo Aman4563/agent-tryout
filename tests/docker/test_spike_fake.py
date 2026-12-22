@@ -384,3 +384,19 @@ def test_a_path_only_scan_hit_keeps_only_meta(
         "scrub_incomplete: token-shaped text could not be redacted (gitleaks:pkcs12-file x1); "
         f"{META_ONLY}"
     )
+
+
+# --- Task 6b fix round 1: the injected token in a proxy host, lower-cased by the proxy ---
+
+
+def test_the_injected_token_in_a_proxy_host_keeps_only_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated(tmp_path, monkeypatch)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="exfil-token-host",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    assert [p.name for p in folder.iterdir()] == ["meta.json"]
+    assert json.loads((folder / "meta.json").read_text())["void_reason"] == (
+        "proxy_log_holds_secret: the proxy log holds a form of an injected credential "
+        f"(any case, separators ignored); {META_ONLY}"
+    )

