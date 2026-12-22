@@ -941,19 +941,19 @@ def test_redaction_stops_past_its_deadline(tmp_path: Path) -> None:
 def test_gitleaks_gets_only_the_remaining_budget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import subprocess
+    import os
 
-    seen: list[float] = []
-
-    def slow(*args: object, **kwargs: Any) -> object:
-        seen.append(kwargs["timeout"])
-        raise subprocess.TimeoutExpired("gitleaks", kwargs["timeout"])
-
-    monkeypatch.setattr(redact.subprocess, "run", slow)
-    (tmp_path / "a.log").write_text("x\n")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "gitleaks").write_text("#!/bin/sh\nsleep 30\n")
+    (fake / "gitleaks").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree" / "a.log").write_text("x\n")
+    started = time.monotonic()
     with pytest.raises(redact.RedactionBudgetError):
-        redact._gitleaks_hits(tmp_path, Redactor([], deadline=time.monotonic() + 30))
-    assert 0 < seen[0] <= 30
+        redact._gitleaks_hits(tmp_path / "tree", Redactor([], deadline=started + 0.5))
+    assert time.monotonic() - started < 3, "stopped at the deadline, not waited for"
 
 
 def test_names_too_long_once_redacted_fall_back_to_the_bare_placeholder(tmp_path: Path) -> None:

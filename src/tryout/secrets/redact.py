@@ -18,6 +18,9 @@ Values derived from files the agent can write (the credential file read back aft
 the declared session files) are untrusted: allow-listed by field name, capped in number and
 length, never parsed as whitespace tokens, and matched one value at a time with ``str.find``,
 which is linear in the text whatever the value, never with a regex built from them.
+
+gitleaks scans agent-written text too, and keeps every finding until it reports: it runs
+watched, stopped past a memory cap and the deadline, and its report is never read past a cap.
 """
 
 from __future__ import annotations
@@ -25,6 +28,8 @@ from __future__ import annotations
 import base64
 import binascii
 import codecs
+import ctypes
+import ctypes.util
 import hashlib
 import importlib.resources
 import json
@@ -34,6 +39,7 @@ import secrets as secrets_module
 import shutil
 import string
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -184,10 +190,18 @@ class ReadBack:
     rejected: dict[str, int] = field(default_factory=dict)
 
 
+# U+FFFF stands for a long whitespace run in the squeezed text the value matchers search (see
+# ``_View``), and a lone surrogate cannot be encoded: a value holding either is refused.
+_UNMATCHABLE = re.compile("[\ud800-\udfff\uffff]")
+
+
 def _unsafe_value(value: str) -> str | None:
-    """Why an agent-writable value cannot be matched safely, or None: whitespace (its exact
-    form could match a line redaction writes), or a piece of a placeholder (a bracket, part of
-    one, or the word "redacted" in any case: it could match text redaction itself writes)."""
+    """Why an agent-writable value cannot be matched safely, or None: U+FFFF or a lone
+    surrogate (``_UNMATCHABLE``), whitespace (its exact form could match a line redaction
+    writes), or a piece of a placeholder (a bracket, part of one, or the word "redacted" in
+    any case: it could match text redaction itself writes)."""
+    if _UNMATCHABLE.search(value):
+        return "unmatchable"
     if _WS.search(value):
         return "whitespace"
     if _placeholder_piece(value) or "redacted" in value.lower():
@@ -215,7 +229,10 @@ def readback_secret_values(
     rejected: Counter[str] = Counter()
 
     def take(leaf: str) -> str | None:
-        raw = leaf.encode(_ENC, _ERRORS)
+        # A lone surrogate cannot be encoded as is: such a value is refused below, and only
+        # compared here.
+        unmatchable = _UNMATCHABLE.search(leaf) is not None
+        raw = leaf.encode(_ENC, "surrogatepass" if unmatchable else _ERRORS)
         if raw in seen:
             return None
         seen.add(raw)
@@ -310,6 +327,7 @@ class _Collector:
         self.writable = False
         self.from_writable = 0
         self.rejected: set[str] = set()
+        self.unmatchable: set[str] = set()
         self.deadline = deadline
         self.ticks = 0
 
@@ -323,6 +341,9 @@ class _Collector:
     def add(self, value: str) -> None:
         key = value.lower()
         if key in self.values or len(value) < MIN_ACCOUNT_ID_CHARS:
+            return
+        if _UNMATCHABLE.search(value):
+            self.unmatchable.add(key)
             return
         if _placeholder_piece(value):
             self.rejected.add(key)
@@ -473,11 +494,13 @@ def account_ids(blob: bytes, *, credential: bool = False) -> list[bytes]:
 class AccountIdHarvest:
     """Identifiers in the order found (injected credentials first), the cap that stopped the
     harvest, if any (a description, never a value: then only meta.json is kept), and how many
-    values were refused because they could form part of a placeholder (then the run is void)."""
+    values were refused because they could form part of a placeholder (``rejected``) or held
+    U+FFFF or a lone surrogate (``unmatchable``): then the run is void."""
 
     ids: list[bytes]
     capped: str | None = None
     rejected: int = 0
+    unmatchable: int = 0
 
 
 def harvest_account_ids(
@@ -496,7 +519,8 @@ def harvest_account_ids(
     ``MIN_ACCOUNT_ID_CHARS`` characters to ``MAX_ACCOUNT_ID_BYTES`` bytes, ``ACCOUNT_ID_BUDGET``
     bytes in all, and no file over ``MAX_ACCOUNT_ID_FILE_BYTES``. Past a cap the harvest stops
     and ``capped`` says which; the values taken until then are kept for redaction. A value
-    that could form part of a placeholder is refused and counted (``rejected``). The harvest
+    that could form part of a placeholder is refused and counted (``rejected``), and so is one
+    holding U+FFFF or a lone surrogate (``unmatchable``). The harvest
     runs inside the redaction budget: past ``deadline``, RedactionBudgetError."""
     out = _Collector(deadline)
     out.tick()
@@ -515,8 +539,8 @@ def harvest_account_ids(
                 raise AccountIdCapError(f"a declared file over {MAX_ACCOUNT_ID_FILE_BYTES} bytes")
             _harvest_blob(data, out, credential=False)
     except AccountIdCapError as exc:
-        return AccountIdHarvest(out.ids(), str(exc), len(out.rejected))
-    return AccountIdHarvest(out.ids(), None, len(out.rejected))
+        return AccountIdHarvest(out.ids(), str(exc), len(out.rejected), len(out.unmatchable))
+    return AccountIdHarvest(out.ids(), None, len(out.rejected), len(out.unmatchable))
 
 
 def _base64_forms(raw: bytes) -> set[str]:
@@ -551,9 +575,12 @@ _GAP = "￿"  # stands for a long whitespace run in a squeezed window: no form c
 _FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)  # keeps every length
 _DIGITS = frozenset(string.digits)
 _DIGIT_RUN = re.compile(r"[0-9]*")
-# An untrusted value (an account identifier, a secret read back after the run) longer than
-# this is matched as given only: no encodings, gaps or prefix.
+# An account identifier longer than this is matched as given only: no encodings, gaps or
+# prefix. A secret read back after the run is matched in every form up to its cap
+# (``MAX_READBACK_SECRET_BYTES``): ``str.find`` costs one pass per form whatever its length,
+# and a rotated token is real.
 _TOLERANT_VALUE_MAX = 128
+_TOLERANT_READBACK_MAX = MAX_READBACK_SECRET_BYTES
 
 
 def _leaf_like(text: str) -> bool:
@@ -697,8 +724,9 @@ class _ValueMatcher:
 def _value_matcher(text: str, kind: str, *, literal: bool = False) -> _ValueMatcher:
     """The matcher of one value: an account identifier (``kind`` "account_id": ASCII case
     ignored, an all-digit one as a whole number only, a UUID also without its dashes) or a
-    secret. ``literal`` values, and values over ``_TOLERANT_VALUE_MAX`` bytes, are matched as
-    given only; others in every form a known secret is (encodings, gaps, prefix)."""
+    secret. ``literal`` values, and values over ``_TOLERANT_VALUE_MAX`` bytes
+    (``_TOLERANT_READBACK_MAX`` for a read-back secret), are matched as given only; others in
+    every form a known secret is (encodings, gaps, prefix)."""
     fold = kind == "account_id"
     rank, prefix_rank = (3, 3) if fold else (0, 2)
 
@@ -707,7 +735,8 @@ def _value_matcher(text: str, kind: str, *, literal: bool = False) -> _ValueMatc
 
     if fold and text.isdigit():
         return _ValueMatcher(kind, rank, False, (text,), digits=True, hold=len(text) + 2)
-    if literal or len(text.encode(_ENC, _ERRORS)) > _TOLERANT_VALUE_MAX:
+    limit = _TOLERANT_READBACK_MAX if kind == "readback_secret" else _TOLERANT_VALUE_MAX
+    if literal or len(text.encode(_ENC, _ERRORS)) > limit:
         return _ValueMatcher(kind, rank, fold, (folded(text),), hold=len(text))
     variants = [text, text.lower()] if fold else [text]
     if fold and _UUID.fullmatch(text):
@@ -732,12 +761,14 @@ def _value_matcher(text: str, kind: str, *, literal: bool = False) -> _ValueMatc
 
 def _id_matchers(ids: Sequence[bytes]) -> list[_ValueMatcher]:
     """One matcher per identifier, never one alternation over all of them, so the cost stays
-    linear in the text times the (capped) number of identifiers. Values under the floor or
-    that could form part of a placeholder are skipped, as the harvest does."""
+    linear in the text times the (capped) number of identifiers. Values under the floor, that
+    could form part of a placeholder or that hold U+FFFF or a lone surrogate are skipped, as
+    the harvest does."""
     unique: dict[str, str] = {}
     for raw in ids:
         text = raw.decode(_ENC, _ERRORS).strip()
-        if len(text) >= MIN_ACCOUNT_ID_CHARS and not _placeholder_piece(text):
+        safe = not _placeholder_piece(text) and not _UNMATCHABLE.search(text)
+        if len(text) >= MIN_ACCOUNT_ID_CHARS and safe:
             unique.setdefault(text.lower(), text)
     values = list(unique.values())
     if len(values) > MAX_ACCOUNT_IDS:
@@ -755,7 +786,10 @@ def _untrusted_matchers(values: Sequence[bytes]) -> list[_ValueMatcher]:
         raise ValueError(f"at most {MAX_READBACK_SECRETS} read-back secrets can be matched")
     if any(len(v) > MAX_READBACK_SECRET_BYTES for v in unique):
         raise ValueError(f"a read-back secret over {MAX_READBACK_SECRET_BYTES} bytes")
-    return [_value_matcher(v.decode(_ENC, _ERRORS), "readback_secret") for v in unique]
+    texts = [v.decode(_ENC, _ERRORS) for v in unique]
+    if any(_UNMATCHABLE.search(text) for text in texts):
+        raise ValueError("a read-back secret with U+FFFF or a lone surrogate cannot be matched")
+    return [_value_matcher(text, "readback_secret") for text in texts]
 
 
 class Redactor:
@@ -868,7 +902,9 @@ class Redactor:
         for matcher in self._values:
             self.check_deadline()
             found += matcher.spans(view)
-        return _merge(found)
+        merged = _merge(found)
+        self.check_deadline()
+        return merged
 
     def redact_text(self, s: str) -> tuple[str, int]:
         spans = self._spans(s)
@@ -885,6 +921,7 @@ class Redactor:
             self.check_deadline()
             s, n = _ID_ESCAPED.subn(lambda m: m.group(1) + '\\"' + ID + '\\"', s)
             total += n
+            self.check_deadline()
             s, n = _ID_PLAIN.subn(lambda m: m.group(1) + '"' + ID + '"', s)
             total += n
         return s, total
@@ -1106,6 +1143,16 @@ class _Shown:
         return self.paths[rel]
 
 
+def _newlines(segment: str) -> list[int]:
+    """The offsets of every newline in ``segment``, in one pass."""
+    found: list[int] = []
+    at = segment.find("\n")
+    while at >= 0:
+        found.append(at)
+        at = segment.find("\n", at + 1)
+    return found
+
+
 def _scan_hits(root: Path, redactor: Redactor) -> list[_Hit]:
     hits: list[_Hit] = []
     shown = _Shown(redactor)
@@ -1114,13 +1161,18 @@ def _scan_hits(root: Path, redactor: Redactor) -> list[_Hit]:
         line = 1
         with open(path, "rb") as source:
             for segment in redactor.segments(source):
+                newlines: list[int] | None = None  # built once per segment, at its first hit
                 for kind, offset, text in redactor.matches(segment):
-                    number = line + segment.count("\n", 0, offset)
+                    if newlines is None:
+                        newlines = _newlines(segment)
+                    number = line + bisect_right(newlines, offset - 1)
                     finding = _finding(shown(rel), number, kind, text)
                     hits.append(_Hit(finding, rel, (text,), (number, number)))
                     if len(hits) > MAX_SCAN_HITS:
                         raise ScrubCapError(f"a scan found more than {MAX_SCAN_HITS} hits")
-                line += segment.count("\n")
+                    if len(hits) % 256 == 0:  # one window can hold thousands of hits
+                        redactor.check_deadline()
+                line += len(newlines) if newlines is not None else segment.count("\n")
     hits += _name_hits(root, redactor, shown)
     hits += _gitleaks_hits(root, redactor)
     if len(hits) > MAX_SCAN_HITS:
@@ -1163,6 +1215,117 @@ def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
     return [hit.finding for hit in _gitleaks_hits(root, redactor)]
 
 
+# gitleaks keeps every finding in memory until it writes its report, so agent-written text of
+# one key-shaped line per 21 bytes grows it by about 250 bytes per byte scanned (8 MiB: 2.1 GB),
+# and its JSON report by 50 (433 MB, 2.2 GB once parsed). macOS refuses RLIMIT_AS and
+# RLIMIT_DATA (setrlimit fails with EINVAL), so gitleaks' memory is watched instead, every
+# 10 ms, and it is stopped past GITLEAKS_MAX_BYTES. Its report goes to a private file, is never
+# read past MAX_GITLEAKS_REPORT_BYTES, and is parsed only if it is within that cap.
+GITLEAKS_MAX_BYTES = 512 << 20
+MAX_GITLEAKS_REPORT_BYTES = 16 << 20
+_GITLEAKS_POLL_S = 0.01
+
+
+class GitleaksMemoryError(RedactionLimitError):
+    """gitleaks went over ``GITLEAKS_MAX_BYTES`` of memory and was stopped."""
+
+    code = "gitleaks_memory_capped"
+
+
+class GitleaksKilledError(RedactionLimitError):
+    """gitleaks was killed by a signal (the system's memory killer, for one)."""
+
+    code = "gitleaks_killed"
+
+
+class _RusageInfo(ctypes.Structure):
+    """``struct rusage_info_v0`` of macOS's ``proc_pid_rusage``."""
+
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [
+        (name, ctypes.c_uint64)
+        for name in (
+            "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups", "pageins",
+            "wired_size", "resident_size", "phys_footprint", "proc_start_abstime",
+            "proc_exit_abstime",
+        )
+    ]  # fmt: skip
+
+
+_libproc: Any = None
+
+
+def _memory_of(pid: int) -> int | None:
+    """A running child's memory in bytes, or None if it cannot be read. macOS: the larger of
+    its resident size and its footprint (compressed pages leave the first, not the second);
+    Linux: its resident size."""
+    global _libproc
+    if sys.platform == "darwin":
+        if _libproc is None:
+            _libproc = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
+        info = _RusageInfo()
+        if _libproc.proc_pid_rusage(pid, 0, ctypes.byref(info)) != 0:
+            return None
+        return max(int(info.resident_size), int(info.phys_footprint))
+    try:
+        with open(f"/proc/{pid}/statm", "rb") as statm:
+            return int(statm.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _watch_gitleaks(argv: list[str], report: BinaryIO, deadline: float | None) -> None:
+    """Run gitleaks with its report going to ``report``, stopping it past the time budget
+    (``deadline``, else ``_GITLEAKS_TIMEOUT_S``), past ``GITLEAKS_MAX_BYTES`` of memory, or once
+    its report is over ``MAX_GITLEAKS_REPORT_BYTES``. Its stderr is dropped (unbounded)."""
+    budgeted = deadline is not None and deadline - time.monotonic() < _GITLEAKS_TIMEOUT_S
+    stop_at = (
+        deadline if budgeted and deadline is not None else time.monotonic() + _GITLEAKS_TIMEOUT_S
+    )
+    child = subprocess.Popen(
+        argv, stdin=subprocess.DEVNULL, stdout=report, stderr=subprocess.DEVNULL
+    )
+    try:
+        while True:
+            try:
+                code = child.wait(timeout=_GITLEAKS_POLL_S)
+                break
+            except subprocess.TimeoutExpired:
+                pass
+            if os.fstat(report.fileno()).st_size > MAX_GITLEAKS_REPORT_BYTES:
+                raise ScrubCapError(
+                    f"gitleaks wrote a report over {MAX_GITLEAKS_REPORT_BYTES} bytes"
+                )
+            used = _memory_of(child.pid)
+            if used is None and child.poll() is None:
+                raise RuntimeError("gitleaks' memory could not be read")
+            if used is not None and used > GITLEAKS_MAX_BYTES:
+                raise GitleaksMemoryError(
+                    f"gitleaks went over {GITLEAKS_MAX_BYTES} bytes of memory and was stopped"
+                )
+            if time.monotonic() > stop_at:
+                if budgeted:
+                    raise RedactionBudgetError("gitleaks ran past the time budget")
+                raise subprocess.TimeoutExpired(argv, _GITLEAKS_TIMEOUT_S)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+    if code < 0:
+        raise GitleaksKilledError(f"gitleaks was killed by signal {-code}")
+    if code != 0:
+        raise RuntimeError(f"gitleaks failed with exit code {code}")
+
+
+def _read_report(report: BinaryIO) -> bytes:
+    """gitleaks' report from its start, never more than ``MAX_GITLEAKS_REPORT_BYTES`` of it read:
+    past that, ScrubCapError."""
+    report.seek(0)
+    data = report.read(MAX_GITLEAKS_REPORT_BYTES + 1)
+    if len(data) > MAX_GITLEAKS_REPORT_BYTES:
+        raise ScrubCapError(f"gitleaks wrote a report over {MAX_GITLEAKS_REPORT_BYTES} bytes")
+    return data
+
+
 def _gitleaks_hits(root: Path, redactor: Redactor, shown: _Shown | None = None) -> list[_Hit]:
     binary = shutil.which("gitleaks")
     if binary is None:
@@ -1176,53 +1339,38 @@ def _gitleaks_hits(root: Path, redactor: Redactor, shown: _Shown | None = None) 
     moved = os.path.lexists(ignore_file) and not (
         ignore_file.is_dir() and not ignore_file.is_symlink()
     )
-    # The JSON report goes to stdout, unredacted, so each finding's secret can be hashed (and
-    # redacted in place by ``scrub_tree``) in memory; it is never written to disk or logged.
-    timeout: float = _GITLEAKS_TIMEOUT_S
-    if redactor.deadline is not None:
-        redactor.check_deadline()
-        timeout = min(timeout, redactor.deadline - time.monotonic())
+    redactor.check_deadline()
+    # The JSON report is unredacted, so each finding's secret can be hashed (and redacted in
+    # place by ``scrub_tree``): it goes to a file only this user can read, in a private
+    # temporary folder, is read once and is deleted with the folder; it is never logged.
     with tempfile.TemporaryDirectory() as tmp:
         empty = Path(tmp) / "no-ignore-file"
         empty.mkdir()
-        if moved:
-            os.rename(ignore_file, hidden)
-        try:
-            result = subprocess.run(
-                [
-                    binary,
-                    "dir",
-                    str(root),
-                    "--no-banner",
-                    "--ignore-gitleaks-allow",
-                    "--gitleaks-ignore-path",
-                    str(empty),
-                    "-c",
-                    str(gitleaks_config()),
-                    "--report-format",
-                    "json",
-                    "--report-path",
-                    "-",
-                    "--exit-code",
-                    "0",
-                ],
-                capture_output=True,
-                timeout=max(timeout, 0.001),
-            )
-        except subprocess.TimeoutExpired:
-            if timeout < _GITLEAKS_TIMEOUT_S:
-                raise RedactionBudgetError("gitleaks ran past the time budget") from None
-            raise
-        finally:
+        report_path = Path(tmp) / "report.json"
+        argv = [
+            binary, "dir", str(root), "--no-banner", "--ignore-gitleaks-allow",
+            "--gitleaks-ignore-path", str(empty), "-c", str(gitleaks_config()),
+            "--report-format", "json", "--report-path", "-", "--exit-code", "0",
+        ]  # fmt: skip
+        fd = os.open(report_path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w+b") as report:
             if moved:
-                os.rename(hidden, ignore_file)
-    if result.returncode != 0:
-        raise RuntimeError(f"gitleaks failed with exit code {result.returncode}")
+                os.rename(ignore_file, hidden)
+            try:
+                _watch_gitleaks(argv, report, redactor.deadline)
+            finally:
+                if moved:
+                    os.rename(hidden, ignore_file)
+            data = _read_report(report)
+    redactor.check_deadline()
     try:
-        entries = json.loads(result.stdout or b"[]")
+        entries = json.loads(data or b"[]")
     except ValueError:
         raise RuntimeError("gitleaks wrote an unreadable report") from None
-    del result
+    del data
+    redactor.check_deadline()
+    if not isinstance(entries, list):
+        raise RuntimeError("gitleaks wrote an unreadable report")
     if len(entries) > MAX_SCAN_HITS:
         raise ScrubCapError(f"gitleaks found more than {MAX_SCAN_HITS} hits")
     shown = shown or _Shown(redactor)
@@ -1251,6 +1399,82 @@ def _gitleaks_hits(root: Path, redactor: Redactor, shown: _Shown | None = None) 
         found.append(_Hit(finding, file.as_posix(), values, (start, end)))
     del entries
     return found
+
+
+# The proxy log is written on the host, but the agent chooses the host names in it: the proxy
+# logs them lower-cased, clipped and JSON-escaped, so a credential an agent put in one (to send
+# it out by DNS or in a CONNECT line) is in no form the redactor matches. The log is checked
+# against the injected credentials only (never a value the agent could choose), ASCII case
+# folded and every byte but a letter or digit dropped, for the forms a host name can carry:
+# the value, its 24-character prefix, base64, hex (dotted into labels or not) and base32, of
+# the value and of its prefix (a long host is clipped).
+_SQUASH_DROP = bytes(b for b in range(256) if not chr(b).isascii() or not chr(b).isalnum())
+_SQUASH_FOLD = bytes.maketrans(string.ascii_uppercase.encode(), string.ascii_lowercase.encode())
+_MIN_LEAK = 12  # letters and digits
+_LEAK_CHUNK = 4 << 20
+
+
+def _squash(data: bytes) -> bytes:
+    return data.translate(_SQUASH_FOLD, _SQUASH_DROP)
+
+
+def _base32_forms(raw: bytes) -> set[str]:
+    full = base64.b32encode(raw).decode("ascii")
+    forms = {full, full.rstrip("=")}
+    # The secret inside a longer blob, at each of the five byte alignments.
+    for shift in range(5):
+        encoded = base64.b32encode(b"\0" * shift + raw).decode("ascii")
+        first = 1 if shift else 0
+        last = (shift + len(raw)) // 5
+        core = encoded[first * 8 : last * 8]
+        if len(core) >= _MIN_CORE:
+            forms.add(core)
+    return forms
+
+
+def _leak_needles(secrets: Sequence[bytes]) -> list[bytes]:
+    """The squashed forms of ``secrets`` a log is searched for, none inside another (if the
+    longer one is there, so is the shorter)."""
+    needles: set[bytes] = set()
+    for secret in dict.fromkeys(s for s in secrets if s):
+        text = secret.decode(_ENC, _ERRORS)
+        sources = [secret]
+        if _leaf_like(text) and len(text) > _PREFIX:
+            sources.append(text[:_PREFIX].encode(_ENC, _ERRORS))
+        for source in sources:
+            exact, tolerant, prefixes = _forms(source)
+            for form in exact | tolerant | prefixes | _base32_forms(source):
+                squashed = _squash(form.encode(_ENC, _ERRORS))
+                if len(squashed) >= _MIN_LEAK:
+                    needles.add(squashed)
+    kept: list[bytes] = []
+    for needle in sorted(needles, key=lambda n: (len(n), n)):
+        if not any(shorter in needle for shorter in kept):
+            kept.append(needle)
+    return kept
+
+
+def log_holds_secret(path: Path, secrets: Sequence[bytes], *, max_bytes: int) -> bool:
+    """Whether the first ``max_bytes`` of the log at ``path`` hold a form of ``secrets`` in any
+    case, separators ignored (see above). Streamed in 4 MiB reads, one ``bytes`` search per
+    needle (at most a few dozen, from the injected credentials): linear in the log."""
+    needles = _leak_needles(secrets)
+    if not needles:
+        return False
+    overlap = max(len(n) for n in needles) - 1
+    tail = b""
+    left = max_bytes
+    with open(path, "rb") as source:
+        while left > 0:
+            data = source.read(min(_LEAK_CHUNK, left))
+            if not data:
+                break
+            left -= len(data)
+            window = tail + _squash(data)
+            if any(needle in window for needle in needles):
+                return True
+            tail = window[len(window) - overlap :] if overlap else b""
+    return False
 
 
 _SCRUB_ROUNDS = 4  # matched values, gitleaks' whole match, reported lines, a stub file

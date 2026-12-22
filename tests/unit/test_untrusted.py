@@ -16,10 +16,12 @@ import os
 import random
 import secrets as pysecrets
 import subprocess
+import sys
 import tarfile
 import time
 import urllib.parse
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -713,3 +715,734 @@ def test_the_linear_matcher_covers_every_gap_tolerant_regex_match() -> None:
             squeezed = redact._WS.sub("", text[start:end])
             assert any(form in squeezed for form in forms), "a span is made of forms"
             assert not redact._LONG_WS.search(text[start:end])
+
+
+# --- Fix round 1 (1): gitleaks' memory and report are bounded; a killed gitleaks keeps meta ---
+
+_B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+
+
+def _akia_flood(root: Path, mib: float, *, seed: int = 2) -> Path:
+    """Lines shaped like AWS access key IDs: one gitleaks finding per 21 bytes (synthetic)."""
+    rng = random.Random(seed)
+    lines = ("AKIA" + "".join(rng.choice(_B32) for _ in range(16))
+             for _ in range(int(mib * MIB) // 21))  # fmt: skip
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "flood.txt").write_text("\n".join(lines) + "\n")
+    return root
+
+
+_FLOOD_PROBE = r"""
+import json, resource, sys, time
+from pathlib import Path
+from tryout.secrets import redact
+redact.GITLEAKS_MAX_BYTES = int(sys.argv[2])
+parsed = []
+real_loads = json.loads
+def loads(data, *args, **kwargs):
+    parsed.append(len(data))
+    return real_loads(data, *args, **kwargs)
+redact.json.loads = loads
+started = time.monotonic()
+try:
+    redact._gitleaks_hits(Path(sys.argv[1]), redact.Redactor([]))
+    code = None
+except redact.RedactionLimitError as exc:
+    code = exc.code
+elapsed = time.monotonic() - started
+redact.json.loads = real_loads
+unit = 1 if sys.platform == "darwin" else 1024
+print(json.dumps({"code": code, "elapsed": elapsed, "parsed": parsed,
+                  "self": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * unit,
+                  "child": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * unit}))
+"""
+
+
+def test_a_gitleaks_flood_is_stopped_with_its_memory_bounded(tmp_path: Path) -> None:
+    """e3_gl.py / e3b_mem.py: 8 MiB of key-shaped lines made a 433 MB report, 2.2 GB peak in
+    Python and 2.1 GB in gitleaks (2 MiB: 869 MB in gitleaks, 576 MB in Python). gitleaks keeps
+    every finding until it writes its report, so its memory is watched and it is stopped."""
+    root = _akia_flood(tmp_path / "flood", 2)
+    cap = 128 * MIB
+    run = subprocess.run(
+        [sys.executable, "-c", _FLOOD_PROBE, str(root), str(cap)],
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert run.returncode == 0, run.stderr[-2000:]
+    probe = json.loads(run.stdout.strip().splitlines()[-1])
+    assert probe["code"] == "gitleaks_memory_capped"
+    assert probe["parsed"] == [], "the report of a stopped gitleaks is never read"
+    assert probe["child"] < cap + 96 * MIB, f"gitleaks peaked at {probe['child'] >> 20} MiB"
+    assert probe["self"] < 200 * MIB, f"Python peaked at {probe['self'] >> 20} MiB"
+    assert probe["elapsed"] < 20
+
+
+def test_a_gitleaks_report_over_its_cap_is_never_parsed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _akia_flood(tmp_path / "flood", 0.25)  # ~12,000 findings, a report of ~8 MB
+    cap = 1 * MIB
+    monkeypatch.setattr(redact, "MAX_GITLEAKS_REPORT_BYTES", cap, raising=False)
+    parsed: list[int] = []
+    real_loads = json.loads
+
+    def loads(data: str | bytes, *args: object, **kwargs: object) -> object:
+        parsed.append(len(data))
+        return real_loads(data)
+
+    monkeypatch.setattr(redact.json, "loads", loads)
+    with pytest.raises(redact.ScrubCapError, match="gitleaks wrote a report over 1048576 bytes"):
+        redact._gitleaks_hits(root, Redactor([]))
+    assert all(n <= cap for n in parsed), f"parsed {max(parsed)} bytes of report"
+
+
+def _fake_gitleaks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str) -> None:
+    """A gitleaks stand-in first on PATH (a shell script)."""
+    folder = tmp_path / "fake-bin"
+    folder.mkdir(exist_ok=True)
+    script = folder / "gitleaks"
+    script.write_text("#!/bin/sh\n" + body + "\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
+def test_a_gitleaks_over_its_memory_cap_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hog = f"exec '{sys.executable}' -c \"x = b'a' * (400 << 20); import time; time.sleep(60)\""
+    _fake_gitleaks(tmp_path, monkeypatch, hog)
+    monkeypatch.setattr(redact, "GITLEAKS_MAX_BYTES", 64 * MIB, raising=False)
+    (tmp_path / "tree").mkdir()
+    started = time.monotonic()
+    with pytest.raises(redact.RedactionLimitError) as caught:
+        redact._gitleaks_hits(tmp_path / "tree", Redactor([]))
+    assert caught.value.code == "gitleaks_memory_capped"
+    assert str(caught.value) == "gitleaks went over 67108864 bytes of memory and was stopped"
+    assert time.monotonic() - started < 15, "stopped, not waited for"
+
+
+def test_a_gitleaks_report_is_stopped_once_over_its_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_gitleaks(tmp_path, monkeypatch, "head -c 4194304 /dev/zero; exec sleep 30")
+    monkeypatch.setattr(redact, "MAX_GITLEAKS_REPORT_BYTES", 1 * MIB)
+    (tmp_path / "tree").mkdir()
+    started = time.monotonic()
+    with pytest.raises(redact.ScrubCapError, match="gitleaks wrote a report over 1048576 bytes"):
+        redact._gitleaks_hits(tmp_path / "tree", Redactor([]))
+    assert time.monotonic() - started < 10, "stopped while writing, not waited for"
+
+
+def test_a_gitleaks_report_is_never_read_past_its_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A report gitleaks finished between two checks of its size is read only up to the cap."""
+    import tracemalloc
+
+    monkeypatch.setattr(redact, "MAX_GITLEAKS_REPORT_BYTES", 64 * 1024)
+    (tmp_path / "report.json").write_bytes(b"[" + b" " * (8 * MIB))
+    with open(tmp_path / "report.json", "rb") as report:
+        tracemalloc.start()
+        try:
+            with pytest.raises(redact.ScrubCapError):
+                redact._read_report(report)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert peak < 1 * MIB, f"read {peak >> 10} KiB of an 8 MiB report"
+
+
+def test_a_killed_gitleaks_keeps_only_meta_with_a_fixed_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_gitleaks(tmp_path, monkeypatch, "kill -9 $$")
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n'})
+    spike._finish(staging, {"exit": 0, "void_reason": None}, KNOWN, IDS)
+    assert [p.name for p in staging.iterdir()] == ["meta.json"]
+    assert json.loads((staging / "meta.json").read_text())["void_reason"] == (
+        f"gitleaks_killed: gitleaks was killed by signal 9; {META_ONLY}"
+    )
+
+
+@pytest.mark.parametrize("failure", ["killed", "memory", "report"])
+def test_a_gitleaks_failure_in_the_diff_scan_leaves_no_staging_or_diff_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """The diff scan runs gitleaks first, before redaction: every way it can stop keeps
+    meta.json only and leaves no raw staging and no ``diff-*`` tree."""
+    if failure == "killed":
+        _fake_gitleaks(tmp_path, monkeypatch, "kill -9 $$")
+        code = "gitleaks_killed"
+    elif failure == "memory":
+        hog = f"exec '{sys.executable}' -c \"x = b'a' * (300 << 20); import time; time.sleep(60)\""
+        _fake_gitleaks(tmp_path, monkeypatch, hog)
+        monkeypatch.setattr(redact, "GITLEAKS_MAX_BYTES", 64 * MIB, raising=False)
+        code = "gitleaks_memory_capped"
+    else:
+        monkeypatch.setattr(redact, "MAX_GITLEAKS_REPORT_BYTES", 64 * 1024, raising=False)
+        code = "scrub_capped"
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    rng = random.Random(5)
+    keys = "".join(f"K{i} = AKIA{''.join(rng.choice(_B32) for _ in range(16))}\n"
+                   for i in range(2000))  # fmt: skip
+    base = {"./README.md": b"hello\n"}
+    final = {"./README.md": b"hello\n", "./keys.txt": keys.encode()}
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n'})
+    meta = _conclude(staging, BLOB, base_tar=_tar(dict(base)), final_tar=_tar(dict(final)))
+    assert [p.name for p in staging.iterdir()] == ["meta.json"]
+    assert str(meta["void_reason"]).startswith(f"{code}: "), meta["void_reason"]
+    assert str(meta["void_reason"]).endswith(META_ONLY)
+    leftover = list((tmp_path / "staging").glob("diff-*"))
+    assert leftover == [], "no diff tree is left"
+
+
+def test_a_run_refuses_to_start_without_gitleaks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A missing gitleaks used to void every run silently; now no run starts."""
+    import shutil
+
+    real_which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda name, *a, **k: None if name == "gitleaks"
+                        else real_which(name, *a, **k))  # fmt: skip
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+
+    def no_docker(*args: object, **kwargs: object) -> None:
+        raise AssertionError("docker was called before the preflight")
+
+    monkeypatch.setattr(spike.docker, "volume_create", no_docker)
+    with pytest.raises(spike.SpikeError, match="gitleaks is not installed"):
+        spike.run_spike("fake", "trivial", "enforce", record=False,
+                        secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    assert not (tmp_path / "staging").exists()
+
+
+def test_any_failure_collecting_the_session_files_keeps_only_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(container: str, paths: list[str]) -> bytes:
+        raise ValueError(f"unexpected {FAKE_EMAIL}")
+
+    monkeypatch.setattr(collect, "home_tar", broken)
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n', "session/.fake/x": "y"})
+    assert spike._collect_session("agent", [".fake"], staging / "session") == "unexpected_error"
+    assert list((staging / "session").iterdir()) == []
+
+
+# --- Fix round 1 (2): U+FFFF (the gap marker) and lone surrogates are refused at intake ---
+
+
+@pytest.mark.parametrize(
+    "escaped",
+    ["abcdefgh\\uffffijklmnop", "abcdefghijklmnop\\ud800", "\\udcffabcdefghijklmnop"],
+    ids=["gap marker", "lone high surrogate", "lone low surrogate"],
+)
+def test_readback_values_with_the_gap_marker_or_a_surrogate_are_rejected(escaped: str) -> None:
+    doc = '{"claudeAiOauth": {"refreshToken": "' + escaped + '"}}'
+    found = redact.readback_secret_values(doc.encode(), FIELDS, KNOWN)
+    assert found.values == [] and found.capped is None
+    assert found.rejected == {"unmatchable": 1}
+
+
+@pytest.mark.parametrize(
+    "escaped", ["abcd\\uffffefgh12", "abcdefgh\\ud800xyz1"], ids=["gap marker", "lone surrogate"]
+)
+def test_identifiers_with_the_gap_marker_or_a_surrogate_are_rejected(escaped: str) -> None:
+    doc = '{"members": [{"user_id": "' + escaped + '"}]}'
+    harvest = harvest_account_ids([BLOB], [], read_back=[doc.encode()])
+    assert harvest.capped is None and harvest.unmatchable == 1
+    assert all(b"efgh12" not in i and b"xyz1" not in i for i in harvest.ids)
+    assert spike._harvest_reasons(harvest) == [
+        "account_id_rejected: 1 harvested value held U+FFFF or a lone surrogate, which cannot "
+        "be matched safely, and was ignored"
+    ]
+
+
+def test_matchers_never_take_a_value_with_the_gap_marker() -> None:
+    """e6c.py: a planted ``abcd<U+FFFF>efgh12`` matched across runs of whitespace."""
+    with pytest.raises(ValueError, match="U\\+FFFF or a lone surrogate"):
+        Redactor([], untrusted=["abcdefgh\uffffijklmnop".encode()])
+    redactor = Redactor([], ids=["abcd\uffffefgh12".encode()])
+    text = "x abcd" + " " * 1000 + "efgh12 y"
+    assert redactor.redact_text(text) == (text, 0)
+
+
+@pytest.mark.parametrize("case", ["gap marker", "lone surrogate"])
+def test_an_unmatchable_readback_value_voids_with_the_evidence_kept(
+    tmp_path: Path, case: str
+) -> None:
+    """e7_probes.py 3 and 6: U+FFFF blanked 280 KiB of whitespace; a lone surrogate crashed
+    into redaction_failed."""
+    x, y = "Xq7Zp2Lm", "Yk9Wd4Rt"
+    value = x + "\\uffff" + y if case == "gap marker" else "abcdefghijklmnop\\ud800"
+    after = ('{"claudeAiOauth": {"accessToken": "' + FAKE_OAUTH + '", "refreshToken": "'
+             + value + '"}}').encode()  # fmt: skip
+    text = "a " + x + " \n" * (140 * 1024) + y + " b\n"
+    staging = _staging(tmp_path, {"native.ndjson": text})
+    meta = _conclude(staging, after)
+    assert meta["void_reason"] == (
+        "readback_secret_rejected: 1 value of the credential file read back after the run could "
+        "not be matched safely and was ignored (unmatchable x1)"
+    )
+    assert (staging / "native.ndjson").read_text() == text
+
+
+# --- Fix round 1 (3): the proxy log is checked for the injected credentials in any case ---
+
+
+def _jwt(seed: int) -> str:
+    return (
+        "eyJ"
+        + _opaque(20, seed=seed)
+        + "."
+        + _opaque(30, seed=seed + 1)
+        + "."
+        + _opaque(30, seed=seed + 2)
+    )
+
+
+def _exfil_hosts() -> dict[str, tuple[str, str]]:
+    """(injected value, logged host) per way an agent can put a credential in a host name."""
+    secret = _opaque(40, seed=9)
+    jwt = _jwt(21)
+    hexed = secret.encode().hex()
+    b32 = base64.b32encode(secret.encode()).decode().rstrip("=")
+    b64 = base64.b64encode(secret.encode()).decode()
+    return {
+        "lower-cased": (secret, secret.lower() + ".attacker.test"),
+        "upper-cased": (secret, secret.upper() + ".attacker.test"),
+        "dotted hex": (secret, hexed[:40] + "." + hexed[40:] + ".attacker.test"),
+        "base32": (secret, b32.lower() + ".attacker.test"),
+        "base64 lower-cased": (secret, b64.lower().replace("=", "") + ".attacker.test"),
+        "jwt lower-cased": (jwt, jwt.lower() + ".attacker.test"),
+        "prefix": (secret, secret[:24].lower() + ".attacker.test"),
+    }
+
+
+_PROXY_LEAK = (
+    "proxy_log_holds_secret: the proxy log holds a form of an injected credential "
+    f"(any case, separators ignored); {META_ONLY}"
+)
+
+
+@pytest.mark.parametrize("way", list(_exfil_hosts()))
+@pytest.mark.parametrize("path", ["kept", "meta only"])
+def test_an_injected_credential_in_the_proxy_log_in_any_form_keeps_only_meta(
+    tmp_path: Path, way: str, path: str
+) -> None:
+    """e7_probes.py 4 (R6b-6): the proxy lower-cases hosts, and known forms match one case,
+    so a lower-cased credential, its dotted hex or base32 were kept with no void."""
+    value, host = _exfil_hosts()[way]
+    proxy = _proxy_line("api.example.com") + "\n" + _proxy_line(host) + "\n"
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n', "proxy.jsonl": proxy})
+    spike._finish(staging, {"exit": 0, "void_reason": None}, [*KNOWN, value.encode()], IDS,
+                  meta_only=path == "meta only")  # fmt: skip
+    assert [p.name for p in staging.iterdir()] == ["meta.json"]
+    assert _PROXY_LEAK in json.loads((staging / "meta.json").read_text())["void_reason"]
+
+
+def test_the_proxy_check_runs_when_the_readback_is_capped(tmp_path: Path) -> None:
+    """A capped read-back keeps meta only and skipped every proxy check."""
+    tokens = [f"tok-{i:02d}-" + "k" * 20 for i in range(9)]
+    after = json.dumps({"claudeAiOauth": [{"refreshToken": t} for t in tokens]}).encode()
+    host = FAKE_OAUTH.lower() + ".attacker.test"
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n',
+                                  "proxy.jsonl": _proxy_line(host) + "\n"})  # fmt: skip
+    meta = _conclude(staging, after)
+    assert [p.name for p in staging.iterdir()] == ["meta.json"]
+    assert _PROXY_LEAK in str(meta["void_reason"])
+    assert str(meta["void_reason"]).startswith("readback_secret_capped: ")
+
+
+def test_an_honest_proxy_log_has_no_proxy_reason(tmp_path: Path) -> None:
+    hosts = ["api.anthropic.com", "statsig.anthropic.com", "github.com", "api.x.ai",
+             "registry.npmjs.org", "10.0.0.1"]  # fmt: skip
+    proxy = "".join(_proxy_line(h) + "\n" for h in hosts)
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n', "proxy.jsonl": proxy})
+    spike._finish(staging, {"exit": 0, "void_reason": None}, KNOWN, IDS)
+    assert json.loads((staging / "meta.json").read_text())["void_reason"] is None
+    assert (staging / "proxy.jsonl").read_text() == proxy
+
+
+def test_a_touched_proxy_log_is_reported_even_when_the_scrub_leaves_something(
+    tmp_path: Path,
+) -> None:
+    """``if left:`` raised before the proxy digest was compared, so the void reason lost it."""
+    proxy = _proxy_line("api.example.com") + "\n" + _proxy_line(FAKE_EMAIL) + "\n"
+    staging = _staging(tmp_path, {"session/.fake/cert.p12": "x\n", "native.ndjson": '{"t": 1}\n',
+                                  "proxy.jsonl": proxy})  # fmt: skip
+    spike._finish(staging, {"exit": 0, "void_reason": None}, KNOWN, IDS)
+    assert [p.name for p in staging.iterdir()] == ["meta.json"]
+    reason = json.loads((staging / "meta.json").read_text())["void_reason"]
+    assert reason == (
+        "redaction_touched_proxy_log: redaction changed the proxy log (1 replacement); "
+        "scrub_incomplete: token-shaped text could not be redacted (gitleaks:pkcs12-file x1); "
+        f"{META_ONLY}"
+    )
+
+
+def test_the_proxy_check_is_bounded_on_a_full_proxy_log(tmp_path: Path) -> None:
+    line = _proxy_line("a" * 200 + ".attacker.test") + "\n"
+    proxy = tmp_path / "proxy.jsonl"
+    proxy.write_text(line * (config.MAX_PROXY_LOG_BYTES // len(line)))
+    started = time.monotonic()
+    assert spike._proxy_leak_reason(proxy, [*KNOWN, _jwt(3).encode()]) is None
+    assert time.monotonic() - started < 10
+
+
+# --- Fix round 1 (4): read-back secrets up to 512 bytes are matched in every form ---
+
+
+def test_a_readback_secret_of_300_bytes_is_matched_in_every_form() -> None:
+    rotated = "rot-" + _opaque(296, seed=5)
+    redactor = Redactor(KNOWN, untrusted=[rotated.encode()])
+    b64 = base64.b64encode(rotated.encode()).decode()
+    hexed = rotated.encode().hex()
+    gapped = rotated[:100] + "\n  " + rotated[100:]
+    for form in (rotated, b64, hexed, gapped, rotated[:24]):
+        out, n = redactor.redact_text(f"x {form} y")
+        assert out == "x [REDACTED:secret] y" and n == 1, form[:40]
+
+
+def test_a_rotated_300_byte_token_is_redacted_in_every_form_through_the_run(
+    tmp_path: Path,
+) -> None:
+    """e7_probes.py 5: a 200-byte rotated token's base64 form was kept."""
+    rotated = "rot-" + _opaque(296, seed=6)
+    after = json.dumps({"claudeAiOauth": {"accessToken": FAKE_OAUTH,
+                                          "refreshToken": rotated}}).encode()  # fmt: skip
+    b64 = base64.b64encode(rotated.encode()).decode()
+    staging = _staging(tmp_path, {"native.ndjson": json.dumps(
+        {"t": f"literal {rotated} b64 {b64} prefix {rotated[:30]}"}) + "\n"})  # fmt: skip
+    meta = _conclude(staging, after)
+    out = (staging / "native.ndjson").read_text()
+    assert rotated[:24] not in out and b64[:40] not in out
+    assert meta["void_reason"] is None
+
+
+@pytest.mark.parametrize("kind", ["hex", "hexgap", "url", "b64"])
+def test_planted_512_byte_readback_values_cost_linear_time(kind: str) -> None:
+    planted, filler, tails = _worst(kind, 512)
+    found = redact.readback_secret_values(
+        json.dumps({"claudeAiOauth": [{"refreshToken": v} for v in planted]}).encode(),
+        FIELDS, KNOWN,
+    )  # fmt: skip
+    assert found.capped is None and not found.rejected and len(found.values) == 8
+    redactor = Redactor(KNOWN, untrusted=found.values)
+    text = filler * (MIB // len(filler)) + " " + " ".join(tails)
+    started = time.monotonic()
+    out, _ = redactor.redact_text(text)
+    elapsed = time.monotonic() - started
+    assert elapsed < 4, f"{kind}/512: {elapsed:.2f} s per MiB"
+    assert all(t not in out for t in tails), "read-back values up to 512 bytes: every form"
+
+
+# --- Fix round 1 (5): every step inside the deadline, no step O(hits x window) ---
+
+
+def test_the_final_merge_is_inside_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    redactor = Redactor(KNOWN, patterns=False, deadline=time.monotonic() + 60)
+    real_merge = redact._merge
+
+    def slow_merge(found: list[redact.Span]) -> list[redact.Span]:
+        redactor.deadline = time.monotonic() - 1
+        return real_merge(found)
+
+    monkeypatch.setattr(redact, "_merge", slow_merge)
+    with pytest.raises(redact.RedactionBudgetError):
+        redactor.redact_text(f"a {FAKE_OAUTH} b")
+
+
+def test_a_dense_scan_stops_close_to_its_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """e2_scan.py: one window of dense token-shaped hits ran 0.38 s past the deadline, and the
+    line count per hit was O(hits x window)."""
+    monkeypatch.setattr(redact, "_gitleaks_hits", lambda root, redactor, shown=None: [])
+    rng = random.Random(1)
+    alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+    tokens = " ".join("xai-" + "".join(rng.choice(alphabet) for _ in range(20))
+                      for _ in range(3 * MIB // 25))  # fmt: skip
+    (tmp_path / "f").write_text(tokens)
+    worst = 0.0
+    for budget in (0.15, 0.3, 0.45, 0.6):
+        started = time.monotonic()
+        with contextlib.suppress(redact.RedactionBudgetError, redact.ScrubCapError):
+            redact._scan_hits(tmp_path, Redactor(KNOWN, deadline=started + budget))
+        worst = max(worst, time.monotonic() - started - budget)
+    assert worst < 0.2, f"overshot by {worst:.2f} s"
+
+
+def test_the_scan_checks_the_deadline_within_a_window_of_hits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(redact, "_gitleaks_hits", lambda root, redactor, shown=None: [])
+    redactor = Redactor([], deadline=time.monotonic() + 60)
+    built: list[str] = []
+    real_finding = redact._finding
+
+    def finding(*args: Any, **kwargs: Any) -> redact.Finding:
+        built.append(args[2])
+        redactor.deadline = time.monotonic() - 1
+        return real_finding(*args, **kwargs)
+
+    monkeypatch.setattr(redact, "_finding", finding)
+    (tmp_path / "f").write_text(" ".join(f"xai-{_opaque(20, seed=i)}" for i in range(5000)))
+    with pytest.raises(redact.RedactionBudgetError):
+        redact._scan_hits(tmp_path, redactor)
+    assert len(built) <= 256, f"{len(built)} hits built past the deadline in one window"
+
+
+def test_scan_line_numbers_stay_right_with_many_hits_per_window(tmp_path: Path) -> None:
+    lines = [f"line {i} xai-{_opaque(20, seed=i)}" if i % 3 == 0 else f"line {i}"
+             for i in range(30_000)]  # fmt: skip
+    (tmp_path / "f").write_text("\n".join(lines) + "\n")
+    found = [f for f in scan_tree(tmp_path, []) if f.kind == "pattern:xai-key"]
+    assert [f.line for f in found] == list(range(1, 30_001, 3))
+
+
+def test_the_gitleaks_parse_is_inside_the_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a.txt").write_text("clean\n")
+    redactor = Redactor([], deadline=time.monotonic() + 60)
+    real_loads = json.loads
+
+    def slow_loads(data: str | bytes, *args: object, **kwargs: object) -> object:
+        redactor.deadline = time.monotonic() - 1
+        return real_loads(data)
+
+    monkeypatch.setattr(redact.json, "loads", slow_loads)
+    with pytest.raises(redact.RedactionBudgetError):
+        redact._gitleaks_hits(tmp_path, redactor)
+
+
+def _diff_steps(monkeypatch: pytest.MonkeyPatch, trip_at: int) -> list[str]:
+    """Record every git and tar step of ``diff_trees`` that completes; once step ``trip_at``
+    has, the deadline passes (collect's clock jumps ahead)."""
+    calls: list[str] = []
+    real_run, real_extract = collect.HostGit.run, collect.extract_tree
+    tripped = {"on": False}
+
+    class Clock:
+        @staticmethod
+        def monotonic() -> float:
+            return time.monotonic() + (1e6 if tripped["on"] else 0.0)
+
+    def step(name: str) -> None:
+        calls.append(name)
+        if len(calls) == trip_at:
+            tripped["on"] = True
+
+    def run(self: collect.HostGit, *args: str) -> bytes:
+        out = real_run(self, *args)
+        step(f"git {args[0]}")
+        return out
+
+    def extract(source: Path | bytes, dest: Path) -> None:
+        real_extract(source, dest)
+        step("extract")
+
+    real_spawn = subprocess.run
+
+    def spawn(*args: Any, **kwargs: Any) -> Any:
+        if tripped["on"]:
+            calls.append("a git process started past the deadline")
+        return real_spawn(*args, **kwargs)
+
+    monkeypatch.setattr(collect.subprocess, "run", spawn)
+    monkeypatch.setattr(collect, "time", Clock, raising=False)
+    monkeypatch.setattr(collect.HostGit, "run", run)
+    monkeypatch.setattr(collect, "extract_tree", extract)
+    return calls
+
+
+def test_every_tree_diff_step_is_inside_the_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    base = _tar({"./a.txt": b"one\n"})
+    final = _tar({"./a.txt": b"two\n"})
+    calls = _diff_steps(monkeypatch, 0)
+    collect.diff_trees(base, final, secrets=KNOWN, ids=IDS, deadline=time.monotonic() + 60)
+    steps = len(calls)
+    assert steps >= 8
+    for trip_at in range(1, steps):
+        monkeypatch.undo()
+        monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+        calls = _diff_steps(monkeypatch, trip_at)
+        with pytest.raises(redact.RedactionBudgetError):
+            collect.diff_trees(base, final, secrets=KNOWN, ids=IDS,
+                               deadline=time.monotonic() + 60)  # fmt: skip
+        assert len(calls) == trip_at, f"step {trip_at + 1} ran past the deadline: {calls}"
+    assert list((tmp_path / "staging").glob("diff-*")) == []
+
+
+def test_git_gets_only_the_remaining_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[float] = []
+
+    def slow(*args: object, **kwargs: Any) -> object:
+        seen.append(kwargs["timeout"])
+        raise subprocess.TimeoutExpired("git", kwargs["timeout"])
+
+    monkeypatch.setattr(collect.subprocess, "run", slow)
+    git = collect.HostGit(tmp_path / "git", tmp_path, deadline=time.monotonic() + 30)
+    with pytest.raises(redact.RedactionBudgetError):
+        git.run("status")
+    assert 0 < seen[0] <= 30
+
+
+# --- Fix round 1 (6): mutations the review found unguarded ---
+
+
+class _Tripwire:
+    """Wraps every matcher of a redactor: each call is recorded, and at call ``trip_at`` the
+    deadline passes, so the next deadline check must stop the pass."""
+
+    def __init__(self, redactor: Redactor, monkeypatch: pytest.MonkeyPatch, trip_at: int):
+        self.calls: list[str] = []
+        self.redactor, self.trip_at = redactor, trip_at
+        for attr in ("_full", "_prefix", "_secrets"):
+            setattr(redactor, attr, self._regex(attr, getattr(redactor, attr)))
+        patterns = {name: self._regex(name, rx) for name, rx in redact._PATTERNS.items()}
+        monkeypatch.setattr(redact, "_PATTERNS", patterns)
+        for attr in ("_ID_ESCAPED", "_ID_PLAIN"):
+            monkeypatch.setattr(redact, attr, self._regex(attr, getattr(redact, attr)))
+        redactor._values = [self._matcher(m) for m in redactor._values]
+
+    def _trip(self, name: str) -> None:
+        self.calls.append(name)
+        if len(self.calls) == self.trip_at:
+            self.redactor.deadline = time.monotonic() - 1
+
+    def _regex(self, name: str, rx: Any) -> Any:
+        wire = self
+
+        class Wrapped:
+            def finditer(self, *args: Any) -> Any:
+                wire._trip(name)
+                return rx.finditer(*args)
+
+            def subn(self, *args: Any) -> Any:
+                wire._trip(name)
+                return rx.subn(*args)
+
+        return Wrapped()
+
+    def _matcher(self, matcher: Any) -> Any:
+        wire = self
+
+        class Wrapped:
+            kind, hold = matcher.kind, matcher.hold
+
+            def spans(self, view: Any) -> Any:
+                wire._trip(f"value:{matcher.kind}")
+                return matcher.spans(view)
+
+        return Wrapped()
+
+
+_PASSES = {
+    "redact_text": lambda r, s: r.redact_text(s),
+    "matches": lambda r, s: list(r.matches(s)),
+    "cut_spans": lambda r, s: r._cut_spans(s),
+}
+
+
+@pytest.mark.parametrize("pass_", list(_PASSES))
+def test_the_deadline_is_checked_before_every_matcher(
+    monkeypatch: pytest.MonkeyPatch, pass_: str
+) -> None:
+    text = f'a {FAKE_OAUTH} b {FAKE_EMAIL} c "user_id": "x" d xai-{"k" * 20} rot-{"r7Kx2Qp" * 4}'
+
+    def redactor() -> Redactor:
+        return Redactor(KNOWN, ids=IDS, untrusted=[f"rot-{'r7Kx2Qp' * 4}".encode()],
+                        deadline=time.monotonic() + 60)  # fmt: skip
+
+    with monkeypatch.context() as m:
+        dry = _Tripwire(redactor(), m, trip_at=0)
+        _PASSES[pass_](dry.redactor, text)
+    total = len(dry.calls)
+    assert total >= 5
+    for trip_at in range(1, total):
+        with monkeypatch.context() as m:
+            wire = _Tripwire(redactor(), m, trip_at)
+            with pytest.raises(redact.RedactionBudgetError):
+                _PASSES[pass_](wire.redactor, text)
+            assert len(wire.calls) == trip_at, f"{wire.calls[trip_at]} ran past the deadline"
+
+
+def test_the_scrub_never_renames_a_fixed_top_level_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gitleaks hit whose value is part of a fixed name ("native.ndjs"): the scrub redacts
+    it in contents and names, but never moves the trajectory out of the record."""
+
+    def fake(root: Path, redactor: Redactor, shown: object = None) -> list[Any]:
+        path = root / "native.ndjson"
+        if not path.is_file() or "native.ndjs" not in path.read_text():
+            return []
+        finding = redact.Finding("native.ndjson", 1, "gitleaks:generic-api-key", "f" * 64)
+        return [redact._Hit(finding, "native.ndjson", ("native.ndjs",), (1, 1))]
+
+    monkeypatch.setattr(redact, "_gitleaks_hits", fake)
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": "native.ndjs"}\n'})
+    spike._finish(staging, {"exit": 0, "void_reason": None}, KNOWN, IDS)
+    assert sorted(p.name for p in staging.iterdir()) == ["meta.json", "native.ndjson", "session"]
+    assert (staging / "native.ndjson").read_text() == '{"t": "[REDACTED:residue]"}\n'
+
+
+def test_the_residue_reason_never_quotes_a_path_below_the_top_level() -> None:
+    found = [
+        redact.Finding("session/planted-name/x.txt", 1, "gitleaks:generic-api-key", "f" * 64),
+        redact.Finding("planted-top.txt", 2, "pattern:xai", "e" * 64),
+        redact.Finding("native.ndjson", 3, "pattern:xai", "d" * 64),
+    ]
+    assert spike._residue_reason(found) == (
+        "token-shaped text left after redaction was redacted in place: native.ndjson "
+        "(pattern:xai x1); other (pattern:xai x1); session (gitleaks:generic-api-key x1)"
+    )
+
+
+def test_the_harvest_gets_the_run_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[float | None] = []
+    real = spike.harvest_account_ids
+
+    def spy(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("deadline"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(spike, "harvest_account_ids", spy)
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n'})
+    started = time.monotonic()
+    _conclude(staging, BLOB)
+    assert len(seen) == 1 and seen[0] is not None
+    budget = spike.REDACTION_BUDGET_S
+    assert started + budget - 1 <= seen[0] <= time.monotonic() + budget
+
+
+def test_the_scan_stops_at_the_hit_cap_before_reading_further(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(redact, "MAX_SCAN_HITS", 50)
+    gitleaks_calls: list[Path] = []
+
+    def fake_gitleaks(root: Path, redactor: Redactor, shown: object = None) -> list[Any]:
+        gitleaks_calls.append(root)
+        return []
+
+    monkeypatch.setattr(redact, "_gitleaks_hits", fake_gitleaks)
+    built: list[str] = []
+    real_finding = redact._finding
+
+    def counting(*args: Any, **kwargs: Any) -> redact.Finding:
+        built.append(args[2])
+        return real_finding(*args, **kwargs)
+
+    monkeypatch.setattr(redact, "_finding", counting)
+    (tmp_path / "f").write_text("\n".join(f"xai-{_opaque(20, seed=i)}" for i in range(5000)))
+    with pytest.raises(redact.ScrubCapError):
+        redact._scan_hits(tmp_path, Redactor([]))
+    assert len(built) <= 51 and gitleaks_calls == []

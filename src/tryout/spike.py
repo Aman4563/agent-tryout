@@ -45,6 +45,7 @@ from tryout.secrets.redact import (
     RedactionLimitError,
     Redactor,
     harvest_account_ids,
+    log_holds_secret,
     readback_secret_values,
     redact_id_names,
     redact_secret_names,
@@ -238,6 +239,13 @@ def _harvest_reasons(harvest: AccountIdHarvest) -> list[str]:
             f"account_id_rejected: {n} harvested value{'s' if n > 1 else ''} could form part of "
             f"a redaction placeholder and {'were' if n > 1 else 'was'} ignored"
         )
+    if harvest.unmatchable:
+        n = harvest.unmatchable
+        reasons.append(
+            f"account_id_rejected: {n} harvested value{'s' if n > 1 else ''} held U+FFFF or a "
+            f"lone surrogate, which cannot be matched safely, and {'were' if n > 1 else 'was'} "
+            "ignored"
+        )
     return reasons
 
 
@@ -264,6 +272,26 @@ def _readback_unreadable_reason() -> str:
     return (
         "readback_unreadable: the credential file read back after the run could not be read "
         f"whole; {META_ONLY}"
+    )
+
+
+def _proxy_leak_reason(proxy: Path, known: list[bytes]) -> str | None:
+    """Why the run keeps meta.json only if the proxy log holds a form of an injected
+    credential in any case, separators ignored (``log_holds_secret``): the proxy lower-cases
+    and clips the host names an agent chooses, so the redactor cannot match them, and a
+    lower-cased hex or base32 form gives the whole credential."""
+    if not _regular(proxy):
+        return None
+    try:
+        leak = log_holds_secret(proxy, known, max_bytes=config.MAX_PROXY_LOG_BYTES)
+    except Exception as exc:
+        name = type(exc).__name__
+        return f"proxy_log_unchecked: the proxy log could not be checked ({name}); {META_ONLY}"
+    if not leak:
+        return None
+    return (
+        "proxy_log_holds_secret: the proxy log holds a form of an injected credential "
+        f"(any case, separators ignored); {META_ONLY}"
     )
 
 
@@ -315,6 +343,9 @@ def _collect_session(container: str, paths: Sequence[str], session: Path) -> str
         code = "collect_failed"
     except OSError:
         code = "extract_failed"
+    except Exception:
+        # Defence in depth: any other failure on the agent-made tree keeps meta.json only too.
+        code = "unexpected_error"
     _empty(session)
     return code
 
@@ -447,8 +478,14 @@ def _finish(
     deadline, a value left after redaction, a rename that failed, any other failure while
     redacting), every entry but meta.json is deleted (links unlinked, never followed). Only a
     known secret form of the injected credentials left after redaction (a redactor bug, since
-    redaction and the scan share one matcher) deletes the folder and raises SpikeError."""
+    redaction and the scan share one matcher) deletes the folder and raises SpikeError.
+
+    First, on every path (before anything is redacted or deleted), proxy.jsonl is checked for
+    the injected credentials in any case (``_proxy_leak_reason``): a hit keeps meta.json only."""
     reasons: list[str] = []
+    leak = _proxy_leak_reason(staging / PROXY, known)
+    if leak is not None:
+        reasons, meta_only = [leak], True
     if not meta_only:
         try:
             reasons = _redact_and_scan(
@@ -566,11 +603,14 @@ def _redact_and_scan(
         shutil.rmtree(staging)
         counts = Counter(f.kind for f in left if f.kind in KNOWN_KINDS)
         raise SpikeError(f"secret scan failed after redaction ({_tally(counts)}); output deleted")
-    if left:
-        raise _MetaOnly(_left_reason(left))
+    # Compared before anything left can end the run, so a meta-only reason never hides it.
+    proxy_reasons: list[str] = []
     if _digest(proxy) != proxy_before:
         what = f"{touched} replacement{'s' if touched > 1 else ''}" if touched else "the scrub"
-        reasons.insert(0, f"redaction_touched_proxy_log: redaction changed the proxy log ({what})")
+        proxy_reasons = [f"redaction_touched_proxy_log: redaction changed the proxy log ({what})"]
+    if left:
+        raise _MetaOnly("; ".join([*proxy_reasons, _left_reason(left)]))
+    reasons[:0] = proxy_reasons
     if found:
         reasons.append(_residue_reason(found))
     return reasons
@@ -641,7 +681,10 @@ def run_spike(
     fixtures_root: Path | None = None,
 ) -> Path:
     """Run ``cli`` once on the toy repo. Returns the fixture folder (``record``) or the
-    redacted staging folder."""
+    redacted staging folder. Refuses to start without gitleaks: every run is scanned with it,
+    so without it every run would end void."""
+    if shutil.which("gitleaks") is None:
+        raise SpikeError("gitleaks is not installed: every run is scanned with it, so none starts")
     adapter: AgentAdapter = get_adapter(cli)
     d = adapter.decision()
     if d.mode == "excluded":

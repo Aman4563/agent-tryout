@@ -24,6 +24,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import unicodedata
 from collections import Counter
 from collections.abc import Sequence
@@ -269,14 +270,32 @@ def extract_tree(source: Path | bytes, dest: Path) -> None:
         raise UnsafeTreeError(f"unreadable tree archive: {exc}", "unreadable_archive") from exc
 
 
-class HostGit:
-    """git on the host over an untrusted work tree, with the git directory kept outside it."""
+def _over_budget() -> Exception:
+    from tryout.secrets.redact import RedactionBudgetError
 
-    def __init__(self, git_dir: Path, work_tree: Path) -> None:
+    return RedactionBudgetError("the tree diff went over the redaction budget")
+
+
+def _check_deadline(deadline: float | None) -> None:
+    """Past ``deadline`` (``time.monotonic()``), RedactionBudgetError."""
+    if deadline is not None and time.monotonic() > deadline:
+        raise _over_budget()
+
+
+class HostGit:
+    """git on the host over an untrusted work tree, with the git directory kept outside it.
+    With a ``deadline``, each call starts only before it and gets only the time left."""
+
+    def __init__(self, git_dir: Path, work_tree: Path, deadline: float | None = None) -> None:
         self.git_dir = git_dir
         self.work_tree = work_tree
+        self.deadline = deadline
 
     def run(self, *args: str) -> bytes:
+        _check_deadline(self.deadline)
+        timeout = config.GIT_TIMEOUT_S
+        if self.deadline is not None:
+            timeout = max(min(timeout, self.deadline - time.monotonic()), 0.001)
         env = {
             **os.environ,
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -285,33 +304,38 @@ class HostGit:
         }
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS"):
             env.pop(key, None)
-        out = subprocess.run(
-            [
-                "git",
-                f"--git-dir={self.git_dir}",
-                f"--work-tree={self.work_tree}",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.fsmonitor=false",
-                "-c",
-                "core.untrackedCache=false",
-                "-c",
-                "core.autocrlf=false",
-                "-c",
-                "protocol.allow=never",
-                "-c",
-                "user.name=tryout",
-                "-c",
-                "user.email=tryout@localhost",
-                *args,
-            ],
-            cwd=self.work_tree,
-            env=env,
-            capture_output=True,
-            check=True,
-            timeout=config.GIT_TIMEOUT_S,
-        )
+        try:
+            out = subprocess.run(
+                [
+                    "git",
+                    f"--git-dir={self.git_dir}",
+                    f"--work-tree={self.work_tree}",
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "-c",
+                    "core.fsmonitor=false",
+                    "-c",
+                    "core.untrackedCache=false",
+                    "-c",
+                    "core.autocrlf=false",
+                    "-c",
+                    "protocol.allow=never",
+                    "-c",
+                    "user.name=tryout",
+                    "-c",
+                    "user.email=tryout@localhost",
+                    *args,
+                ],
+                cwd=self.work_tree,
+                env=env,
+                capture_output=True,
+                check=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            if self.deadline is not None and timeout < config.GIT_TIMEOUT_S:
+                raise _over_budget() from None
+            raise
         return out.stdout
 
 
@@ -469,18 +493,22 @@ def diff_trees(
 
     Raises UnsafeTreeError if either tree fails the member checks, SecretInTreeError if a
     changed file holds a secret (its message also names new identifiers, if any), and
-    AccountIdInTreeError if it holds a new account identifier but no secret. The scan raises
-    RedactionBudgetError past ``deadline`` (``time.monotonic()``).
+    AccountIdInTreeError if it holds a new account identifier but no secret. Every step (each
+    extraction, git call and the scan) starts only before ``deadline`` (``time.monotonic()``),
+    and a git call gets only the time left: past it, RedactionBudgetError. The work folder is
+    removed on every path.
     """
     config.STAGING.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=config.STAGING, prefix="diff-") as tmp:
         git_dir, tree = Path(tmp) / "git", Path(tmp) / "tree"
         tree.mkdir()
-        git = HostGit(git_dir, tree)
+        git = HostGit(git_dir, tree, deadline=deadline)
         git.run("init", "-q", "-b", "base")
+        _check_deadline(deadline)
         extract_tree(base_tar, tree)
         git.run("add", "-A", "-f")
         git.run("commit", "-q", "--allow-empty", "--no-verify", "--no-gpg-sign", "-m", "base")
+        _check_deadline(deadline)
         _empty(tree)
         extract_tree(final_tar, tree)
         # Re-hash every file: a same-size edit with the same mtime (and, on Linux, a
