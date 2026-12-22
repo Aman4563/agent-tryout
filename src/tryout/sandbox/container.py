@@ -8,7 +8,8 @@ in the docker CLI's own environment, never on an argv.
 Agent processes are signalled from a separate container that joins the agent's process
 namespace, never by a command run in the agent's own: a process the agent leaves behind can
 stop (SIGSTOP) every process of its user, and can use up the process limit, so such a command
-may freeze or fail to start.
+may freeze or fail to start. PID 1 runs as a user of its own: that kill never reaches it, so the
+agent must not be able to write its memory and live on in it.
 """
 
 from __future__ import annotations
@@ -36,7 +37,7 @@ NO_PROXY = "localhost,127.0.0.1,::1"
 NO_IPV6 = ["--sysctl", "net.ipv6.conf.all.disable_ipv6=1"]
 HARDENING = [
     "--user",
-    "1000:1000",
+    "65534:65534",  # PID 1 only; the agent runs as docker.EXEC_AS_AGENT's user
     "--read-only",
     "--tmpfs",
     f"{HOME}:rw,exec,nosuid,nodev,size=512m,uid=1000,gid=1000,mode=0700",
@@ -206,7 +207,7 @@ class AgentSandbox:
                 *env_args,
                 *mounts,
                 "-w",
-                WORKSPACE,
+                "/",
                 self.image,
                 "sleep",
                 "infinity",
@@ -238,7 +239,8 @@ class AgentSandbox:
         if not rel or path.is_absolute() or ".." in path.parts:
             raise ValueError(f"HOME file must be relative and stay inside HOME: {rel!r}")
         script = 'umask 077; mkdir -p "$(dirname "$HOME/$1")"; cat > "$HOME/$1"'
-        docker.run(["exec", "-i", self.agent, "sh", "-c", script, "_", str(path)], input=data)
+        argv = [*docker.EXEC_AS_AGENT, "-i", self.agent, "sh", "-c", script, "_", str(path)]
+        docker.run(argv, input=data)
 
     def exec_agent(
         self,
@@ -258,7 +260,7 @@ class AgentSandbox:
         (``kill_leftovers``); a cleanup that fails or stalls is recorded, never raised.
         ``wall_s`` leaves that last cleanup out.
         """
-        command = ["docker", "exec"]
+        command = ["docker", *docker.EXEC_AS_AGENT]
         if stdin is not None:
             command.append("-i")
         command += ["-w", WORKSPACE, self.agent, *argv]
@@ -418,13 +420,18 @@ class AgentSandbox:
             self.save_proxy_log(dest)
             return dest.read_text("utf-8", "replace")
 
-    def stop(self) -> bool:
-        """Remove the agent and egress containers and the network; keep the volume. False if
-        the containers could not be removed; a docker call that stalls is not raised."""
-        removed = False
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            done = docker.run(["rm", "-f", self.agent, self.proxy], check=False)
-            removed = done.returncode == 0
-        with contextlib.suppress(subprocess.TimeoutExpired):
+    def remove_agent(self) -> bool:
+        """Remove the agent container, so nothing can reach the proxy or the workspace any
+        more. False if that failed; a docker call that fails or stalls is not raised."""
+        try:
+            return docker.run(["rm", "-f", self.agent], check=False).returncode == 0
+        except (subprocess.SubprocessError, OSError):
+            return False
+
+    def stop(self) -> None:
+        """Remove the agent and egress containers and the network; keep the volume. A docker
+        call that fails or stalls is not raised."""
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            docker.run(["rm", "-f", self.agent, self.proxy], check=False)
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
             docker.network_rm(self.network)
-        return removed

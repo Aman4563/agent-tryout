@@ -6,6 +6,7 @@ which is merged into the docker CLI's own environment only.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import subprocess
@@ -13,6 +14,10 @@ import tempfile
 from pathlib import Path
 
 from tryout import config
+
+# The agent container's own user is PID 1's, not the agent's: every command run in that
+# container for the agent, or reading what it left, starts with this.
+EXEC_AS_AGENT = ["exec", "--user", "1000:1000"]
 
 
 def run(
@@ -50,18 +55,21 @@ def _lines(args: list[str]) -> list[str]:
     return [line for line in run(args).stdout.decode().splitlines() if line.strip()]
 
 
-def rm_by_label(run_id: str) -> None:
-    """Remove every container, network and volume labelled ``tryout.run=<run_id>``."""
+def rm_by_label(run_id: str) -> list[str]:
+    """Remove every container, network and volume labelled ``tryout.run=<run_id>``. Returns
+    the names of the containers still there afterwards. A step that fails or stalls does not
+    stop the others; that last listing raises if it fails."""
     selector = f"label=tryout.run={run_id}"
-    containers = _lines(["ps", "-aq", "--filter", selector])
-    if containers:
-        run(["rm", "-f", *containers], check=False)
-    networks = _lines(["network", "ls", "-q", "--filter", selector])
-    if networks:
-        run(["network", "rm", *networks], check=False)
-    volumes = _lines(["volume", "ls", "-q", "--filter", selector])
-    if volumes:
-        run(["volume", "rm", "-f", *volumes], check=False)
+    for listing, removal in (
+        (["ps", "-aq"], ["rm", "-f"]),
+        (["network", "ls", "-q"], ["network", "rm"]),
+        (["volume", "ls", "-q"], ["volume", "rm", "-f"]),
+    ):
+        with contextlib.suppress(subprocess.SubprocessError):
+            found = _lines([*listing, "--filter", selector])
+            if found:
+                run([*removal, *found], check=False)
+    return _lines(["ps", "-a", "--filter", selector, "--format", "{{.Names}}"])
 
 
 def network_create_internal(name: str, *, labels: dict[str, str] | None = None) -> None:

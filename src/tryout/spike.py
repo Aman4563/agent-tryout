@@ -119,7 +119,8 @@ def _credentials(
 
 def _write_tmp_file(box: AgentSandbox, path: str, data: bytes) -> None:
     script = 'umask 077; cat > "$1"'
-    docker.run(["exec", "-i", box.agent, "sh", "-c", script, "_", path], input=data)
+    argv = [*docker.EXEC_AS_AGENT, "-i", box.agent, "sh", "-c", script, "_", path]
+    docker.run(argv, input=data)
 
 
 # Prints "file" for a regular file and "absent" only if nothing can be there: the nearest
@@ -141,14 +142,15 @@ def _read_home_file(box: AgentSandbox, rel: str) -> bytes:
     whole can't be redacted, so the run is void). CollectError too unless the container itself
     says the file is there or absent: ``docker exec`` also exits 1 when the container is gone."""
     path = f"/home/agent/{rel}"
-    look = docker.run(["exec", box.agent, "sh", "-c", _LOOK_SCRIPT, "_", path], check=False)
+    argv = [*docker.EXEC_AS_AGENT, box.agent, "sh", "-c", _LOOK_SCRIPT, "_", path]
+    look = docker.run(argv, check=False)
     found = look.stdout.strip() if look.returncode == 0 else b""
     if found == b"absent":
         return b""
     if found != b"file":
         raise collect.CollectError(f"could not look for a HOME file: exit {look.returncode}")
     with tempfile.TemporaryDirectory() as tmp:
-        argv = ["docker", "exec", box.agent, "cat", path]
+        argv = ["docker", *docker.EXEC_AS_AGENT, box.agent, "cat", path]
         dest = collect.stream_to_file(
             argv,
             Path(tmp) / "file",
@@ -294,6 +296,16 @@ def _readback_unreadable_reason() -> str:
     return (
         "readback_unreadable: the credential file read back after the run could not be read "
         f"whole; {META_ONLY}"
+    )
+
+
+def _readback_missing_reason() -> str:
+    """The spike wrote the file, so the agent removed or emptied it, and what it held last (a
+    rotated credential) is not known. An agent that rotates the credential and then restores
+    the original bytes leaves no trace here (a known limit)."""
+    return (
+        "readback_missing: the credential file written before the run was absent or empty "
+        f"after it; {META_ONLY}"
     )
 
 
@@ -738,7 +750,7 @@ def _run_exports(box: AgentSandbox, commands: list[list[str]], exports: Path) ->
     for index, command in enumerate(commands):
         try:
             collect.stream_to_file(
-                ["docker", "exec", box.agent, *command],
+                ["docker", *docker.EXEC_AS_AGENT, box.agent, *command],
                 exports / f"{index}.out",
                 max_bytes=config.MAX_EXPORT_BYTES,
                 timeout_s=EXPORT_TIMEOUT_S,
@@ -803,6 +815,15 @@ def _collect_into(
     refused = _collect_session(box.agent, d.session_paths, session)
     if d.auth.file_rel is not None:
         got.after = _read_back(box, d.auth.file_rel)
+        if got.after is not None and not got.after.strip():
+            got.reasons.append(_readback_missing_reason())
+            got.meta_only = True
+    # The agent container goes first: then nothing can add to the proxy log while it is read.
+    if not box.remove_agent():
+        got.reasons.append(
+            "sandbox_not_removed: the agent container could not be removed, so the workspace and "
+            "the proxy log may have changed while they were collected"
+        )
     try:
         capped = box.save_proxy_log(staging / PROXY)
     except (collect.CollectError, OSError) as exc:
@@ -816,11 +837,7 @@ def _collect_into(
         if capped is not None:
             got.proxy_log_capped = capped.stream == "stdout"
             got.reasons.append(_proxy_capped_reason(capped))
-    if not box.stop():
-        got.reasons.append(
-            "sandbox_not_removed: the agent container could not be removed, so the workspace may "
-            "have changed while it was collected"
-        )
+    box.stop()
     if refused is not None:
         got.reasons.append(_session_reason(refused))
         got.meta_only = True
@@ -836,17 +853,34 @@ def _collect_into(
 
 def _remove(box: AgentSandbox) -> None:
     """Remove everything the run started. A failure is printed, not raised: it would hide a run
-    already kept, or the error that ended it."""
-    box.stop()
+    already kept, or the error that ended it. Containers still there are named: they may hold
+    the run's credentials in their environment."""
+    problems: list[str] = []
     try:
-        docker.rm_by_label(box.run_id)
-    except (subprocess.SubprocessError, OSError) as exc:
+        box.stop()
+    except Exception as exc:
+        problems.append(f"stopping the sandbox failed ({type(exc).__name__})")
+    try:
+        left = docker.rm_by_label(box.run_id)
+        if left:
+            problems.append(f"still there: {', '.join(left)}")
+    except Exception as exc:
+        problems.append(f"removal by label failed ({type(exc).__name__})")
+    if problems:
         print(
-            f"warning: could not remove the containers of {box.run_id} ({type(exc).__name__}); "
-            "they may still hold its credentials. Remove them with: docker rm -f "
+            f"warning: could not remove the containers of {box.run_id}: {'; '.join(problems)}. "
+            "They may still hold its credentials. Remove them with: docker rm -f "
             f"$(docker ps -aq --filter label=tryout.run={box.run_id})",
             file=sys.stderr,
         )
+
+
+def _record_interrupted(staging: Path, meta: dict[str, object], known: list[bytes]) -> None:
+    """Ctrl-C while a run is collected: nothing in ``staging`` is known to be redacted, so only
+    meta.json is kept, void."""
+    _empty(staging)
+    reason = f"interrupted: collecting the run was interrupted before it finished; {META_ONLY}"
+    _write_meta(staging, {**_trusted_values(meta, known), "void_reason": reason})
 
 
 def run_spike(
@@ -896,6 +930,7 @@ def run_spike(
         env=dict(d.env),
         secret_env=secret_env,
     )
+    recorded = False  # an interrupted run whose void meta.json is written
     try:
         docker.volume_create(volume, labels={"tryout.run": run_id})
         populate(volume, toy.TOY_REPO, toy.toy_mirror(), [], image, {})
@@ -914,10 +949,6 @@ def run_spike(
             open(staging / "stderr.log", "wb") as err,
         ):
             result = box.exec_agent(argv, out, err, stdin, timeout_s=AGENT_TIMEOUT_S)
-        got = _collect(box, adapter, d, staging)
-        reasons = got.reasons
-        if result.capped:
-            reasons.insert(0, f"agent {result.capped} went over its cap, agent killed")
         shown = [a for a in argv if not (adapter.prompt_via == "arg" and a == prompt_text)]
         meta: dict[str, object] = {
             "argv_without_prompt": shown,
@@ -926,18 +957,28 @@ def run_spike(
             "timed_out": result.timed_out,
             "oom": result.oom,
             "capped": result.capped,
-            "proxy_log_capped": got.proxy_log_capped,
-            "exports_skipped": got.exports_skipped,
+            "proxy_log_capped": None,  # both known once collected
+            "exports_skipped": None,
             "model": cfg.model,
         }
         # Inside the try: a harness failure while concluding purges staging too. Failures that
         # agent input can cause end inside _conclude, with meta.json kept.
         try:
+            got = _collect(box, adapter, d, staging)
+            meta["proxy_log_capped"] = got.proxy_log_capped
+            meta["exports_skipped"] = got.exports_skipped
+            reasons = got.reasons
+            if result.capped:
+                reasons.insert(0, f"agent {result.capped} went over its cap, agent killed")
             _conclude(
                 staging, cli=cli, fields=adapter.secret_fields, before=before, after=got.after,
                 session_paths=d.session_paths, base_tar=base_tar, final_tar=got.final_tar,
                 meta=meta, reasons=reasons, meta_only=got.meta_only,
             )  # fmt: skip
+        except KeyboardInterrupt:
+            _record_interrupted(staging, meta, _known(before, cli))
+            recorded = True
+            raise
         finally:
             base_tar.unlink(missing_ok=True)
             (staging / "final.tar").unlink(missing_ok=True)
@@ -949,7 +990,8 @@ def run_spike(
         shutil.rmtree(staging, ignore_errors=True)
         raise _redacted_failure(exc, _known(before, cli), ids=ids) from None
     except BaseException:
-        shutil.rmtree(staging, ignore_errors=True)
+        if not recorded:
+            shutil.rmtree(staging, ignore_errors=True)
         raise
     finally:
         _remove(box)

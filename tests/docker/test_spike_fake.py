@@ -361,6 +361,19 @@ def test_a_readback_over_its_cap_keeps_only_meta(
     )
 
 
+def test_a_deleted_credential_file_keeps_only_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated(tmp_path, monkeypatch)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="delete-cred",
+                       secret_override=_file_auth(monkeypatch))  # fmt: skip
+    assert [p.name for p in folder.iterdir()] == ["meta.json"]
+    assert json.loads((folder / "meta.json").read_text())["void_reason"] == (
+        "readback_missing: the credential file written before the run was absent or empty "
+        f"after it; {META_ONLY}"
+    )
+
+
 def test_a_refused_session_tree_keeps_only_meta(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

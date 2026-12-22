@@ -649,7 +649,8 @@ def home_tar(container: str, paths: list[str], dest: Path) -> Path:
     if not safe:
         tarfile.open(dest, mode="w").close()
         return dest
-    argv = ["docker", "exec", container, "tar", "-C", HOME, "-cf", "-", "--ignore-failed-read"]
+    argv = ["docker", *docker.EXEC_AS_AGENT, container]
+    argv += ["tar", "-C", HOME, "-cf", "-", "--ignore-failed-read"]
     stream_to_file(
         [*argv, "--", *safe],
         dest,

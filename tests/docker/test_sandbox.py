@@ -15,10 +15,11 @@ from tryout.sandbox.collect import home_tar, tar_workspace
 from tryout.sandbox.egress import read_proxy_log
 
 pytestmark = pytest.mark.docker
+EXEC = ["exec", "--user", "1000:1000"]  # the agent's user; PID 1 has another
 
 
 def sh(box: Any, script: str, check: bool = False) -> subprocess.CompletedProcess[bytes]:
-    return docker.run(["exec", "-w", "/workspace", box.agent, "sh", "-c", script], check=check)
+    return docker.run([*EXEC, "-w", "/workspace", box.agent, "sh", "-c", script], check=check)
 
 
 def test_container_hardening(make_sandbox: SandboxFactory) -> None:
@@ -32,7 +33,7 @@ def test_container_hardening(make_sandbox: SandboxFactory) -> None:
     assert host["Memory"] == 2684354560
     assert host["MemorySwap"] == 2684354560
     assert host["NanoCpus"] == 2000000000
-    assert info["Config"]["User"] == "1000:1000"
+    assert info["Config"]["User"] == "65534:65534", "PID 1 is not the agent's user"
     assert set(host["Tmpfs"]) == {"/home/agent", "/tmp"}
     mounts = info["Mounts"]
     assert len(mounts) == 2
@@ -79,7 +80,7 @@ def test_secret_env_not_on_argv(
     assert seen, "the sandbox must start through docker.run"
     for argv in seen:
         assert not any(FAKE_OAUTH in arg for arg in argv), argv
-    printed = real(["exec", box.agent, "printenv", "TRYOUT_FAKE_TOKEN"]).stdout.decode().strip()
+    printed = real([*EXEC, box.agent, "printenv", "TRYOUT_FAKE_TOKEN"]).stdout.decode().strip()
     assert printed == FAKE_OAUTH
 
 
@@ -208,6 +209,32 @@ def test_leftover_processes_killed_after_normal_exit(
     left = sh(box, "ps -eo args").stdout.decode()
     assert "sleep 301" not in left and "sleep 302" not in left
     assert sh(box, "echo alive").stdout.strip() == b"alive"
+
+
+def test_the_agent_cannot_touch_the_main_process(
+    make_sandbox: SandboxFactory, tmp_path: Path
+) -> None:
+    """The cleanup's kill never reaches PID 1, so an agent able to write its memory could live
+    on in it. The agent still owns its workspace (a mounted volume), HOME and /tmp."""
+    box = make_sandbox(secret_env={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})
+    box.write_home_file(".cli/auth.json", b"secret")
+    script = """
+id -u; stat -c %u /proc/1
+echo x >> toy/calc.py && echo x > new.py && git add -A && rm new.py && echo workspace
+echo y >> ~/.cli/auth.json && echo y > ~/other && echo y > /tmp/other && echo home
+for f in mem environ; do
+    python3 -c 'import sys; open(sys.argv[1], sys.argv[2])' /proc/1/$f \\
+        $([ $f = mem ] && echo r+b || echo rb) 2>/dev/null && echo "opened $f"
+done
+kill -KILL 1 2>/dev/null && echo killed
+printenv TRYOUT_FAKE_TOKEN
+"""
+    with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
+        box.exec_agent(["sh", "-c", script], out, err, None, timeout_s=60)
+    lines = (tmp_path / "out").read_text().splitlines()
+    assert lines == ["1000", "65534", "workspace", "home", FAKE_OAUTH], (
+        tmp_path / "err"
+    ).read_text()
 
 
 def test_the_cleanup_is_confirmed_when_nothing_is_left(make_sandbox: SandboxFactory) -> None:

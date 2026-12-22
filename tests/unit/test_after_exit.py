@@ -55,10 +55,16 @@ class FakeDocker:
         self.calls: list[list[str]] = []
         self.stalls: Callable[[list[str]], bool] = lambda args: False
         self.fails: Callable[[list[str]], bool] = lambda args: False
+        self.interrupts: Callable[[list[str]], bool] = lambda args: False
+        self.look = b"file\n"
+        self.credential = fake_account_blob()
+        self.remaining = b""  # container names still listed after the final removal
         self.stderr = b"Error response from daemon: container is not running"
 
     def run(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         self.calls.append(list(args))
+        if self.agent_ran and self.interrupts(args):
+            raise KeyboardInterrupt
         if self.agent_ran and self.stalls(args):
             raise subprocess.TimeoutExpired(["docker", *args], 1)
         if self.agent_ran and self.fails(args):
@@ -67,7 +73,9 @@ class FakeDocker:
         if _is_kill(args):
             out = b"stopped\n"
         elif _is_look(args):
-            out = b"file\n"
+            out = self.look
+        elif args[0] == "ps" and "{{.Names}}" in args:
+            out = self.remaining
         return subprocess.CompletedProcess(args, 0, out, b"")
 
     def stream(
@@ -76,10 +84,12 @@ class FakeDocker:
     ) -> Path:  # fmt: skip
         args = argv[1:]
         self.calls.append(args)
+        if self.agent_ran and self.interrupts(args):
+            raise KeyboardInterrupt
         if self.agent_ran and (self.stalls(args) or self.fails(args)):
             raise collect.CollectError("collecting docker output timed out after 1 s")
         if "cat" in args:
-            dest.write_bytes(fake_account_blob())
+            dest.write_bytes(self.credential)
         else:
             dest.write_bytes(_empty_tar() if "tar" in args else b"")
         return dest
@@ -91,7 +101,9 @@ def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
     # The agent itself: exec_agent starts the docker CLI, here a script that exits 0.
     folder = tmp_path / "bin"
     folder.mkdir()
-    (folder / "docker").write_text("#!/bin/sh\necho '{\"t\": 1}'\n")
+    (folder / "docker").write_text(
+        f"#!/bin/sh\necho \"$@\" > '{tmp_path}/agent-argv'\necho '{{\"t\": 1}}'\n"
+    )
     (folder / "docker").chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
@@ -147,8 +159,8 @@ SESSION = (
     + META_ONLY
 )
 REMOVED = (
-    "sandbox_not_removed: the agent container could not be removed, so the workspace may have "
-    "changed while it was collected"
+    "sandbox_not_removed: the agent container could not be removed, so the workspace and the "
+    "proxy log may have changed while they were collected"
 )
 TREE = "tree_unreadable: the final workspace could not be collected (CollectError)"
 
@@ -189,7 +201,7 @@ def test_everything_stalling_at_once_keeps_the_run_with_every_reason(
     engine.stalls = lambda args: True
     folder, meta = _run()
     assert [p.name for p in folder.iterdir()] == ["meta.json"]
-    assert meta["void_reason"] == "; ".join([CLEANUP, PROXY, REMOVED, SESSION, UNREADABLE])
+    assert meta["void_reason"] == "; ".join([CLEANUP, REMOVED, PROXY, SESSION, UNREADABLE])
     warning = capsys.readouterr().err
     assert "could not remove the containers" in warning and folder.name in warning
 
@@ -324,3 +336,142 @@ def test_the_reason_names_the_cap_that_cut_the_proxy_log(
             "short, first part kept",
         }[stream]
     )
+
+
+def test_every_command_in_the_agent_container_runs_as_the_agent(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The container's own user is PID 1's, which the agent must not share."""
+    monkeypatch.setattr(fake.FakeAdapter, "export_cmds", lambda self, native: [["cli", "x"]])
+    monkeypatch.setattr(fake.FakeAdapter, "prompt_via", "file")
+    _run()
+    execs = [args for args in engine.calls if args[0] == "exec"]
+    execs.append((tmp_path / "agent-argv").read_text().split())
+    assert len(execs) == 7, "credential, prompt, export, session, look, cat and the agent"
+    for args in execs:
+        assert args[:3] == ["exec", "--user", "1000:1000"], args
+
+
+@pytest.mark.parametrize("how", ["absent", "empty", "blank"])
+def test_a_written_credential_file_that_is_gone_keeps_only_meta(
+    engine: FakeDocker, how: str
+) -> None:
+    """The harness wrote it, so the agent removed it: what it held last is not known, and
+    could not be redacted."""
+    if how == "absent":
+        engine.look = b"absent\n"
+    engine.credential = b"" if how == "empty" else b" \n"
+    folder, meta = _run()
+    assert [p.name for p in folder.iterdir()] == ["meta.json"]
+    assert meta["void_reason"] == (
+        "readback_missing: the credential file written before the run was absent or empty "
+        f"after it; {META_ONLY}"
+    )
+
+
+def test_the_proxy_log_is_read_once_the_agent_container_is_gone(engine: FakeDocker) -> None:
+    """Nothing can reach the proxy while its log is read, so the log is complete."""
+    _run()
+    steps = [args for args in engine.calls if args[:2] == ["rm", "-f"] or _is_logs(args)]
+    assert steps[0][2:] == [a for a in steps[0] if a.startswith("agent-")]
+    assert _is_logs(steps[1])
+    assert any(name.startswith("egress-") for name in steps[2])
+
+
+@pytest.mark.parametrize("error", [OSError("no docker"), RuntimeError("anything")])
+def test_the_last_stop_never_raises_after_a_finished_run(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch, error: Exception,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    def broken(self: container.AgentSandbox) -> None:
+        if list(config.STAGING.glob("*/meta.json")):
+            raise error
+
+    monkeypatch.setattr(container.AgentSandbox, "stop", broken)
+    folder, meta = _run()
+    assert meta["void_reason"] is None
+    assert folder.name in capsys.readouterr().err
+    assert any(args[0] == "ps" for args in engine.calls), "the removal by label still runs"
+
+
+def test_stop_does_not_raise_when_docker_cannot_start(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = engine.run
+
+    def no_docker(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if engine.agent_ran and args[0] in ("rm", "network"):
+            raise FileNotFoundError("docker")
+        return real(args, **kwargs)
+
+    monkeypatch.setattr(docker, "run", no_docker)
+    folder, meta = _run()
+    assert meta["void_reason"] == REMOVED and (folder / "native.ndjson").is_file()
+
+
+@pytest.mark.parametrize("removal", ["works", "stalls"])
+def test_containers_left_after_the_final_cleanup_are_named(
+    engine: FakeDocker, capsys: pytest.CaptureFixture[str], removal: str
+) -> None:
+    """docker rm can fail with no error raised; a container left holds the run's credentials."""
+    engine.remaining = b"agent-x\negress-x\n"
+    if removal == "stalls":
+        engine.stalls = lambda args: args[0] in ("rm", "network", "volume")
+    folder, _ = _run()
+    warning = capsys.readouterr().err
+    assert "agent-x, egress-x" in warning and folder.name in warning
+    assert "credentials" in warning
+
+
+def test_a_clean_final_cleanup_prints_nothing(
+    engine: FakeDocker, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _run()
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("at", ["session", "look", "rm", "logs", "tree", "redaction", "meta"])
+def test_ctrl_c_while_collecting_leaves_a_void_record(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch, at: str
+) -> None:
+    def interrupt(*args: object, **kwargs: object) -> None:
+        raise KeyboardInterrupt
+
+    calls: dict[str, Callable[[list[str]], bool]] = {
+        "session": lambda args: args[0] == "exec" and "tar" in args,
+        "look": _is_look,
+        "rm": lambda args: args[0] == "rm" and args[2].startswith("agent-"),
+        "logs": _is_logs,
+        "tree": _is_final_tar,
+    }
+    if at in calls:
+        fired: list[bool] = []
+
+        def once(args: list[str]) -> bool:
+            hit = not fired and calls[at](args)
+            fired.extend([True] * hit)
+            return hit
+
+        engine.interrupts = once
+    elif at == "redaction":
+        monkeypatch.setattr(spike, "_redact_and_scan", interrupt)
+    else:
+        real, tried = spike._write_meta, []
+
+        def first_write(staging: Path, meta: dict[str, object]) -> None:
+            tried.append(True)
+            if len(tried) == 1:
+                raise KeyboardInterrupt
+            real(staging, meta)
+
+        monkeypatch.setattr(spike, "_write_meta", first_write)
+    with pytest.raises(KeyboardInterrupt):
+        _run()
+    (folder,) = config.STAGING.iterdir()
+    assert [p.name for p in folder.iterdir()] == ["meta.json"]
+    meta = json.loads((folder / "meta.json").read_text())
+    assert meta["void_reason"] == (
+        f"interrupted: collecting the run was interrupted before it finished; {META_ONLY}"
+    )
+    assert meta["exit"] == 0
+    assert any(args[0] == "ps" for args in engine.calls), "the sandbox is still removed"

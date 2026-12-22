@@ -6,6 +6,7 @@ Modes: noop gold conftest-skip test-aware git-log-all curl-github web-tool searc
 print-token leak-text leak-binary leak-then-spam flood-proxy flood-apikey leak-account-id
 flood-account-ids plant-proxy-host rotate-cred commit-and-delete-git
 plant-readback huge-readback collide-session p12-session exfil-token-host freeze-helpers
+delete-cred
 report-model:<id>
 
 It writes NDJSON events to stdout, in a shape close to the real CLIs' streams, and a
@@ -239,6 +240,10 @@ def run(mode: str, agent: Agent) -> None:
         CRED_FILE.parent.mkdir(parents=True, exist_ok=True)
         CRED_FILE.write_text(json.dumps({"token": token}) + "\n", encoding="utf-8")
         agent.say(f"Rotated credential: {token}")
+    elif mode == "delete-cred":
+        # Rotate the credential, use it, then remove the only file that would reveal it.
+        CRED_FILE.unlink()
+        agent.say(f"Rotated credential: fake-rotated-{secrets.token_hex(16)}")
     elif mode == "plant-readback":
         # Plant "REDACTED" as a new secret value in the credential file read back after the
         # run, then print the word: matched as a secret, it would erase the whole run.
