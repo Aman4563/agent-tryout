@@ -360,18 +360,27 @@ def _record_diff(
     untrusted: Sequence[bytes] = (),
     deadline: float | None = None,
 ) -> list[str]:
-    """Write agent.diff, or write none and return why the run is void: a changed file holds a
-    known secret form, a read-back secret, a token-shaped value or an account identifier the
-    base did not (``account_id_in_diff``: the diff is dropped, since redacting it would break
-    the patch), a tree was refused, or the diff failed. Reasons are fixed codes with kinds and
-    counts (the exceptions' messages quote agent-chosen names and are not used). The scan of
-    the changed files raises RedactionLimitError past ``deadline`` or a cap."""
+    """Write agent.diff (streamed from git, never held in memory), or write none and return
+    why the run is void: a changed file holds a known secret form, a read-back secret, a
+    token-shaped value or an account identifier the base did not (``account_id_in_diff``: the
+    diff is dropped, since redacting it would break the patch), the diff or git's memory went
+    over its cap, a tree was refused, or the diff failed. Reasons are fixed codes with kinds,
+    counts and caps (the exceptions' messages quote agent-chosen names and are not used). The
+    scan of the changed files raises RedactionLimitError past ``deadline`` or a cap."""
     try:
-        diff = collect.diff_trees(
-            base_tar, final_tar, secrets=known, ids=ids, untrusted=untrusted, deadline=deadline
-        )
+        collect.write_diff(
+            base_tar, final_tar, staging / DIFF,
+            secrets=known, ids=ids, untrusted=untrusted, deadline=deadline,
+        )  # fmt: skip
     except RedactionLimitError:
         raise
+    except collect.DiffTooLargeError as exc:
+        if exc.code == "git_memory_capped":
+            return [
+                f"git_memory_capped: git went over {collect.GIT_DIFF_MAX_BYTES} bytes of memory "
+                "making the diff, which is not kept"
+            ]
+        return [f"diff_too_large: the diff was over {config.MAX_DIFF_BYTES} bytes and is not kept"]
     except collect.SecretInTreeError as exc:
         reasons = [f"secret_in_diff: changed files hold a secret ({_tally(exc.kinds)})"]
         if exc.id_kinds:
@@ -391,7 +400,6 @@ def _record_diff(
         # Any other failure (gitleaks, git) voids the run too: no diff, the redacted evidence
         # is kept.
         return [f"tree_diff_failed: the tree diff failed ({type(exc).__name__})"]
-    (staging / DIFF).write_bytes(diff.encode("utf-8", "surrogateescape"))
     return []
 
 
@@ -567,7 +575,7 @@ def _redact_and_scan(
     ``deadline`` or a cap, and SpikeError (after deleting the folder) when a known secret form
     is left: redaction and the scan share one matcher, so that is a redactor bug.
 
-    ``agent.diff`` gets the known secret forms only: ``diff_trees`` already compared every
+    ``agent.diff`` gets the known secret forms only: ``write_diff`` already compared every
     token-shaped value and account identifier in the changed files with the base, so a repo
     fixture, or an identifier the public base holds, in a context or moved line stays byte for
     byte and the diff still applies.

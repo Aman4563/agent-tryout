@@ -194,10 +194,10 @@ def test_an_unexpected_diff_failure_voids_the_run_and_keeps_the_evidence(
 
     _isolated(tmp_path, monkeypatch)
 
-    def broken(*args: object, **kwargs: object) -> str:
+    def broken(*args: object, **kwargs: object) -> None:
         raise RuntimeError("gitleaks failed with exit code 2")
 
-    monkeypatch.setattr(collect, "diff_trees", broken)
+    monkeypatch.setattr(collect, "write_diff", broken)
     folder = run_spike("fake", "trivial", "enforce", record=False, model="print-token",
                        secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
     meta = json.loads((folder / "meta.json").read_text())

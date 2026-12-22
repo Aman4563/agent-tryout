@@ -525,7 +525,7 @@ def test_scrub_leaves_known_forms_for_the_caller_and_exempt_files_alone(tmp_path
     (tmp_path / "log.txt").write_text(f'KEY = "{key}"\n')
     found, left = redact.scrub_tree(tmp_path, [], exempt=frozenset({"agent.diff"}))
     assert left == [] and [f.path for f in found] == ["log.txt"]
-    assert key in (tmp_path / "agent.diff").read_text(), "exempt: vetted by diff_trees"
+    assert key in (tmp_path / "agent.diff").read_text(), "exempt: vetted by write_diff"
     assert key not in (tmp_path / "log.txt").read_text()
     (tmp_path / f"n-{FAKE_OAUTH}").write_text("x\n")
     before = (tmp_path / "log.txt").read_text()
@@ -675,7 +675,7 @@ def test_scrub_reports_a_surviving_account_id_and_ignores_it_in_exempt_files(
 ) -> None:
     (tmp_path / "agent.diff").write_text(f' "maintainer": "{FAKE_EMAIL}",\n')
     found, left = redact.scrub_tree(tmp_path, [], ids=IDS, exempt=frozenset({"agent.diff"}))
-    assert (found, left) == ([], []), "agent.diff was vetted against the base by diff_trees"
+    assert (found, left) == ([], []), "agent.diff was vetted against the base by write_diff"
     (tmp_path / f"{FAKE_ACCOUNT_UUID}.log").write_text("x\n")
     found, left = redact.scrub_tree(tmp_path, [], ids=IDS, exempt=frozenset({"agent.diff"}))
     assert [f.kind for f in left] == ["name:account_id"]

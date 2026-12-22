@@ -54,9 +54,9 @@ import secrets as pysecrets  # noqa: E402
 import subprocess  # noqa: E402
 import tarfile  # noqa: E402
 
+from tests.unit.gitutil import diff_trees  # noqa: E402
 from tryout import config  # noqa: E402
 from tryout.sandbox import collect  # noqa: E402
-from tryout.sandbox.collect import diff_trees  # noqa: E402
 from tryout.secrets.redact import scan_tree  # noqa: E402
 
 

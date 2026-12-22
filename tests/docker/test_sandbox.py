@@ -8,9 +8,10 @@ from typing import Any
 import pytest
 
 from tests.docker.conftest import SandboxFactory
+from tests.unit.gitutil import diff_trees
 from tests.unit.tokens import FAKE_OAUTH
 from tryout.sandbox import docker, toy
-from tryout.sandbox.collect import diff_trees, home_tar, tar_workspace
+from tryout.sandbox.collect import home_tar, tar_workspace
 from tryout.sandbox.egress import read_proxy_log
 
 pytestmark = pytest.mark.docker

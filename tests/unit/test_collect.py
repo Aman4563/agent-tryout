@@ -9,11 +9,11 @@ from typing import Any
 
 import pytest
 
-from tests.unit.gitutil import git_env
+from tests.unit.gitutil import diff_trees, git_env
 from tests.unit.tokens import FAKE_OAUTH, fake_jwt
 from tryout import config
 from tryout.sandbox import collect
-from tryout.sandbox.collect import CollectError, UnsafeTreeError, diff_trees, extract_tree
+from tryout.sandbox.collect import CollectError, UnsafeTreeError, extract_tree, write_diff
 
 
 @pytest.fixture(autouse=True)
@@ -398,9 +398,9 @@ def test_deleting_a_file_that_held_a_token_does_not_void() -> None:
     assert "deleted file mode" in diff
 
 
-def test_diff_trees_requires_the_secrets_argument() -> None:
+def test_write_diff_requires_the_secrets_argument(tmp_path: Path) -> None:
     with pytest.raises(TypeError):
-        diff_trees(BASE, BASE)  # type: ignore[call-arg]
+        write_diff(BASE, BASE, tmp_path / "agent.diff")  # type: ignore[call-arg]
 
 
 def test_extraction_refuses_python_before_3_12_11(
@@ -602,6 +602,6 @@ def test_a_secret_and_an_account_id_give_both_reasons() -> None:
     assert FAKE_EMAIL not in message and FAKE_OAUTH not in message
 
 
-def test_diff_trees_requires_the_ids_argument() -> None:
+def test_write_diff_requires_the_ids_argument(tmp_path: Path) -> None:
     with pytest.raises(TypeError):
-        diff_trees(BASE, BASE, secrets=[])  # type: ignore[call-arg]
+        write_diff(BASE, BASE, tmp_path / "agent.diff", secrets=[])  # type: ignore[call-arg]

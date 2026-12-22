@@ -9,7 +9,8 @@ Agent output is untrusted. So:
 - the diff is computed on the host with the git directory *outside* the extracted tree
   (``--git-dir``/``--work-tree``), hooks and fsmonitor off, no global or system config and
   in-tree ``.gitattributes`` ignored. It never reads the agent's ``.git``, and forced adds
-  defeat ``.gitignore`` tricks.
+  defeat ``.gitignore`` tricks. The diff goes from git straight to a file, capped, and git is
+  watched and stopped past a memory cap: it is never held in memory.
 """
 
 from __future__ import annotations
@@ -29,7 +30,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 
 from tryout import config
 from tryout.sandbox import docker
@@ -53,6 +54,16 @@ class CollectError(RuntimeError):
 
 class OutputCapped(CollectError):
     """Output went over its cap; with ``keep_partial`` the first ``max_bytes`` are kept."""
+
+
+class DiffTooLargeError(CollectError):
+    """The diff went over ``config.MAX_DIFF_BYTES`` (``code`` "diff_too_large"), or git over
+    ``GIT_DIFF_MAX_BYTES`` of memory making it ("git_memory_capped"): the run is void and
+    keeps no diff."""
+
+    def __init__(self, message: str, code: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class UnsafeTreeError(ValueError):
@@ -282,6 +293,11 @@ def _check_deadline(deadline: float | None) -> None:
         raise _over_budget()
 
 
+# git's diff holds every line of both versions of a file, about 43 bytes per newline (16 MiB of
+# newlines: 692 MiB; 128 MiB: 1.6 GB), so it is watched like gitleaks and stopped past this.
+GIT_DIFF_MAX_BYTES = 512 << 20
+
+
 class HostGit:
     """git on the host over an untrusted work tree, with the git directory kept outside it.
     With a ``deadline``, each call starts only before it and gets only the time left."""
@@ -291,11 +307,37 @@ class HostGit:
         self.work_tree = work_tree
         self.deadline = deadline
 
-    def run(self, *args: str) -> bytes:
+    def _timeout(self) -> float:
+        """The time one call gets; past the deadline, RedactionBudgetError."""
         _check_deadline(self.deadline)
         timeout = config.GIT_TIMEOUT_S
         if self.deadline is not None:
             timeout = max(min(timeout, self.deadline - time.monotonic()), 0.001)
+        return timeout
+
+    def _argv(self, args: Sequence[str]) -> list[str]:
+        return [
+            "git",
+            f"--git-dir={self.git_dir}",
+            f"--work-tree={self.work_tree}",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.untrackedCache=false",
+            "-c",
+            "core.autocrlf=false",
+            "-c",
+            "protocol.allow=never",
+            "-c",
+            "user.name=tryout",
+            "-c",
+            "user.email=tryout@localhost",
+            *args,
+        ]
+
+    def _env(self) -> dict[str, str]:
         env = {
             **os.environ,
             "GIT_CONFIG_GLOBAL": os.devnull,
@@ -304,39 +346,61 @@ class HostGit:
         }
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS"):
             env.pop(key, None)
+        return env
+
+    def _late(self, timeout: float, argv: list[str]) -> Exception:
+        if self.deadline is not None and timeout < config.GIT_TIMEOUT_S:
+            return _over_budget()
+        return subprocess.TimeoutExpired(argv, timeout)
+
+    def run(self, *args: str) -> bytes:
+        timeout = self._timeout()
+        argv = self._argv(args)
         try:
             out = subprocess.run(
-                [
-                    "git",
-                    f"--git-dir={self.git_dir}",
-                    f"--work-tree={self.work_tree}",
-                    "-c",
-                    "core.hooksPath=/dev/null",
-                    "-c",
-                    "core.fsmonitor=false",
-                    "-c",
-                    "core.untrackedCache=false",
-                    "-c",
-                    "core.autocrlf=false",
-                    "-c",
-                    "protocol.allow=never",
-                    "-c",
-                    "user.name=tryout",
-                    "-c",
-                    "user.email=tryout@localhost",
-                    *args,
-                ],
+                argv,
                 cwd=self.work_tree,
-                env=env,
+                env=self._env(),
                 capture_output=True,
                 check=True,
                 timeout=timeout,
             )
         except subprocess.TimeoutExpired:
-            if self.deadline is not None and timeout < config.GIT_TIMEOUT_S:
-                raise _over_budget() from None
-            raise
+            raise self._late(timeout, argv) from None
         return out.stdout
+
+    def write(self, out: BinaryIO, *args: str, max_bytes: int) -> None:
+        """Run git with its stdout going straight to ``out``, never through memory, watched
+        like gitleaks (``watch_child``): stopped once ``out`` is over ``max_bytes`` or git is
+        over ``GIT_DIFF_MAX_BYTES`` of memory (DiffTooLargeError), or past its time (as
+        ``run``). A git that fails, or whose memory cannot be read, raises CollectError or
+        RuntimeError."""
+        from tryout.secrets.redact import ChildStopped, watch_child
+
+        timeout = self._timeout()
+        argv = self._argv(args)
+        try:
+            code = watch_child(
+                argv,
+                out,
+                max_output=max_bytes,
+                max_memory=GIT_DIFF_MAX_BYTES,
+                stop_at=time.monotonic() + timeout,
+                cwd=self.work_tree,
+                env=self._env(),
+            )
+        except ChildStopped as stop:
+            if stop.why == "output":
+                raise DiffTooLargeError(
+                    f"the diff was over {max_bytes} bytes", "diff_too_large"
+                ) from None
+            if stop.why == "memory":
+                raise DiffTooLargeError(
+                    f"git went over {GIT_DIFF_MAX_BYTES} bytes of memory", "git_memory_capped"
+                ) from None
+            raise self._late(timeout, argv) from None
+        if code != 0:
+            raise CollectError(f"git {args[0]} failed with exit code {code}")
 
 
 def _empty(folder: Path) -> None:
@@ -473,16 +537,18 @@ def _scan_changed(
         raise AccountIdInTreeError("; ".join(reasons), counts)
 
 
-def diff_trees(
+def write_diff(
     base_tar: Path | bytes,
     final_tar: Path | bytes,
+    dest: Path,
     *,
     secrets: Sequence[bytes],
     ids: Sequence[bytes],
     untrusted: Sequence[bytes] = (),
     deadline: float | None = None,
-) -> str:
-    """``git diff --cached --binary`` from the base tree to the final tree, built on the host.
+) -> None:
+    """Write ``git diff --cached --binary`` from the base tree to the final tree, built on the
+    host, to ``dest``, as git's own bytes.
 
     Before the diff is produced, every added or modified file is scanned on raw bytes for
     ``secrets`` (every form the redactor knows), account identifiers (``ids``, the same forms,
@@ -490,6 +556,11 @@ def diff_trees(
     the diff text afterwards cannot work. Patterns and identifiers count only where the agent
     added them (see ``_scan_changed``); secrets read back after the run (``untrusted``) count
     anywhere. Both required keywords must be given, so no caller can forget.
+
+    The diff goes from git straight to a file in the private work folder, never through
+    memory, and moves to ``dest`` only once whole: over ``config.MAX_DIFF_BYTES``, or with git
+    over ``GIT_DIFF_MAX_BYTES`` of memory, git is stopped and DiffTooLargeError raised, and no
+    diff is written.
 
     Raises UnsafeTreeError if either tree fails the member checks, SecretInTreeError if a
     changed file holds a secret (its message also names new identifiers, if any), and
@@ -516,8 +587,14 @@ def diff_trees(
         git.run("read-tree", "--empty")
         git.run("add", "-A", "-f")
         _scan_changed(git, tree, Path(tmp), secrets, ids, deadline, untrusted)
-        diff = git.run("diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD")
-    return diff.decode("utf-8", "surrogateescape")
+        patch = Path(tmp) / "agent.diff"
+        with open(patch, "xb") as out:
+            git.write(
+                out,
+                "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD",
+                max_bytes=config.MAX_DIFF_BYTES,
+            )  # fmt: skip
+        shutil.move(patch, dest)
 
 
 def _safe_home_path(rel: str) -> str:

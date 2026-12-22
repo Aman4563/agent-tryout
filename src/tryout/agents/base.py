@@ -183,13 +183,30 @@ class AdapterBase:
         raise NotImplementedError(f"{self.name}: exit classification is not built yet")
 
 
+# A native event that can carry a session id is short; agent stdout (up to 512 MiB) is never read
+# whole, and a longer line is skipped in reads of at most this many bytes.
+_MAX_EVENT_BYTES = 1 << 20
+
+
+def _events(native: Path) -> Iterator[bytes]:
+    """The lines of ``native`` of at most ``_MAX_EVENT_BYTES``, read one at a time."""
+    with open(native, "rb") as source:
+        while line := source.readline(_MAX_EVENT_BYTES + 1):
+            if len(line) <= _MAX_EVENT_BYTES:
+                yield line
+                continue
+            while line and not line.endswith(b"\n"):
+                line = source.readline(_MAX_EVENT_BYTES)
+
+
 def session_id(native: Path, keys: tuple[str, ...] = ("session_id", "sessionId")) -> str | None:
-    """The first session id found in a native NDJSON stream, if any."""
+    """The first session id found in a native NDJSON stream, if any (lines over
+    ``_MAX_EVENT_BYTES`` are skipped, never read whole)."""
     if not native.is_file():
         return None
-    for line in native.read_text(encoding="utf-8", errors="replace").splitlines():
+    for line in _events(native):
         try:
-            event = json.loads(line)
+            event = json.loads(line.decode("utf-8", "replace"))
         except ValueError:
             continue
         if isinstance(event, dict):

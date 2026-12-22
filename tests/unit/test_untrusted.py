@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from tests.unit.gitutil import diff_trees
 from tests.unit.tokens import FAKE_ACCOUNT_UUID, FAKE_EMAIL, FAKE_OAUTH, fake_account_blob
 from tryout import config, spike
 from tryout.agents.base import get_adapter
@@ -652,7 +653,7 @@ def test_a_kept_diff_with_a_base_identifier_still_applies(
              "./new.txt": b"hello\n"}  # fmt: skip
     staging = _staging(tmp_path, {"native.ndjson": json.dumps({"t": FAKE_EMAIL}) + "\n"})
     meta = _conclude(staging, BLOB, base_tar=_tar(dict(base)), final_tar=_tar(dict(final)))
-    diff = collect.diff_trees(_tar(dict(base)), _tar(dict(final)), secrets=KNOWN, ids=IDS)
+    diff = diff_trees(_tar(dict(base)), _tar(dict(final)), secrets=KNOWN, ids=IDS)
     kept = (staging / "agent.diff").read_text()
     assert hashlib.sha256(kept.encode()).digest() == hashlib.sha256(diff.encode()).digest()
     repo = tmp_path / "repo"
@@ -1218,10 +1219,11 @@ def test_the_gitleaks_parse_is_inside_the_deadline(
 
 
 def _diff_steps(monkeypatch: pytest.MonkeyPatch, trip_at: int) -> list[str]:
-    """Record every git and tar step of ``diff_trees`` that completes; once step ``trip_at``
+    """Record every git and tar step of ``write_diff`` that completes; once step ``trip_at``
     has, the deadline passes (collect's clock jumps ahead)."""
     calls: list[str] = []
     real_run, real_extract = collect.HostGit.run, collect.extract_tree
+    real_write = collect.HostGit.write
     tripped = {"on": False}
 
     class Clock:
@@ -1239,18 +1241,29 @@ def _diff_steps(monkeypatch: pytest.MonkeyPatch, trip_at: int) -> list[str]:
         step(f"git {args[0]}")
         return out
 
+    def write(self: collect.HostGit, out: Any, *args: str, max_bytes: int) -> None:
+        real_write(self, out, *args, max_bytes=max_bytes)
+        step(f"git {args[0]} (watched)")
+
     def extract(source: Path | bytes, dest: Path) -> None:
         real_extract(source, dest)
         step("extract")
 
-    real_spawn = subprocess.run
+    real_spawn, real_watch = subprocess.run, redact.watch_child
 
     def spawn(*args: Any, **kwargs: Any) -> Any:
         if tripped["on"]:
             calls.append("a git process started past the deadline")
         return real_spawn(*args, **kwargs)
 
+    def watch(argv: list[str], *args: Any, **kwargs: Any) -> int:
+        if tripped["on"] and argv[0] == "git":
+            calls.append("a watched git process started past the deadline")
+        return real_watch(argv, *args, **kwargs)
+
     monkeypatch.setattr(collect.subprocess, "run", spawn)
+    monkeypatch.setattr(redact, "watch_child", watch)
+    monkeypatch.setattr(collect.HostGit, "write", write)
     monkeypatch.setattr(collect, "time", Clock, raising=False)
     monkeypatch.setattr(collect.HostGit, "run", run)
     monkeypatch.setattr(collect, "extract_tree", extract)
@@ -1264,7 +1277,7 @@ def test_every_tree_diff_step_is_inside_the_deadline(
     base = _tar({"./a.txt": b"one\n"})
     final = _tar({"./a.txt": b"two\n"})
     calls = _diff_steps(monkeypatch, 0)
-    collect.diff_trees(base, final, secrets=KNOWN, ids=IDS, deadline=time.monotonic() + 60)
+    diff_trees(base, final, secrets=KNOWN, ids=IDS, deadline=time.monotonic() + 60)
     steps = len(calls)
     assert steps >= 8
     for trip_at in range(1, steps):
@@ -1272,7 +1285,7 @@ def test_every_tree_diff_step_is_inside_the_deadline(
         monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
         calls = _diff_steps(monkeypatch, trip_at)
         with pytest.raises(redact.RedactionBudgetError):
-            collect.diff_trees(base, final, secrets=KNOWN, ids=IDS,
+            diff_trees(base, final, secrets=KNOWN, ids=IDS,
                                deadline=time.monotonic() + 60)  # fmt: skip
         assert len(calls) == trip_at, f"step {trip_at + 1} ran past the deadline: {calls}"
     assert list((tmp_path / "staging").glob("diff-*")) == []
@@ -1457,3 +1470,327 @@ def test_the_gitleaks_memory_watch_does_not_follow_a_patched_platform(
     (tmp_path / "tree").mkdir()
     monkeypatch.setattr(sys, "platform", "linux" if sys.platform == "darwin" else "darwin")
     assert redact._gitleaks_hits(tmp_path / "tree", Redactor([])) == []
+
+
+# --- Fix round 2 (I1): the proxy check reads the hosts the proxy logged, JSON escapes decoded ---
+
+
+def _proxied_log(host: bytes) -> str:
+    """The real proxy handler's log line for one CONNECT to ``host`` (no network: the resolver
+    answers a public address and the connector refuses)."""
+    import asyncio
+
+    from tryout.sandbox import egress
+
+    async def resolve(name: str, port: int) -> list[str]:
+        return ["93.184.215.14"]
+
+    async def refuse(address: str, port: int) -> Any:
+        raise OSError("no network in unit tests")
+
+    async def main() -> str:
+        log = io.StringIO()
+        proxy = await egress.start_connect_server(
+            "127.0.0.1", 0, frozenset({"api.anthropic.com"}), frozenset({443}), "enforce", log,
+            resolver=resolve, connector=refuse,
+        )  # fmt: skip
+        port = proxy.sockets[0].getsockname()[1]
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"CONNECT " + host + b":443 HTTP/1.1\r\n\r\n")
+        await writer.drain()
+        await reader.readuntil(b"\r\n\r\n")
+        writer.close()
+        for _ in range(250):
+            if log.getvalue():
+                break
+            await asyncio.sleep(0.02)
+        proxy.close()
+        await proxy.wait_closed()
+        return log.getvalue()
+
+    return asyncio.run(main())
+
+
+_ESCAPED_SEPARATORS = {"tab": (b"\t", "\\t"), "control": (b"\x01", "\\u0001"),
+                       "latin-1": (b"\xe9", "\\u00e9")}  # fmt: skip
+
+
+def _split_hex(separator: bytes, every: int = 20) -> bytes:
+    hexed = FAKE_OAUTH.encode().hex().encode()
+    return separator.join(hexed[i : i + every] for i in range(0, len(hexed), every))
+
+
+@pytest.mark.parametrize("name", list(_ESCAPED_SEPARATORS))
+def test_an_escaped_separator_in_a_proxied_host_keeps_only_meta(tmp_path: Path, name: str) -> None:
+    """rr6b proxy_e2e.py (I1): the squash ran on JSON-escaped bytes, so a separator the proxy
+    escapes added letters and digits (``\\u0001``) between the pieces of the token's hex: the
+    log was kept unchanged with no void, and the whole token could be read back from it."""
+    separator, escape = _ESCAPED_SEPARATORS[name]
+    line = _proxied_log(_split_hex(separator))
+    assert escape in line, "the proxy logs the separator JSON-escaped"
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n', "proxy.jsonl": line})
+    spike._finish(staging, {"exit": 0, "void_reason": None}, [*KNOWN, FAKE_OAUTH.encode()], IDS)
+    assert [p.name for p in staging.iterdir()] == ["meta.json"]
+    assert json.loads((staging / "meta.json").read_text())["void_reason"] == _PROXY_LEAK
+
+
+@pytest.mark.parametrize("shape", ["cut short", "not an object", "not json"])
+def test_proxy_log_lines_that_are_not_records_are_checked_with_escapes_dropped(
+    tmp_path: Path, shape: str
+) -> None:
+    """The log's last line can be cut short by its cap; any line that is not one of the
+    proxy's records is checked with its JSON escapes dropped."""
+    escaped = json.dumps(_split_hex(b"\x01").decode())[1:-1]
+    lines = {
+        "cut short": _proxy_line("api.example.com") + '\n{"ts":"t","host":"' + escaped,
+        "not an object": f'["{escaped}"]\n',
+        "not json": f"egress: {escaped}\n",
+    }
+    proxy = tmp_path / "proxy.jsonl"
+    proxy.write_text(lines[shape])
+    assert spike._proxy_leak_reason(proxy, [*KNOWN, FAKE_OAUTH.encode()]) == _PROXY_LEAK
+
+
+def test_a_proxy_log_line_longer_than_the_proxy_writes_keeps_only_meta(tmp_path: Path) -> None:
+    """The proxy clips hosts, so its lines are short: a longer one is not its own and is not
+    read in pieces (a piece boundary could split an escape); the log counts as unchecked."""
+    proxy = tmp_path / "proxy.jsonl"
+    proxy.write_text(_proxy_line("a" * (80 << 10)) + "\n")
+    assert spike._proxy_leak_reason(proxy, KNOWN) == (
+        f"proxy_log_unchecked: the proxy log could not be checked (ValueError); {META_ONLY}"
+    )
+
+
+def test_the_proxy_check_is_bounded_on_a_full_log_of_escaped_hosts(tmp_path: Path) -> None:
+    line = _proxy_line("\x01a" * 36) + "\n"
+    proxy = tmp_path / "proxy.jsonl"
+    proxy.write_text(line * (config.MAX_PROXY_LOG_BYTES // len(line)))
+    started = time.monotonic()
+    assert spike._proxy_leak_reason(proxy, [*KNOWN, _jwt(3).encode()]) is None
+    assert time.monotonic() - started < 10
+
+
+# --- Fix round 2 (I2): the diff streams to a private file, capped, and stays bytes ---
+
+
+def _honest_text(mib: float, *, seed: int = 1) -> bytes:
+    rng = random.Random(seed)
+    words = ["value", "result", "compute", "items", "index", "total", "self", "return"]
+    out, size = [], 0
+    while size < mib * MIB:
+        line = f"    {' '.join(rng.choice(words) for _ in range(8))} = {rng.randint(0, 99999)}\n"
+        out.append(line)
+        size += len(line)
+    return "".join(out).encode()
+
+
+def _tar_file(path: Path, files: dict[str, bytes]) -> Path:
+    path.write_bytes(_tar(dict(files)))
+    return path
+
+
+def test_the_diff_is_never_held_in_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """rr6b diff_mem.py (I2): the diff was captured whole, decoded to str and encoded again
+    (a 128 MiB file of newlines: a 256 MiB diff, a 938 MiB Python peak). It now goes from git
+    straight to a file, and the scans read it in windows."""
+    import tracemalloc
+
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    base = _tar_file(tmp_path / "base.tar", {"./README.md": b"hello\n"})
+    final = _tar_file(tmp_path / "final.tar",
+                      {"./README.md": b"hello\n", "./big.py": _honest_text(12)})  # fmt: skip
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n'})
+    started = time.monotonic()
+    tracemalloc.start()
+    try:
+        reasons = spike._record_diff(staging, base, final, KNOWN, IDS,
+                                     deadline=time.monotonic() + 120)  # fmt: skip
+        assert reasons == []
+        assert spike._redact_and_scan(staging, KNOWN, ids=IDS,
+                                      deadline=time.monotonic() + 120) == []  # fmt: skip
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert (staging / "agent.diff").stat().st_size > 12 * MIB
+    # About 5 MiB whatever the diff's size (the scan's windows and matchers).
+    assert peak < 8 * MIB, f"Python peaked at {peak >> 20} MiB for a 12 MiB diff"
+    assert time.monotonic() - started < 90
+
+
+def test_a_diff_over_its_cap_voids_the_run_and_keeps_no_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    monkeypatch.setattr(config, "MAX_DIFF_BYTES", 256 * 1024, raising=False)
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n'})
+    final = {"./README.md": b"hello\n", "./big.py": _honest_text(1)}
+    meta = _conclude(staging, BLOB, base_tar=_tar({"./README.md": b"hello\n"}),
+                     final_tar=_tar(dict(final)))  # fmt: skip
+    assert meta["void_reason"] == "diff_too_large: the diff was over 262144 bytes and is not kept"
+    assert sorted(p.name for p in staging.iterdir()) == ["meta.json", "native.ndjson", "session"]
+    assert list((tmp_path / "staging").glob("diff-*")) == [], "no diff tree is left"
+
+
+_GIT_PROBE = r"""
+import json, resource, sys, time
+from pathlib import Path
+from tryout import config, spike
+from tryout.sandbox import collect
+work = Path(sys.argv[1])
+collect.GIT_DIFF_MAX_BYTES = int(sys.argv[2])
+config.STAGING = work / "staging-root"
+staging = work / "run"
+(staging / "session").mkdir(parents=True)
+started = time.monotonic()
+reasons = spike._record_diff(staging, work / "base.tar", work / "final.tar", [], [],
+                             deadline=time.monotonic() + 120)
+unit = 1 if sys.platform == "darwin" else 1024
+print(json.dumps({"reasons": reasons, "elapsed": time.monotonic() - started,
+                  "kept": sorted(p.name for p in staging.iterdir()),
+                  "left": [p.name for p in config.STAGING.glob("diff-*")],
+                  "self": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * unit,
+                  "child": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * unit}))
+"""
+
+
+def test_git_over_its_memory_cap_is_stopped_and_keeps_no_diff(tmp_path: Path) -> None:
+    """git's diff holds every line of both versions of a file, about 43 bytes per newline (16
+    MiB of newlines: 692 MiB; 128 MiB: 1.6 GB). Like gitleaks, it is watched and stopped."""
+    _tar_file(tmp_path / "base.tar", {"./README.md": b"hello\n"})
+    _tar_file(tmp_path / "final.tar", {"./README.md": b"hello\n", "./nl.txt": b"\n" * (6 * MIB)})
+    cap = 96 * MIB
+    run = subprocess.run([sys.executable, "-c", _GIT_PROBE, str(tmp_path), str(cap)],
+                         capture_output=True, text=True, timeout=120)  # fmt: skip
+    assert run.returncode == 0, run.stderr[-2000:]
+    probe = json.loads(run.stdout.strip().splitlines()[-1])
+    assert probe["reasons"] == [
+        "git_memory_capped: git went over 100663296 bytes of memory making the diff, which is "
+        "not kept"
+    ]
+    assert probe["kept"] == ["session"] and probe["left"] == []
+    assert probe["child"] < cap + 64 * MIB, f"git peaked at {probe['child'] >> 20} MiB"
+    assert probe["self"] < 160 * MIB, f"Python peaked at {probe['self'] >> 20} MiB"
+    assert probe["elapsed"] < 30
+
+
+# --- Fix round 2 (M2, M3): unreadable memory fails closed; the report has no name on disk ---
+
+
+@pytest.mark.parametrize("step", ["_finish", "_conclude"])
+def test_unreadable_gitleaks_memory_keeps_only_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    """rr6b mem_unreadable.py (mutation G): with the unreadable-memory check removed, a run
+    whose gitleaks could not be watched kept its evidence."""
+    _fake_gitleaks(tmp_path, monkeypatch, "sleep 0.3; echo '[]'")
+    polls: list[int] = []
+
+    def unreadable(pid: int) -> int | None:
+        polls.append(pid)
+        return None
+
+    monkeypatch.setattr(redact, "_memory_of", unreadable)
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n'})
+    if step == "_finish":
+        spike._finish(staging, {"exit": 0, "void_reason": None}, KNOWN, IDS)
+    else:
+        _conclude(staging, BLOB, base_tar=_tar({"./README.md": b"hello\n"}),
+                  final_tar=_tar({"./README.md": b"hello\n", "./a.py": b"print(1)\n"}))  # fmt: skip
+    assert polls, "the watch read the memory of gitleaks at least once"
+    assert [p.name for p in staging.iterdir()] == ["meta.json"]
+    reason = json.loads((staging / "meta.json").read_text())["void_reason"]
+    assert reason.endswith(
+        f"redaction_failed: RuntimeError while redacting or scanning; {META_ONLY}"
+    )
+
+
+def test_the_gitleaks_report_has_no_name_on_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M3: the unredacted report sat in a named file in $TMPDIR while gitleaks ran. gitleaks
+    writes it to its stdout, so the file is unlinked before gitleaks starts."""
+    links: list[int] = []
+    real = redact._watch_gitleaks
+
+    def watch(argv: list[str], report: Any, deadline: float | None) -> None:
+        links.append(os.fstat(report.fileno()).st_nlink)
+        real(argv, report, deadline)
+        links.append(os.fstat(report.fileno()).st_nlink)
+
+    monkeypatch.setattr(redact, "_watch_gitleaks", watch)
+    _akia_flood(tmp_path / "tree", 0.001)
+    assert redact._gitleaks_hits(tmp_path / "tree", Redactor([])) != []
+    assert links == [0, 0], "the report file has a name"
+
+
+# --- Fix round 2: the session id is looked up without reading agent stdout whole ---
+
+
+def test_the_session_id_is_found_without_reading_the_stream_whole(tmp_path: Path) -> None:
+    """``session_id`` read agent stdout (up to 512 MiB) as one str and split it into lines: one
+    astral character made it four bytes per character, and the lines another copy."""
+    import tracemalloc
+
+    from tryout.agents.base import session_id
+
+    native = tmp_path / "native.ndjson"
+    with open(native, "wb") as out:
+        out.write('{"text": "\U0001f600'.encode() + b"a" * (32 * MIB) + b'"}\n')
+        out.write(b'{"session_id": "s-123"}\n')
+    started = time.monotonic()
+    tracemalloc.start()
+    try:
+        found = session_id(native)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert found == "s-123"
+    assert peak < 4 * MIB, f"peaked at {peak >> 20} MiB for 32 MiB of stdout"
+    assert time.monotonic() - started < 10
+
+
+def _slow_diff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
+    """Trees whose diff keeps git busy for seconds (8 MiB of newlines), with the scan of the
+    changed files skipped, so the watched ``git diff`` is the step under test."""
+    monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    monkeypatch.setattr(collect, "_scan_changed", lambda *args, **kwargs: None)
+    base = _tar_file(tmp_path / "base.tar", {"./README.md": b"hello\n"})
+    final = _tar_file(tmp_path / "final.tar",
+                      {"./README.md": b"hello\n", "./nl.txt": b"\n" * (8 * MIB)})  # fmt: skip
+    return base, final, _staging(tmp_path, {"native.ndjson": '{"t": 1}\n'})
+
+
+def test_unreadable_git_memory_keeps_no_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, final, staging = _slow_diff(tmp_path, monkeypatch)
+    monkeypatch.setattr(redact, "_memory_of", lambda pid: None)
+    started = time.monotonic()
+    reasons = spike._record_diff(staging, base, final, KNOWN, IDS, deadline=time.monotonic() + 60)
+    assert reasons == ["tree_diff_failed: the tree diff failed (RuntimeError)"]
+    # Unwatched, git would finish and the diff be kept; the bound allows for a loaded machine.
+    assert time.monotonic() - started < 5, "stopped at the first check, not waited for"
+    assert sorted(p.name for p in staging.iterdir()) == ["native.ndjson", "session"]
+    assert list((tmp_path / "staging").glob("diff-*")) == []
+
+
+def test_the_watched_git_diff_stops_at_the_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base, final, staging = _slow_diff(tmp_path, monkeypatch)
+    started = time.monotonic()
+    with pytest.raises(redact.RedactionBudgetError):
+        spike._record_diff(staging, base, final, KNOWN, IDS, deadline=started + 0.8)
+    # Past its time git would finish with no error; the bound allows for a loaded machine.
+    assert time.monotonic() - started < 4
+    assert sorted(p.name for p in staging.iterdir()) == ["native.ndjson", "session"]
+    assert list((tmp_path / "staging").glob("diff-*")) == []
+
+
+def test_output_written_past_its_cap_before_the_first_check_is_caught(tmp_path: Path) -> None:
+    """A child that writes past the cap and exits within one poll interval was let through."""
+    with open(tmp_path / "out", "w+b") as out, pytest.raises(redact.ChildStopped) as caught:
+        redact.watch_child(["head", "-c", "65536", "/dev/zero"], out, max_output=1024,
+                           max_memory=1 << 40, stop_at=time.monotonic() + 30)  # fmt: skip
+    assert caught.value.why == "output"

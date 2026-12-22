@@ -69,6 +69,9 @@ MAX_AGENT_STDERR_BYTES = 64 * 1024 * 1024
 MAX_PROXY_LOG_BYTES = 64 * 1024 * 1024
 MAX_EXPORT_BYTES = 256 * 1024 * 1024  # each post-run export command's stdout
 MAX_CREDENTIAL_BYTES = 1024 * 1024  # a credential file read back after the run
+# agent.diff: over it, the run is void and keeps no diff (redacting 128 MiB of honest text
+# took about 115 s of the 300 s budget).
+MAX_DIFF_BYTES = 128 * 1024 * 1024
 
 # Subprocess timeouts, in seconds.
 DOCKER_TIMEOUT_S = 300.0  # default for one docker CLI call

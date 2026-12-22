@@ -20,7 +20,8 @@ length, never parsed as whitespace tokens, and matched one value at a time with 
 which is linear in the text whatever the value, never with a regex built from them.
 
 gitleaks scans agent-written text too, and keeps every finding until it reports: it runs
-watched, stopped past a memory cap and the deadline, and its report is never read past a cap.
+watched (``watch_child``, which git's diff shares), stopped past a memory cap and the deadline,
+and its report goes to a file with no name and is never read past a cap.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ import time
 import urllib.parse
 from bisect import bisect_right
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, BinaryIO
@@ -1219,8 +1220,10 @@ def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
 # one key-shaped line per 21 bytes grows it by about 250 bytes per byte scanned (8 MiB: 2.1 GB),
 # and its JSON report by 50 (433 MB, 2.2 GB once parsed). macOS refuses RLIMIT_AS and
 # RLIMIT_DATA (setrlimit fails with EINVAL), so gitleaks' memory is watched instead, every
-# 10 ms, and it is stopped past GITLEAKS_MAX_BYTES. Its report goes to a private file, is never
-# read past MAX_GITLEAKS_REPORT_BYTES, and is parsed only if it is within that cap.
+# 10 ms, and it is stopped past GITLEAKS_MAX_BYTES (checks land 15-28 ms apart under load, and
+# gitleaks can grow 50-70 MiB between two, so it can stop that far past the cap). Its report goes
+# to an unlinked private file, is never read past MAX_GITLEAKS_REPORT_BYTES, and is parsed only
+# if it is within that cap.
 GITLEAKS_MAX_BYTES = 512 << 20
 MAX_GITLEAKS_REPORT_BYTES = 16 << 20
 _GITLEAKS_POLL_S = 0.01
@@ -1275,43 +1278,85 @@ def _memory_of(pid: int) -> int | None:
         return None
 
 
-def _watch_gitleaks(argv: list[str], report: BinaryIO, deadline: float | None) -> None:
-    """Run gitleaks with its report going to ``report``, stopping it past the time budget
-    (``deadline``, else ``_GITLEAKS_TIMEOUT_S``), past ``GITLEAKS_MAX_BYTES`` of memory, or once
-    its report is over ``MAX_GITLEAKS_REPORT_BYTES``. Its stderr is dropped (unbounded)."""
-    budgeted = deadline is not None and deadline - time.monotonic() < _GITLEAKS_TIMEOUT_S
-    stop_at = (
-        deadline if budgeted and deadline is not None else time.monotonic() + _GITLEAKS_TIMEOUT_S
-    )
+class ChildStopped(Exception):
+    """``watch_child`` stopped its child: ``why`` is "output", "memory" or "time"."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.why = why
+
+
+def watch_child(
+    argv: list[str],
+    out: BinaryIO,
+    *,
+    max_output: int,
+    max_memory: int,
+    stop_at: float,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> int:
+    """Run ``argv`` with its stdout going straight to ``out`` (stderr dropped: unbounded) and
+    return its exit code. Every ``_GITLEAKS_POLL_S`` it is checked, and stopped (killed and
+    reaped) with ChildStopped once ``out`` is over ``max_output`` bytes ("output"), its memory
+    is over ``max_memory`` ("memory") or ``time.monotonic()`` is past ``stop_at`` ("time"). A
+    memory that cannot be read while the child runs stops it too (RuntimeError): an
+    unwatched child has no limit."""
     child = subprocess.Popen(
-        argv, stdin=subprocess.DEVNULL, stdout=report, stderr=subprocess.DEVNULL
+        argv, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL, cwd=cwd, env=env
     )
     try:
         while True:
             try:
-                code = child.wait(timeout=_GITLEAKS_POLL_S)
-                break
+                code: int | None = child.wait(timeout=_GITLEAKS_POLL_S)
             except subprocess.TimeoutExpired:
-                pass
-            if os.fstat(report.fileno()).st_size > MAX_GITLEAKS_REPORT_BYTES:
-                raise ScrubCapError(
-                    f"gitleaks wrote a report over {MAX_GITLEAKS_REPORT_BYTES} bytes"
-                )
+                code = None
+            # Checked after an exit too: a child can write past the cap before the first check.
+            if os.fstat(out.fileno()).st_size > max_output:
+                raise ChildStopped("output")
+            if code is not None:
+                return code
             used = _memory_of(child.pid)
             if used is None and child.poll() is None:
-                raise RuntimeError("gitleaks' memory could not be read")
-            if used is not None and used > GITLEAKS_MAX_BYTES:
-                raise GitleaksMemoryError(
-                    f"gitleaks went over {GITLEAKS_MAX_BYTES} bytes of memory and was stopped"
-                )
+                raise RuntimeError(f"the memory of {Path(argv[0]).name} could not be read")
+            if used is not None and used > max_memory:
+                raise ChildStopped("memory")
             if time.monotonic() > stop_at:
-                if budgeted:
-                    raise RedactionBudgetError("gitleaks ran past the time budget")
-                raise subprocess.TimeoutExpired(argv, _GITLEAKS_TIMEOUT_S)
+                raise ChildStopped("time")
     finally:
         if child.poll() is None:
             child.kill()
             child.wait()
+
+
+def _watch_gitleaks(argv: list[str], report: BinaryIO, deadline: float | None) -> None:
+    """Run gitleaks with its report going to ``report``, stopping it past the time budget
+    (``deadline``, else ``_GITLEAKS_TIMEOUT_S``), past ``GITLEAKS_MAX_BYTES`` of memory, or once
+    its report is over ``MAX_GITLEAKS_REPORT_BYTES``."""
+    budgeted = deadline is not None and deadline - time.monotonic() < _GITLEAKS_TIMEOUT_S
+    stop_at = (
+        deadline if budgeted and deadline is not None else time.monotonic() + _GITLEAKS_TIMEOUT_S
+    )
+    try:
+        code = watch_child(
+            argv,
+            report,
+            max_output=MAX_GITLEAKS_REPORT_BYTES,
+            max_memory=GITLEAKS_MAX_BYTES,
+            stop_at=stop_at,
+        )
+    except ChildStopped as stop:
+        if stop.why == "output":
+            raise ScrubCapError(
+                f"gitleaks wrote a report over {MAX_GITLEAKS_REPORT_BYTES} bytes"
+            ) from None
+        if stop.why == "memory":
+            raise GitleaksMemoryError(
+                f"gitleaks went over {GITLEAKS_MAX_BYTES} bytes of memory and was stopped"
+            ) from None
+        if budgeted:
+            raise RedactionBudgetError("gitleaks ran past the time budget") from None
+        raise subprocess.TimeoutExpired(argv, _GITLEAKS_TIMEOUT_S) from None
     if code < 0:
         raise GitleaksKilledError(f"gitleaks was killed by signal {-code}")
     if code != 0:
@@ -1319,13 +1364,14 @@ def _watch_gitleaks(argv: list[str], report: BinaryIO, deadline: float | None) -
 
 
 def _read_report(report: BinaryIO) -> bytes:
-    """gitleaks' report from its start, never more than ``MAX_GITLEAKS_REPORT_BYTES`` of it read:
-    past that, ScrubCapError."""
-    report.seek(0)
-    data = report.read(MAX_GITLEAKS_REPORT_BYTES + 1)
-    if len(data) > MAX_GITLEAKS_REPORT_BYTES:
+    """gitleaks' report (gitleaks has exited), read only if it is within
+    ``MAX_GITLEAKS_REPORT_BYTES`` (else ScrubCapError), and then exactly its size: a read of
+    the cap would allocate the cap, whatever the report's size."""
+    size = os.fstat(report.fileno()).st_size
+    if size > MAX_GITLEAKS_REPORT_BYTES:
         raise ScrubCapError(f"gitleaks wrote a report over {MAX_GITLEAKS_REPORT_BYTES} bytes")
-    return data
+    report.seek(0)
+    return report.read(size)
 
 
 def _gitleaks_hits(root: Path, redactor: Redactor, shown: _Shown | None = None) -> list[_Hit]:
@@ -1343,19 +1389,19 @@ def _gitleaks_hits(root: Path, redactor: Redactor, shown: _Shown | None = None) 
     )
     redactor.check_deadline()
     # The JSON report is unredacted, so each finding's secret can be hashed (and redacted in
-    # place by ``scrub_tree``): it goes to a file only this user can read, in a private
-    # temporary folder, is read once and is deleted with the folder; it is never logged.
+    # place by ``scrub_tree``). gitleaks writes it to its stdout, a file in a private temporary
+    # folder that is unlinked before gitleaks starts (``TemporaryFile``): no path names it, and
+    # the system frees it once the descriptor closes, a hard kill included. It is read once and
+    # never logged.
     with tempfile.TemporaryDirectory() as tmp:
         empty = Path(tmp) / "no-ignore-file"
         empty.mkdir()
-        report_path = Path(tmp) / "report.json"
         argv = [
             binary, "dir", str(root), "--no-banner", "--ignore-gitleaks-allow",
             "--gitleaks-ignore-path", str(empty), "-c", str(gitleaks_config()),
             "--report-format", "json", "--report-path", "-", "--exit-code", "0",
         ]  # fmt: skip
-        fd = os.open(report_path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w+b") as report:
+        with tempfile.TemporaryFile(dir=tmp) as report:
             if moved:
                 os.rename(ignore_file, hidden)
             try:
@@ -1406,14 +1452,21 @@ def _gitleaks_hits(root: Path, redactor: Redactor, shown: _Shown | None = None) 
 # The proxy log is written on the host, but the agent chooses the host names in it: the proxy
 # logs them lower-cased, clipped and JSON-escaped, so a credential an agent put in one (to send
 # it out by DNS or in a CONNECT line) is in no form the redactor matches. The log is checked
-# against the injected credentials only (never a value the agent could choose), ASCII case
-# folded and every byte but a letter or digit dropped, for the forms a host name can carry:
-# the value, its 24-character prefix, base64, hex (dotted into labels or not) and base32, of
-# the value and of its prefix (a long host is clipped).
+# against the injected credentials only (never a value the agent could choose), JSON escapes
+# dropped (the proxy escapes every control and non-ASCII character, so a tab, ``\x01`` or
+# ``\xe9`` between two pieces adds no letter or digit), ASCII case folded and every byte but a
+# letter or digit dropped, for the forms a host name can carry: the value, its 24-character
+# prefix, base64, hex (dotted into labels or not) and base32, of the value and of its prefix (a
+# long host is clipped). Each form must sit in one line: a credential split across several
+# host names, one piece per lookup, is not found (a known limit).
 _SQUASH_DROP = bytes(b for b in range(256) if not chr(b).isascii() or not chr(b).isalnum())
 _SQUASH_FOLD = bytes.maketrans(string.ascii_uppercase.encode(), string.ascii_lowercase.encode())
 _MIN_LEAK = 12  # letters and digits
 _LEAK_CHUNK = 4 << 20
+# The proxy's lines are a few hundred bytes (it clips hosts); a longer one is not its own.
+_MAX_LOG_LINE = 64 << 10
+# One JSON escape: ``\uXXXX`` or a backslash and the character it escapes (``\\`` included).
+_JSON_ESCAPE = re.compile(rb"\\(?:u[0-9a-fA-F]{4}|.)", re.DOTALL)
 
 
 def _squash(data: bytes) -> bytes:
@@ -1458,25 +1511,36 @@ def _leak_needles(secrets: Sequence[bytes]) -> list[bytes]:
 
 def log_holds_secret(path: Path, secrets: Sequence[bytes], *, max_bytes: int) -> bool:
     """Whether the first ``max_bytes`` of the log at ``path`` hold a form of ``secrets`` in any
-    case, separators ignored (see above). Streamed in 4 MiB reads, one ``bytes`` search per
-    needle (at most a few dozen, from the injected credentials): linear in the log."""
+    case, separators ignored (see above). Read in whole lines, never cut (so no JSON escape is),
+    at most ``_MAX_LOG_LINE`` bytes each: past it, ValueError (the caller keeps meta.json only).
+    The lines are searched in batches of about 4 MiB, one ``bytes`` search per needle (at most
+    a few dozen, from the injected credentials): linear in the log."""
     needles = _leak_needles(secrets)
     if not needles:
         return False
-    overlap = max(len(n) for n in needles) - 1
-    tail = b""
+    batch: list[bytes] = []
+    size = 0
     left = max_bytes
     with open(path, "rb") as source:
-        while left > 0:
-            data = source.read(min(_LEAK_CHUNK, left))
-            if not data:
-                break
-            left -= len(data)
-            window = tail + _squash(data)
-            if any(needle in window for needle in needles):
-                return True
-            tail = window[len(window) - overlap :] if overlap else b""
-    return False
+        while left > 0 and (line := source.readline(min(_MAX_LOG_LINE + 1, left))):
+            left -= len(line)
+            if len(line) > _MAX_LOG_LINE:
+                raise ValueError(f"a log line is over {_MAX_LOG_LINE} bytes")
+            batch.append(line)
+            size += len(line)
+            if size >= _LEAK_CHUNK:
+                if _lines_hold(batch, needles):
+                    return True
+                batch, size = [], 0
+    return _lines_hold(batch, needles)
+
+
+def _lines_hold(lines: list[bytes], needles: list[bytes]) -> bool:
+    """Whether whole log lines hold a needle once their JSON escapes are dropped and they are
+    squashed. The last line of a capped log can be cut short: an escape cut at its end leaves
+    at most a few letters or digits, after every needle that could end there."""
+    text = _squash(_JSON_ESCAPE.sub(b"", b"".join(lines)))
+    return any(needle in text for needle in needles)
 
 
 _SCRUB_ROUNDS = 4  # matched values, gitleaks' whole match, reported lines, a stub file
@@ -1505,7 +1569,7 @@ def scrub_tree(
 
     Known secret forms, read-back secrets (``untrusted``) and account identifiers (``ids``)
     are not touched: if one is found, ``left`` lists them at once and nothing is changed. An
-    identifier in an exempt file is not reported (``diff_trees`` compared it with the base);
+    identifier in an exempt file is not reported (``write_diff`` compared it with the base);
     a known secret form is reported anywhere. Otherwise each round redacts, then
     scans again: (1) the matched values, as exact strings, in every file and name; (2)
     gitleaks' whole match; (3) the reported lines; (4) the reported file is replaced by a stub.
