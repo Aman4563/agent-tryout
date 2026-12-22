@@ -1,6 +1,5 @@
 """The environment builder without Docker: what it asks Docker for, and what it refuses."""
 
-import contextlib
 import json
 import subprocess
 from pathlib import Path
@@ -193,14 +192,13 @@ def test_the_image_checks_run_offline(monkeypatch: pytest.MonkeyPatch) -> None:
         if args[0] == "run":
             runs.append(args)
         out = b"arm64" if args[0] == "image" else b""
-        if "-c" in args and "python" in args:
+        if any("find_spec" in arg for arg in args):
             out = b'["/opt/venv", null]'
         return subprocess.CompletedProcess(args, 0, out, b"")
 
     monkeypatch.setattr(docker, "run", run)
-    with contextlib.suppress(ValueError):  # the base image's own Python answers nothing here
-        build.check_image("img", recipe())
-    assert len(runs) >= 3
+    build.check_image("img", recipe())
+    assert len(runs) >= 7
     for argv in runs:
         flags = argv[: argv.index("img")]
         assert flags.count("--network") == 1

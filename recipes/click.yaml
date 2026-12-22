@@ -35,10 +35,17 @@ install:
     info.mkdir()
     (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: click\nVersion: {version}\n")
     EOF
+  # The workspace's src/ comes last on the import path, after the installed packages, so nothing
+  # in it can stand in for pytest or a package it needs. A .pth file names one folder a line; a line
+  # that starts with "import" would be run. Python also looks for sitecustomize at its start: the
+  # empty one here is found before one in src/.
+  - |
+    site=/opt/venv/lib/python3.12/site-packages
+    echo /workspace/src > "$site/workspace.pth"
+    : > "$site/sitecustomize.py"
 prepare: []
 env:
   PATH: /opt/venv/bin:/usr/local/bin:/usr/bin:/bin
-  PYTHONPATH: /workspace/src
   PYTHONDONTWRITEBYTECODE: "1"
   # `python -m pytest` would put the workspace's root first on the import path, where a file
   # named like a module of Python or pytest takes its place; plain `pytest` does not.
@@ -52,8 +59,9 @@ test_globs:
   - tests/**
 source_roots:
   - src/click
-# src/ comes before the installed packages on the import path, so whatever is new beside click
-# there can stand in for pytest or a module it uses. The others would override pyproject.toml.
+# A second line of defense: src/ comes last on the import path, so what is new beside click there
+# only reaches Python under a name that nothing installed has. The others would override
+# pyproject.toml.
 tamper_globs:
   - src/**
   - "!src/click/**"

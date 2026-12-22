@@ -48,6 +48,17 @@ import importlib.util, json, sys
 spec = importlib.util.find_spec(sys.argv[1])
 print(json.dumps([sys.prefix, None if spec is None else str(spec.origin)]))
 """
+# The folders that .pth files add to the import path. Python leaves out one that does not exist
+# yet, so a probe for the target cannot see what a folder in the image would add.
+_PYTHON_PTH = """
+import os, pathlib, sysconfig
+site = pathlib.Path(sysconfig.get_path("purelib"))
+for file in sorted(site.glob("*.pth")):
+    for line in file.read_text().splitlines():
+        if line.strip() and not line.startswith(("#", "import ", "import\\t")):
+            if os.path.lexists(site / line.rstrip()):
+                print(f"{file.name} adds {line}, which is in the image")
+"""
 
 
 class BuildError(RuntimeError):
@@ -176,6 +187,8 @@ def check_image(ref: str, recipe: Recipe) -> None:
             origin = origin or json.loads(_inside(ref, recipe.env, argv))[1]
         if origin is not None:
             raise BuildCheckError("target_not_installed", origin)
+        if found := _inside(ref, recipe.env, ["python", "-I", "-c", _PYTHON_PTH]):
+            raise BuildCheckError("target_not_installed", found)
     find = _FIND_PYTHON if recipe.language == "python" else _FIND_NODE
     if found := _inside(ref, recipe.env, ["sh", "-c", find, "_", target]):
         raise BuildCheckError("target_not_installed", found)

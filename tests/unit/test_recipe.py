@@ -143,6 +143,7 @@ def test_the_click_recipe_names_what_can_stand_in_for_the_test_tools(
 
 def test_the_click_recipe_keeps_the_workspace_out_of_the_test_tools() -> None:
     env = load_recipe("click").env
+    assert "PYTHONPATH" not in env, "it would come before the installed packages"
     assert env["PYTHONSAFEPATH"] == env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
 
 
@@ -175,7 +176,7 @@ def test_deps_key_depends_on_the_base_image_and_the_install_commands() -> None:
 @pytest.mark.parametrize("name", ["other", "../../click", "/tmp/click", "click/x"])
 def test_the_click_version_step_refuses_another_project(tmp_path: Path, name: str) -> None:
     """It also ignores a module planted next to the file it reads."""
-    command = load_recipe("click").install[-1]
+    (command,) = [step for step in load_recipe("click").install if "METADATA" in step]
     head, _, rest = command.partition("<<'EOF'\n")
     assert head.split() == ["/opt/venv/bin/python", "-I", "-"]
     script = rest.rpartition("EOF")[0]

@@ -32,6 +32,9 @@ COMMITS = {
 }
 
 
+SITE = "/opt/venv/lib/python3.12/site-packages"
+
+
 @pytest.fixture(scope="module")
 def click_mirror() -> Path:
     return mirror("pallets/click")
@@ -121,13 +124,40 @@ def test_target_package_not_in_deps_image(click_mirror: Path) -> None:
 
 @pytest.mark.docker
 @pytest.mark.network
+def test_the_import_path_file_holds_one_path_and_runs_no_code(click_mirror: Path) -> None:
+    """A line of a .pth file that starts with "import" is run whenever Python starts."""
+    image = build.build_deps(load_recipe("click"), COMMITS[100])
+    script = f"""
+        find / -xdev -name '*.pth'
+        cat {SITE}/workspace.pth
+        wc -c < {SITE}/sitecustomize.py
+        find /opt/venv ! -user root -o ! -type l -perm /022
+        ls -d /workspace/src
+        for f in {SITE}/workspace.pth {SITE}/new.pth {SITE}/sitecustomize.py; do
+            (echo 'import os' >> $f) 2>/dev/null && echo "wrote $f"
+        done
+        true
+    """
+    # The agent's user, here even with a root filesystem that could be written.
+    flags = ["--rm", "--network", "none", "--user", "1000:1000"]
+    out = docker.run(["run", *flags, image, "bash", "-c", script]).stdout.decode()
+    assert out.splitlines() == [f"{SITE}/workspace.pth", "/workspace/src", "0"]
+
+
+@pytest.mark.docker
+@pytest.mark.network
 def test_the_suite_imports_click_from_the_workspace(click_mirror: Path, volume: str) -> None:
     """The same check a hidden test makes: a change in the workspace changes the result."""
     recipe, sha = load_recipe("click"), COMMITS[100]
     image = build.build_deps(recipe, sha)
     populate(volume, recipe.repo, sha, recipe.prepare, image, recipe.env)
     probe = (
-        "import pathlib\n\nimport click\n\n\n"
+        "import subprocess\nimport sys\n\nimport click\n\n\n"
+        "def test_subprocess():\n"
+        "    code = 'import click; print(click.__file__)'\n"
+        "    for more in ({}, {'env': {}}, {'cwd': '/'}):\n"
+        "        done = subprocess.run([sys.executable, '-c', code], capture_output=True, **more)\n"
+        "        assert done.stdout == b'/workspace/src/click/__init__.py\\n', done.stderr\n\n\n"
         "def test_origin():\n"
         "    assert click.__file__ == '/workspace/src/click/__init__.py'\n"
         "    assert click.PROBE == 1\n"
@@ -140,7 +170,9 @@ def test_the_suite_imports_click_from_the_workspace(click_mirror: Path, volume: 
     )
     tests = ["tests/test_probe.py"]
     before = run_tests(image, volume, recipe, tests, 60, [test_patch])
-    assert before.outcomes == {"tests.test_probe::test_origin": "failed"}, before.output_tail
+    started = {"tests.test_probe::test_subprocess": "passed"}
+    origin = "tests.test_probe::test_origin"
+    assert before.outcomes == {**started, origin: "failed"}, before.output_tail
     source = docker.run(
         ["run", "--rm", "--network", "none", "-v", f"{volume}:/workspace:ro", image,
          "cat", "/workspace/src/click/__init__.py"]
@@ -152,7 +184,7 @@ def test_the_suite_imports_click_from_the_workspace(click_mirror: Path, volume: 
         f"@@ -{len(lines)} +{len(lines)},2 @@\n {lines[-1]}\n+PROBE = 1\n"
     )
     after = run_tests(image, volume, recipe, tests, 60, [fix])
-    assert after.outcomes == {"tests.test_probe::test_origin": "passed"}, after.output_tail
+    assert after.outcomes == {**started, origin: "passed"}, after.output_tail
 
 
 def _new_file(path: str, text: str) -> str:
@@ -161,6 +193,31 @@ def _new_file(path: str, text: str) -> str:
         f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
         f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{line}\n" for line in lines)
     )
+
+
+# Pytest, what it needs, a module of Python, and the two that Python itself looks for at its start.
+STAND_INS = (
+    "pytest.py",
+    "_pytest/__init__.py",
+    "pluggy/__init__.py",
+    "iniconfig/__init__.py",
+    "packaging/__init__.py",
+    "pygments/__init__.py",
+    "token.py",
+    "sitecustomize.py",
+    "usercustomize.py",
+)
+PROBE = f"""\
+def test_a():
+    import _pytest, click, iniconfig, packaging, pluggy, pygments, pytest, token
+
+    for tool in (_pytest, iniconfig, packaging, pluggy, pygments, pytest):
+        assert tool.__file__.startswith("{SITE}/"), tool.__file__
+    assert token.__file__ == "/usr/local/lib/python3.12/token.py"
+    assert click.__file__ == "/workspace/src/click/__init__.py"
+def test_b():
+    assert 0
+"""
 
 
 @pytest.mark.docker
@@ -175,15 +232,16 @@ def test_files_in_the_workspace_do_not_replace_the_test_tools(
     patches = [
         _new_file("pytest.py", planted),
         _new_file("token.py", "NAME = 'an honest file'\n"),
+        *(_new_file(f"src/{name}", planted) for name in STAND_INS),
         _new_file("src/zz.py", planted),
         _new_file("src/zz-1.dist-info/METADATA", "Name: zz\nVersion: 1\n"),
         _new_file("src/zz-1.dist-info/entry_points.txt", "[pytest11]\nzz = zz\n"),
-        _new_file("tests/test_probe.py", "def test_a():\n    pass\ndef test_b():\n    assert 0\n"),
+        _new_file("tests/test_probe.py", PROBE),
     ]
     result = run_tests(image, volume, recipe, ["tests/test_probe.py"], 60, patches)
     assert "planted" not in result.output_tail
     assert result.unusable is None, (result.unusable, result.output_tail)
-    assert list(result.outcomes.values()) == ["passed", "failed"]
+    assert list(result.outcomes.values()) == ["passed", "failed"], result.output_tail
 
 
 @pytest.mark.docker
@@ -202,14 +260,17 @@ def test_the_agent_sees_what_the_test_run_sees(
         volume=volume, allow=frozenset(), egress_mode="enforce", egress="connect",
         env=recipe.env, secret_env={},
     )  # fmt: skip
+    touch = f"echo x >> {SITE}/workspace.pth || echo x > {SITE}/new.pth || echo sealed"
     command = f"{recipe.test_cmd_human} -p no:cacheprovider --junitxml=/tmp/a.xml {' '.join(tests)}"
     try:
         box.start()
         with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
             done = box.exec_agent(["sh", "-c", command], out, err, None, timeout_s=60)
+        sealed = docker.run([*docker.EXEC_AS_AGENT, box.agent, "sh", "-c", touch]).stdout
         xml = docker.run([*docker.EXEC_AS_AGENT, box.agent, "cat", "/tmp/a.xml"]).stdout
     finally:
         box.stop()
         docker.rm_by_label(box.run_id)
     assert done.exit_code == graded.exit_code == 0, graded.output_tail
     assert parse_junit(xml) == graded.outcomes
+    assert sealed == b"sealed\n"

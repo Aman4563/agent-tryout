@@ -8,6 +8,7 @@ COPY . /deps/
 ARG INSTALL
 ENV UV_PYTHON_DOWNLOADS=never
 RUN bash -euxo pipefail -c "$INSTALL"
+RUN chmod -R go-w /opt/venv
 
 FROM ${BASE_IMAGE}
 COPY --from=build /opt/venv /opt/venv

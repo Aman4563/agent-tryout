@@ -91,6 +91,20 @@ def test_what_the_recipes_own_import_path_reaches_is_found(derived: Callable[[st
         build.check_image(image, recipe(env={**ENV, "PYTHONPATH": "/srv/lib"}))
 
 
+SITE = "/opt/venv/lib/python3.12/site-packages"
+
+
+def test_a_folder_that_a_pth_file_adds_must_not_exist(derived: Callable[[str], str]) -> None:
+    add = f"echo /workspace/src > {SITE}/w.pth"
+    build.check_image(derived(add), recipe(env=ENV))
+    assert _failed(derived(f"{add} && mkdir /workspace/src")) == "target_not_installed"
+    elsewhere = f"echo /srv/code > {SITE}/w.pth"
+    build.check_image(derived(elsewhere), recipe(env=ENV))
+    assert _failed(derived(f"{elsewhere} && mkdir /srv/code")) == "target_not_installed"
+    linked = f"{add} && ln -s /nowhere /workspace/src"
+    assert _failed(derived(linked)) == "target_not_installed"
+
+
 def test_a_name_and_version_without_files_is_no_installation(
     derived: Callable[[str], str],
 ) -> None:
