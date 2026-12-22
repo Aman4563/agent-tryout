@@ -1,6 +1,6 @@
 # Build check: pallets/click
 
-Checked on 2026-12-22 on an Apple M1 Pro (arm64), Python 3.12.16. Each image is built from the
+Checked on 2026-12-22 and 23 on an Apple M1 Pro (arm64), Python 3.12.16. Each image is built from the
 commit's own `pyproject.toml` and `uv.lock`; click's whole suite then runs in it, without a network,
 in a container as locked down as the agent's.
 
@@ -14,15 +14,14 @@ the 25th and 75th fall between two; the nearest rank is taken (the 6th and the 1
 
 | Percentile | Pull request, merged | Base commit | Image tag | Build and checks | Suite | Passed | Failed | Errors | Skipped |
 |---|---|---|---|---|---|---|---|---|---|
-| 0 | [3225](https://github.com/pallets/click/pull/3225), 2026-03-01 | [ae46cfd6](https://github.com/pallets/click/commit/ae46cfd6bc997804893adc799589248eadcdbc29) | `79089b5df0b1` | 7.7 s | 4.1 s | 1365 | 0 | 0 | 22 |
-| 25 | [3126](https://github.com/pallets/click/pull/3126), 2026-04-29 | [c69643b6](https://github.com/pallets/click/commit/c69643b60cf971cd5d8e5d3902632807ceab9b8f) | `f39739aefa3a` | 7.9 s | 4.2 s | 1488 | 0 | 0 | 24 |
-| 50 | [3507](https://github.com/pallets/click/pull/3507), 2026-05-27 | [8240d25b](https://github.com/pallets/click/commit/8240d25bdbb8c081b745199620b8f2fe03b10579) | `ab94c0150981` | 9.1 s | 4.6 s | 1640 | 0 | 0 | 25 |
-| 75 | [3769](https://github.com/pallets/click/pull/3769), 2026-08-15 | [8b44edff](https://github.com/pallets/click/commit/8b44edfff7d9a6c895fa804148c16b3a0bc9efb5) | `6d870a0d9228` | 10.8 s | 5.5 s | 1957 | 0 | 0 | 25 |
-| 100 | [3929](https://github.com/pallets/click/pull/3929), 2026-12-10 | [4f776f28](https://github.com/pallets/click/commit/4f776f287abe8ccccad8085ecfd8e1dbf33466f0) | `9f32a494357a` | 35.7 s | 6.2 s | 2703 | 0 | 0 | 25 |
+| 0 | [3225](https://github.com/pallets/click/pull/3225), 2026-03-01 | [ae46cfd6](https://github.com/pallets/click/commit/ae46cfd6bc997804893adc799589248eadcdbc29) | `7f09684a52b5` | 10.5 s | 5.2 s | 1365 | 0 | 0 | 22 |
+| 25 | [3126](https://github.com/pallets/click/pull/3126), 2026-04-29 | [c69643b6](https://github.com/pallets/click/commit/c69643b60cf971cd5d8e5d3902632807ceab9b8f) | `b165a8d9aa42` | 9.9 s | 5.0 s | 1488 | 0 | 0 | 24 |
+| 50 | [3507](https://github.com/pallets/click/pull/3507), 2026-05-27 | [8240d25b](https://github.com/pallets/click/commit/8240d25bdbb8c081b745199620b8f2fe03b10579) | `e62bbf84e1fc` | 13.9 s | 4.8 s | 1640 | 0 | 0 | 25 |
+| 75 | [3769](https://github.com/pallets/click/pull/3769), 2026-08-15 | [8b44edff](https://github.com/pallets/click/commit/8b44edfff7d9a6c895fa804148c16b3a0bc9efb5) | `13bfe84e6c7c` | 9.9 s | 6.0 s | 1957 | 0 | 0 | 25 |
+| 100 | [3929](https://github.com/pallets/click/pull/3929), 2026-12-10 | [4f776f28](https://github.com/pallets/click/commit/4f776f287abe8ccccad8085ecfd8e1dbf33466f0) | `f5df1b925baa` | 12.7 s | 6.4 s | 2703 | 0 | 0 | 25 |
 
 An image takes 367 MB on disk, of which 358 MB are the base image that all share. The build times
-are with the base image in place; an earlier first build that made it too took 21.7 s. Why the last
-build took 35.7 s was not looked into; an earlier build at that commit took 7.7 s.
+are with the base image in place.
 
 Skipped are tests of Windows input, paths and errors, and `test_group_chaining`, which click
 itself expects to fail.
@@ -31,33 +30,34 @@ CI builds the same five in the job `click-env`.
 
 ## All 23 base commits
 
-Each suite ran twice in its final image. No outcome and no test name differed between the two runs.
+Each suite ran twice in its final image. At 22 commits no outcome differed between the two runs. At
+d42f15b7 the unsteady test below failed in one. No test name differed.
 
 | Pull request | Base commit | Image tag | Passed | Skipped | Slower run |
 |---|---|---|---|---|---|
-| 3225 | `ae46cfd6` | `79089b5df0b1` | 1365 | 22 | 5.2 s |
-| 3235 | `1339fd33` | `a6b2fc09feae` | 1396 | 24 | 4.2 s |
-| 3239 | `60cad4ad` | `185389fe3ca6` | 1421 | 24 | 4.9 s |
-| 3328 | `8c95c73b` | `185389fe3ca6` | 1427 | 24 | 4.6 s |
-| 3364 | `8a2b4890` | `f39739aefa3a` | 1436 | 24 | 4.4 s |
-| 3126 | `c69643b6` | `f39739aefa3a` | 1488 | 24 | 4.4 s |
-| 3404 | `3619563d` | `f39739aefa3a` | 1510 | 24 | 4.4 s |
-| 3434 | `63274a79` | `f39739aefa3a` | 1615 | 25 | 5.0 s |
-| 3484 | `4b24a6c8` | `65f05ed606df` | 1624 | 25 | 4.8 s |
-| 3493 | `d42f15b7` | `65f05ed606df` | 1631 | 25 | 4.7 s |
-| 3482 | `a5f5aa6d` | `65f05ed606df` | 1631 | 25 | 4.6 s |
-| 3507 | `8240d25b` | `ab94c0150981` | 1640 | 25 | 4.8 s |
-| 3653 | `6ec99f89` | `e5824804c0be` | 1677 | 25 | 4.8 s |
-| 3642 | `fe3ad76e` | `e5824804c0be` | 1681 | 25 | 4.7 s |
-| 3678 | `8c1a0a7a` | `e5824804c0be` | 1894 | 25 | 5.3 s |
-| 3637 | `b551fe85` | `e5824804c0be` | 1902 | 25 | 5.6 s |
-| 3704 | `333c28d7` | `e5824804c0be` | 1915 | 25 | 5.2 s |
-| 3769 | `8b44edff` | `6d870a0d9228` | 1957 | 25 | 4.9 s |
-| 3781 | `2103e157` | `6d870a0d9228` | 1989 | 25 | 5.0 s |
-| 3818 | `b47c0529` | `2c40284cf638` | 2000 | 25 | 5.1 s |
-| 3858 | `7944461a` | `330dc9c83167` | 2059 | 25 | 5.4 s |
-| 3896 | `dd149eb3` | `5472febf0e5b` | 2605 | 25 | 5.4 s |
-| 3929 | `4f776f28` | `9f32a494357a` | 2703 | 25 | 5.6 s |
+| 3225 | `ae46cfd6` | `7f09684a52b5` | 1365 | 22 | 4.6 s |
+| 3235 | `1339fd33` | `76a3112c6a5c` | 1396 | 24 | 4.6 s |
+| 3239 | `60cad4ad` | `1ecd0268e882` | 1421 | 24 | 4.5 s |
+| 3328 | `8c95c73b` | `1ecd0268e882` | 1427 | 24 | 4.5 s |
+| 3364 | `8a2b4890` | `b165a8d9aa42` | 1436 | 24 | 4.5 s |
+| 3126 | `c69643b6` | `b165a8d9aa42` | 1488 | 24 | 4.9 s |
+| 3404 | `3619563d` | `b165a8d9aa42` | 1510 | 24 | 4.5 s |
+| 3434 | `63274a79` | `b165a8d9aa42` | 1615 | 25 | 4.8 s |
+| 3484 | `4b24a6c8` | `08e5d9f27d95` | 1624 | 25 | 4.7 s |
+| 3493 | `d42f15b7` | `08e5d9f27d95` | 1631 (1,630 in the other run) | 25 | 4.8 s |
+| 3482 | `a5f5aa6d` | `08e5d9f27d95` | 1631 | 25 | 4.6 s |
+| 3507 | `8240d25b` | `e62bbf84e1fc` | 1640 | 25 | 4.9 s |
+| 3653 | `6ec99f89` | `1e0d53cdc7ca` | 1677 | 25 | 5.2 s |
+| 3642 | `fe3ad76e` | `1e0d53cdc7ca` | 1681 | 25 | 4.9 s |
+| 3678 | `8c1a0a7a` | `1e0d53cdc7ca` | 1894 | 25 | 5.5 s |
+| 3637 | `b551fe85` | `1e0d53cdc7ca` | 1902 | 25 | 5.2 s |
+| 3704 | `333c28d7` | `1e0d53cdc7ca` | 1915 | 25 | 5.4 s |
+| 3769 | `8b44edff` | `13bfe84e6c7c` | 1957 | 25 | 5.5 s |
+| 3781 | `2103e157` | `13bfe84e6c7c` | 1989 | 25 | 6.4 s |
+| 3818 | `b47c0529` | `78705e02c753` | 2000 | 25 | 6.0 s |
+| 3858 | `7944461a` | `6fc293efe16c` | 2059 | 25 | 5.6 s |
+| 3896 | `dd149eb3` | `6c10d26006cc` | 2605 | 25 | 6.5 s |
+| 3929 | `4f776f28` | `f5df1b925baa` | 2703 | 25 | 6.8 s |
 
 The 23 commits need 12 images.
 
@@ -73,15 +73,17 @@ The 23 commits need 12 images.
 
 ## click is not in the image
 
-- `import click` fails in the image alone, with the recipe's own import path as well. The workspace
-  folder is empty in the image. A test in the workspace imports `/workspace/src/click`, and a change
-  there changes its result.
+- `import click` fails in the image alone. A `.pth` file in the environment names `/workspace/src`, the
+  folder click is imported from, and nothing else; that folder is not in the image, and the check
+  fails if it is. The workspace folder is empty. A test in the workspace imports `/workspace/src/click`, and a change
+  there changes its result. Python processes that a test starts import the same copy, with an empty
+  environment too.
 - The image does hold click's name and version, in a `click-<version>.dist-info/METADATA` of
   three lines written from the commit's `pyproject.toml`. Since July 2026 `tests/test_deprecations.py`
   reads the installed version while it loads. Without it, pytest stops before the first test at the
   base commits of 6 pull requests: 3769, 3781, 3818, 3858, 3896 and 3929.
 - The check for the target package asks three times whether Python finds `click`: the environment's
-  Python by itself, the same with the recipe's import path, and the base image's Python. It then
+  Python by itself, the same with the recipe's settings, and the base image's Python. It then
   searches the whole image by name: `click.py`, Python or compiled files in any folder called
   `click`, click's wheels and source archives, and anything but `METADATA` in its dist-info folder.
   It goes by names: source kept under another name would not be found.
@@ -91,11 +93,15 @@ The 23 commits need 12 images.
 The agent and the tests get the same environment, so plain `pytest` and the recipe's
 `python -m pytest` agree.
 
-- A file in the workspace's root, such as `pytest.py` or `token.py`, does not take the place of a
-  module of pytest or Python (`PYTHONSAFEPATH`), and a dist-info folder in `src/` cannot add a pytest
-  plugin (`PYTEST_DISABLE_PLUGIN_AUTOLOAD`). No outcome at the five commits changed with the two.
-- A new file directly in `src/` still can: `src/` has to be on the import path, ahead of the installed
-  packages. The recipe lists everything in `src/` but `src/click/` as tampering, and so the
+- `src/` comes last on the import path, after the installed packages. A `pytest.py`, `_pytest/` or
+  `pluggy/` there, or a file named like a module of Python, does not take its place. Nor does
+  `sitecustomize.py`, which Python looks for whenever it starts: an empty one in the image is found
+  first.
+- The workspace's root is not on the import path (`PYTHONSAFEPATH`), and a dist-info folder in `src/`
+  cannot add a pytest plugin (`PYTEST_DISABLE_PLUGIN_AUTOLOAD`).
+- The agent's user can write neither the `.pth` file nor anything else in the environment.
+- No outcome at the five commits changed with any of this.
+- As a second line, the recipe lists everything in `src/` but `src/click/` as tampering, and so the
   configuration files that would override `pyproject.toml`. None of the 23 fixes touches one of these.
 - **Known limit:** the code under test runs in the tests' own process. It can write a complete JUnit
   file and end the process with code 0, and that run looks like any other. A run that ends early with
@@ -117,8 +123,8 @@ Both were faults of the environment, not of click, and are fixed.
 pager. The generator writes, then raises; click ends the pager, and the test expects that the pager
 had written nothing by then. Sometimes it was quicker. This is a race in the test, not in the image.
 
-- It failed at 8240d25b (once), 63274a79 (once, with both pagers) and 4b24a6c8 (once), in 3 of the
-  first 65 runs of the suite with `less`, and in none of the 102 runs since.
+- It failed in 4 of the 218 runs of the suite with `less`: once each at 8240d25b, 63274a79 (with both
+  pagers), 4b24a6c8 and d42f15b7.
 - The case is in the suite at the newest commit too, so it may fail at any of them.
 - The tests of pull request 3493 change the same file, `tests/test_utils.py`, so that one needs several
-  runs. So does any comparison of the whole suite before and after a change.
+  runs; d42f15b7 is its base commit. So does any comparison of the whole suite before and after a change.
