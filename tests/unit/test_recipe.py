@@ -157,7 +157,8 @@ def test_the_click_recipe_settles_its_paths() -> None:
     click = load_recipe("click")
     assert click.split_overrides == {"src/click/testing.py": "code", "docs/testing.md": "code"}
     assert set(click.excluded_prs) == {3211, 3466}
-    assert set(click.hinted_prs) == {3235, 3482}
+    assert set(click.hinted_prs) == {3235, 3482, 3642}
+    assert set(click.dropped_by_review) == {3493}
 
 
 DEPS = {"pyproject.toml": b"[project]\n", "uv.lock": b"version = 1\n"}

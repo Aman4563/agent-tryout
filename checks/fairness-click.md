@@ -2,9 +2,15 @@
 
 One test at a time: would a correct fix, made from the issue text in `task.json`, the code at the
 base commit and the note on names, pass it? A test that needs something found in none of these is
-unfair. This is the first reading. It was written down before a second reader's answers were opened
-and before the tests were run for validation, so exact test ids and the effect on each task follow
-later.
+unfair. It is set aside: it does not decide whether a task is solved. The recipe lists each one under
+`set_aside` with its exact id and a sentence, and each task's `validation.json` keeps them in a field
+of their own, so that results can also be told with them counted.
+
+All of this was settled before any coding agent saw a task.
+
+## First reading
+
+Written down before a second reader's answers were opened and before the validation runs.
 
 | Pull request | Unfair tests | Why |
 |---|---|---|
@@ -29,3 +35,72 @@ and `edit` already takes a list of names (3781). 3929 is left to the runs.
 
 Issue texts that hint at the fix: 3493 names the line and had a diff, which is removed from our text;
 3642 points at the line.
+
+## Second reading
+
+A separate reader judged the same tests from the pull requests, the issues' titles and first posts,
+and the old code, without this page and without running anything. Our issue text also holds the
+comments that were there before the pull request, which changes some answers. The two readings agree on 3126,
+3235, 3364, 3482, 3484, 3493, 3507, 3642, 3653, 3678, 3781, 3858 and 3896. The others:
+
+| Pull request | First reading | Second reading | Settled |
+|---|---|---|---|
+| 3225 | The case `default=Class1` is unfair | Unsure; the old tests already want it | **Fair.** The old tests and a comment in them say that such a default is called |
+| 3239 | Unfair | Fairly sure they are fair, with a warning: the issue floats an error as another way | **Unfair.** The comments, which the second reader did not have, lean to an error: "I'd rather have something that reduce the surprise". A fix that follows them fails |
+| 3328 | The cases with parentheses are unfair | Also unsure about the empty text | **That case is unfair too.** The issue says nothing about an empty text |
+| 3404 | Two explicit defaults and the `UNSET` marker are unfair, the rest fair | Also unsure about the example itself, an environment variable against another option's default, and explicit against missing defaults | **All 18 unfair.** The issue calls the result the tests want the unwanted change, and the old commit does not behave as the issue says |
+| 3434 | All fair | Unsure about the long program name: the old code prints a line there, and one too many | **That case is unfair.** The issue is about a line that is missing |
+| 3637 | Three tests are unfair | Also the test of the script, for the shell's name and `Register-ArgumentCompleter` | **The script's test is fair.** The issue names PowerShell, and that command is its only way to complete. The task is dropped either way |
+| 3704 | Unfair: a deprecation is not what the issue asks | Fair, read from issue 3700, which asks for it | **Unfair.** Our text is issue 3501, about threads, whose comments send the deprecation to 3700 |
+| 3769 | Unfair: `bar.pos == 20` | Fairly sure they are fair; says that changing only the shown text fails | **Unfair.** Such a change does all the issue asks for, so it should not fail |
+| 3818 | Two unfair | The same two, and unsure about the one without standalone mode | **All three unfair** |
+| 3929 | Left to the runs | The tests don't check the fix | **Dropped by the runs**: no test turns from failing to passing |
+
+Where the two differed and the old code did not settle it, the test was set aside.
+
+## Tried out
+
+For the closest cases another fix that the issue allows was written and run. Each fails the tests
+that are set aside, and in 3225 and 3507 only those:
+
+| Pull request | The other fix |
+|---|---|
+| 3126 | Escape the line breaks in the help and keep the output format |
+| 3225 | Don't call a default that came from `flag_value` |
+| 3235 | Give pdb the streams from before the runner started |
+| 3239 | Raise an error for `default=True` with `flag_value=False` (a rough one: it also breaks 3 old tests) |
+| 3364 | Split the text into its characters, as version 7 did |
+| 3507 | Put the brackets in the form for a single command only |
+| 3769 | Show the full length once the bar is finished, as the percentage does |
+
+## Names
+
+A name that the tests need is given to the agent if the output of the tests before the fix tells it.
+
+| Pull request | Name | Told by the note | Effect |
+|---|---|---|---|
+| 3637 | `PowerShellComplete` | Yes, it is the import that fails | None: the output format is still told nowhere |
+| 3678 | `_click_default_help` | No, the test compares it with another name | The tests stay set aside |
+| 3896 | `context_settings` | No, the error is about an argument, not a missing name | The tests stay set aside |
+
+## What is left must tell a whole fix from half of one
+
+For each task that lost a test and has others left, the most obvious incomplete fix is in
+`recipes/partial-fixes/`. The task only stays if the remaining tests turn that down.
+
+| Pull request | The incomplete fix |
+|---|---|
+| 3225 | Don't call a default that is a class; other callables still are, and a class given as the default no longer is |
+| 3434 | Print the program name but leave a space after it |
+| 3507 | Put the brackets always, also where a command is needed |
+| 3637 | Print a script for PowerShell, but no completions |
+| 3818 | Guard only the message `Aborted!` |
+
+## Hints in the issue text
+
+- 3493: the issue on GitHub has a "Suggested fix" with a working change of one line. Our text has the
+  change removed but names the line. **Dropped.**
+- 3642: the issue links the exact line and suggests to convert the type, without code. Kept, with a
+  label. 3235 and 3482 have such a label too.
+- 3493 and 3769 hold a maintainer's note that they take no pull requests made with AI. It is not part
+  of the problem and changes nothing about it. Nothing is sent to click: the work stays local.

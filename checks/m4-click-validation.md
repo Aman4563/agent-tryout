@@ -1,8 +1,9 @@
 # Validation of the click tasks
 
 `tryout validate --repo click` proves for each mined task that its hidden tests fail before the
-fix and pass after it. The rules below were written before the first task was run, and before any
-coding agent saw one. In doubt a task or a test is left out: a wrong one would spoil every
+fix and pass after it. The rules below were written before the validation runs, and before any
+coding agent saw a task. The first version dropped a whole task for one unfair test; that was changed,
+also before the runs, to setting the single test aside. In doubt a task or a test is left out: a wrong one would spoil every
 comparison made with it, a missing one only makes the set smaller.
 
 ## How a task is tested
@@ -42,15 +43,19 @@ What is left over: a test that passed all 20 runs with the fix may still fail up
 
 ## Tests that ask for more than was told
 
-Each fixed test is read against the issue, the code at the base commit and the note on names. The
-question is whether a careful engineer who has only these would pass it. A task stays only if every
-fixed test checks something that the issue asks for, or that follows from it in the code as it is. It
-is dropped as `tests_beyond_statement` if one of them needs
+Each new or changed test is read against the issue text, the code at the base commit and the note on
+names. One that asks for something found in none of these is set aside: a name, a text, a format or a
+value that the pull request chose, a behavior the issue does not ask for or leaves open, something the
+issue contradicts, or one particular way to build the fix. Doubt counts as unfair.
 
-- a name, a text, a format or a value that the pull request chose and that is told nowhere;
-- a behavior that the issue does not ask for, or leaves open;
-- something the issue contradicts;
-- one particular way to build the fix, where another does what the issue asks.
+- Tests set aside don't decide whether a task is solved. They stay in `validation.json` with a sentence
+  each, so that results can also be told with them counted.
+- If no fixed test is left, the task is dropped as `tests_beyond_statement`.
+- If some are left, they must still tell a whole fix from half of one: the most obvious incomplete fix,
+  in `recipes/partial-fixes/`, must not resolve the task. If it does, the task is dropped as
+  `tests_do_not_pin_fix`.
+- A task whose issue contains a working fix is dropped as `issue_contains_fix`. One whose issue only
+  points at the line stays, with a label.
 
-One such test is enough, and doubt counts as yes. The rule is the same for all 23 tasks. The reasons
-are in the recipe under `beyond_statement`.
+The tests, the two readings behind the list and the ways to fix that were tried are in
+[fairness-click.md](fairness-click.md).
