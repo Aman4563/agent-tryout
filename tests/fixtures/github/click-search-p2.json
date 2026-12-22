@@ -1,0 +1,274 @@
+{
+ "data": {
+  "search": {
+   "issueCount": 78,
+   "pageInfo": {
+    "hasNextPage": false,
+    "endCursor": "Y3Vyc29yOjc4"
+   },
+   "nodes": [
+    {
+     "number": 3769,
+     "title": "Settles progress bar on its final position",
+     "createdAt": "2026-08-15T07:12:12Z",
+     "mergedAt": "2026-08-15T17:56:58Z",
+     "body": "This fix has been shipped in Click Extra for a couple of weeks and has been tested on a couple of production ready CLIs.\r\n\r\nCloses #3571.\r\n\r\nThis PR unfortunately close the honeypot of lazy LLMs contributions. 😁",
+     "author": {
+      "__typename": "User",
+      "login": "kdeldycke"
+     },
+     "mergeCommit": {
+      "oid": "150d1071d69c5cdad7de78590013ffe56cf9e3bb"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "help output"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 3,
+      "nodes": [
+       {
+        "path": "CHANGES.md",
+        "additions": 4,
+        "deletions": 0
+       },
+       {
+        "path": "src/click/_termui_impl.py",
+        "additions": 8,
+        "deletions": 0
+       },
+       {
+        "path": "tests/test_termui.py",
+        "additions": 31,
+        "deletions": 0
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-08-15T07:01:10Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "message": "Land the progress bar on its final position\n\nCloses #3571."
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "nodes": [
+       {
+        "number": 3571,
+        "createdAt": "2026-06-08T12:10:23Z",
+        "title": "`click.progressbar` doesn't show full completion when using `show_pos=True` combined with `update_min_steps`",
+        "body": "Using a `click.progressbar` with:\n- `update_min_steps` which isn't a divisor of `length`\n- `show_pos=True`\n\nwon't show full completion at the end. This can be reproduced as follows:\n\n```python\nimport time\n\nimport click\n\nwith click.progressbar(\n    range(20),\n    show_pos=True,\n    update_min_steps=7,\n) as bar:\n    for i in bar:\n        time.sleep(0.1)\n```\n\nwith (final) output in the terminal\n\n```text\n  [####################################]  14/20          \n```\n\n**Expected behaviour**: I had expected the output to show `20/20` at the end.\nThis would be consistent with the default percentage formatting, as can be seen by commenting the line `show_pos=True` and re-running the reproduction:\n\n```text\n  [####################################]  100%          \n```\n\nEnvironment:\n\n- Python version: tested with 3.12.3 and 3.14.3\n- Click version: 8.4.1\n",
+        "comments": {
+         "nodes": [
+          {
+           "author": {
+            "login": "davidism"
+           },
+           "createdAt": "2026-06-19T00:17:14Z",
+           "body": "If anyone wants to work on it, they're welcome to. We are not accepting AI generated PRs though. "
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "number": 3677,
+     "title": "Validate `style()` color arguments",
+     "createdAt": "2026-07-08T11:21:22Z",
+     "mergedAt": "2026-07-08T16:05:23Z",
+     "body": "Also fix an explicit black color argument (`0`) being ignored.",
+     "author": {
+      "__typename": "User",
+      "login": "kdeldycke"
+     },
+     "mergeCommit": {
+      "oid": "8a4ce842564ae94ab050062db8525196ad476c19"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "help output"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 3,
+      "nodes": [
+       {
+        "path": "CHANGES.md",
+        "additions": 2,
+        "deletions": 0
+       },
+       {
+        "path": "src/click/termui.py",
+        "additions": 27,
+        "deletions": 15
+       },
+       {
+        "path": "tests/test_utils/test_style.py",
+        "additions": 59,
+        "deletions": 0
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-07-08T11:20:37Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "message": "Validate style() color arguments, fix explicit black color argument"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "nodes": []
+     }
+    },
+    {
+     "number": 3637,
+     "title": "Add built-in PowerShell shell completion support",
+     "createdAt": "2026-06-26T10:33:27Z",
+     "mergedAt": "2026-07-16T23:56:43Z",
+     "body": "\r\n## Summary\r\n\r\nAdds `PowerShellComplete` as a fourth built-in shell completer, alongside the\r\nexisting `BashComplete`, `ZshComplete`, and `FishComplete`. Users of Click-based\r\nCLIs on Windows PowerShell 5.1+ or PowerShell (pwsh) 7+ can now opt into TAB\r\ncompletion the same way they do for the other shells:\r\n\r\n```powershell\r\n# In $PROFILE\r\n$env:_FOO_BAR_COMPLETE = 'powershell_source'\r\nfoo-bar | Out-String | Invoke-Expression\r\nRemove-Item Env:_FOO_BAR_COMPLETE\r\n```\r\n\r\n…or generate the script once and source it:\r\n\r\n```powershell\r\n$env:_FOO_BAR_COMPLETE = 'powershell_source'\r\nfoo-bar | Out-File -Encoding utf8 ~/.foo-bar-complete.ps1\r\nRemove-Item Env:_FOO_BAR_COMPLETE\r\n# then in $PROFILE:\r\n. ~/.foo-bar-complete.ps1\r\n```\r\n\r\nPowerShell support has been a long-standing gap in Click; downstream projects\r\nhave repeatedly worked around it by shipping ad-hoc completer scripts. This PR\r\nmakes it a first-class built-in so every Click-based CLI gets it for free.\r\n",
+     "author": {
+      "__typename": "User",
+      "login": "doctorlai-msrc"
+     },
+     "mergeCommit": {
+      "oid": "7df2f82305f20f1611a9668b38d26933b648d807"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "windows"
+       },
+       {
+        "name": "shell completion"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 4,
+      "nodes": [
+       {
+        "path": "CHANGES.md",
+        "additions": 4,
+        "deletions": 0
+       },
+       {
+        "path": "docs/shell-completion.md",
+        "additions": 27,
+        "deletions": 1
+       },
+       {
+        "path": "src/click/shell_completion.py",
+        "additions": 97,
+        "deletions": 0
+       },
+       {
+        "path": "tests/test_shell_completion.py",
+        "additions": 31,
+        "deletions": 0
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-06-26T10:32:04Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "message": "Add built-in PowerShell shell completion support"
+        }
+       },
+       {
+        "commit": {
+         "message": "Fix ruff E501 line-too-long in PowerShell template"
+        }
+       },
+       {
+        "commit": {
+         "message": "Merge remote-tracking branch 'origin/main' into zhihua/powershell\n\n# Conflicts:\n#\tsrc/click/shell_completion.py"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "nodes": [
+       {
+        "number": 2672,
+        "createdAt": "2024-02-07T07:52:49Z",
+        "title": "Add support for powershell/cmd tab completions for windows ",
+        "body": "Any help or docs about how to implement it would be greatly appreciated.\r\n\r\nIt looks like [click-completion](https://github.com/click-contrib/click-completion) package offer support for powershell for click 7.x and below.\r\n\r\nHow to apply it for click v8.x that offer 'native' autocompletions?",
+        "comments": {
+         "nodes": [
+          {
+           "author": {
+            "login": "pwm1234-sri"
+           },
+           "createdAt": "2024-06-07T18:24:18Z",
+           "body": "I am also interested in click v8 completion in powershell v7. I am not familiar with how to do this myself, but if someone has pointers I would be willing to look into it.\r\n"
+          },
+          {
+           "author": {
+            "login": "StephLin"
+           },
+           "createdAt": "2024-07-22T15:25:35Z",
+           "body": "There is an auxiliary package [StephLin/click-pwsh](https://github.com/StephLin/click-pwsh) to provide **click v8** shell completion for **PowerShell v7**. Remark that it may not work for PowerShell legacy versions."
+          },
+          {
+           "author": {
+            "login": "pwm1234-sri"
+           },
+           "createdAt": "2024-07-22T15:56:49Z",
+           "body": "Thank you! I will try that out."
+          },
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-07-17T09:27:33Z",
+           "body": "PowerShell support has been merged to the development version of Click with https://github.com/pallets/click/pull/3637 . It will be part of the upcoming 8.5.0 release. Can you test it?"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

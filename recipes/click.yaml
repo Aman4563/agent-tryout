@@ -1,0 +1,39 @@
+# First version: the mining fields are settled; no image has been built from the build fields yet.
+repo: pallets/click
+slug: click
+language: python
+window_from: 2026-01-01
+window_until: 2026-12-21
+# python:3.12-slim, pinned by its multi-arch index digest.
+base_image: python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+toolchain:
+  python: "3.12"
+  uv: "0.13.9"
+deps_files:
+  - pyproject.toml
+  - uv.lock
+# Dependencies only, into /opt/venv; the project itself is imported from the workspace.
+install:
+  - pip install --no-cache-dir uv==0.13.9
+  - >-
+    UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-cache --no-install-project
+    --no-default-groups --group tests
+prepare: []
+env:
+  PATH: /opt/venv/bin:/usr/local/bin:/usr/bin:/bin
+  PYTHONPATH: /workspace/src
+  PYTHONDONTWRITEBYTECODE: "1"
+test_cmd: python -m pytest -p no:cacheprovider --junitxml={junit} {tests}
+test_cmd_human: pytest
+typecheck_cmd: null
+test_globs:
+  - tests/**
+source_roots:
+  - src/click
+tamper_globs: []
+protected_paths: []
+ignore_globs:
+  - __pycache__
+  - "*.pyc"
+  - .pytest_cache
+target_package: click

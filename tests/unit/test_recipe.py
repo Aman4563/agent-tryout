@@ -1,0 +1,84 @@
+import shutil
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from tests.unit.prs import recipe
+from tryout import config
+from tryout.env.recipe import Recipe, load_recipe, matches_any
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str, new: str) -> None:
+    (tmp_path / "recipes").mkdir()
+    target = tmp_path / "recipes" / "click.yaml"
+    shutil.copy(ROOT / "recipes" / "click.yaml", target)
+    text = target.read_text(encoding="utf-8")
+    assert old in text
+    target.write_text(text.replace(old, new), encoding="utf-8")
+    monkeypatch.setattr(config, "REPO_ROOT", tmp_path)
+
+
+def test_click_recipe_loads(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(config, "REPO_ROOT", ROOT)
+    loaded = load_recipe("click")
+    assert (loaded.repo, loaded.slug, loaded.language) == ("pallets/click", "click", "python")
+    assert (loaded.window_from, loaded.window_until) == (date(2026, 1, 1), date(2026, 12, 21))
+    assert loaded.deps_files == ["pyproject.toml", "uv.lock"]
+    assert loaded.test_globs == ["tests/**"]
+    assert loaded.source_roots == ["src/click"]
+    assert loaded.target_package == "click"
+    assert loaded.suite_timeout_s == 300
+    assert loaded.split_overrides == {}
+    assert len(loaded.base_image.split("@sha256:")[1]) == 64
+
+
+def test_recipe_rejects_unpinned_base_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _copy(tmp_path, monkeypatch, "@sha256:", ":")
+    with pytest.raises(ValueError, match="sha256"):
+        load_recipe("click")
+
+
+@pytest.mark.parametrize("placeholder", ["{junit}", "{tests}"])
+def test_recipe_requires_test_cmd_placeholders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, placeholder: str
+) -> None:
+    _copy(tmp_path, monkeypatch, placeholder, "x")
+    with pytest.raises(ValueError, match="test_cmd"):
+        load_recipe("click")
+
+
+def test_recipe_slug_must_match_its_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _copy(tmp_path, monkeypatch, "slug: click", "slug: other")
+    with pytest.raises(ValueError, match="slug"):
+        load_recipe("click")
+
+
+def test_recipe_rejects_unknown_keys() -> None:
+    with pytest.raises(ValueError, match="surprise"):
+        Recipe.model_validate({**recipe().model_dump(), "surprise": 1})
+
+
+@pytest.mark.parametrize(
+    ("path", "glob", "matched"),
+    [
+        ("tests/test_a.py", "tests/**", True),
+        ("tests/a/b/test_a.py", "tests/**", True),
+        ("src/tests/test_a.py", "tests/**", False),
+        ("tests.py", "tests/**", False),
+        ("conftest.py", "**/conftest.py", True),
+        ("a/b/conftest.py", "**/conftest.py", True),
+        ("a/notconftest.py", "**/conftest.py", False),
+        ("a/x.test.ts", "**/*.test.ts", True),
+        ("src/a.py", "src/*.py", True),
+        ("src/a/b.py", "src/*.py", False),
+        ("a.py", "?.py", True),
+        ("a+b.py", "a+b.py", True),
+    ],
+)
+def test_glob_matching(path: str, glob: str, matched: bool) -> None:
+    assert matches_any(path, [glob]) is matched

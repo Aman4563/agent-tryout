@@ -1,0 +1,650 @@
+{
+ "data": {
+  "search": {
+   "issueCount": 78,
+   "pageInfo": {
+    "hasNextPage": true,
+    "endCursor": "Y3Vyc29yOjUw"
+   },
+   "nodes": [
+    {
+     "number": 3929,
+     "title": "Remove deprecations 9.0",
+     "createdAt": "2026-12-10T00:32:26Z",
+     "mergedAt": "2026-12-10T00:37:22Z",
+     "body": "<!--\nBefore opening a PR, open a ticket describing the issue or feature the\nPR will address. An issue is not required for fixing typos in\ndocumentation, or other simple non-code changes.\n\nReplace this comment with a description of the change. Describe how it\naddresses the linked ticket.\n-->\n\n<!--\nLink to relevant issues or previous PRs, one per line. Use \"fixes\" to\nautomatically close an issue.\n\nfixes #<issue number>\n-->\n\n<!--\nEnsure each step in CONTRIBUTING.rst is complete, especially the following:\n\n- Add tests that demonstrate the correct behavior of the change. Tests\n  should fail without the change.\n- Add or update relevant docs, in the docs folder and in code.\n- Add an entry in CHANGES.rst summarizing the change and linking to the issue.\n- Add `.. versionchanged::` entries in any relevant code docs.\n-->\n",
+     "author": {
+      "__typename": "User",
+      "login": "Rowlando13"
+     },
+     "mergeCommit": {
+      "oid": "656c391b60c93f2cb052967f7e9c66a8d678900d"
+     },
+     "labels": {
+      "nodes": []
+     },
+     "files": {
+      "totalCount": 14,
+      "nodes": [
+       {
+        "path": "CHANGES.md",
+        "additions": 21,
+        "deletions": 0
+       },
+       {
+        "path": "docs/api.md",
+        "additions": 0,
+        "deletions": 18
+       },
+       {
+        "path": "docs/arguments.md",
+        "additions": 6,
+        "deletions": 2
+       },
+       {
+        "path": "docs/conf.py",
+        "additions": 15,
+        "deletions": 0
+       },
+       {
+        "path": "docs/handling-files.md",
+        "additions": 6,
+        "deletions": 2
+       },
+       {
+        "path": "docs/testing.md",
+        "additions": 3,
+        "deletions": 3
+       },
+       {
+        "path": "docs/upgrade-guides.md",
+        "additions": 6,
+        "deletions": 4
+       },
+       {
+        "path": "docs/wincmd.md",
+        "additions": 1,
+        "deletions": 1
+       },
+       {
+        "path": "src/click/__init__.py",
+        "additions": 0,
+        "deletions": 42
+       },
+       {
+        "path": "src/click/core.py",
+        "additions": 0,
+        "deletions": 77
+       },
+       {
+        "path": "src/click/testing.py",
+        "additions": 0,
+        "deletions": 58
+       },
+       {
+        "path": "src/click/utils.py",
+        "additions": 0,
+        "deletions": 53
+       },
+       {
+        "path": "tests/test_deprecations.py",
+        "additions": 3,
+        "deletions": 49
+       },
+       {
+        "path": "tests/test_testing.py",
+        "additions": 4,
+        "deletions": 22
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-12-10T00:13:46Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "message": "Remove BaseCommand, MultiCommand, get_binary_stream, get_text_stream."
+        }
+       },
+       {
+        "commit": {
+         "message": "Remove more deprecated functionality\n\n- click.utils.LazyFile\n- click.utils.KeepOpenFile\n- click.utils.make_default_short_help\n- click.utils.PacifyFlushWrapper\n- click.utils.safecall\n- Parameter.human_readable_name\n- CliRunner.isolated_filesystem"
+        }
+       },
+       {
+        "commit": {
+         "message": "Add pr to changelog."
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "nodes": [
+       {
+        "number": 3156,
+        "createdAt": "2025-11-22T19:08:51Z",
+        "title": "Remove deprecated code for 9.0",
+        "body": "<!--\nReplace this comment with a description of what the feature should do.\nInclude details such as links to relevant specs or previous discussions.\n-->\n\n<!--\nReplace this comment with an example of the problem which this feature\nwould resolve. Is this problem solvable without changes to Click, such\nas by subclassing or using an extension?\n-->",
+        "comments": {
+         "nodes": [
+          {
+           "author": {
+            "login": "Rowlando13"
+           },
+           "createdAt": "2026-05-18T23:13:21Z",
+           "body": "Should do this for next feature release"
+          },
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-05-22T13:46:02Z",
+           "body": "Superseeded by https://github.com/pallets/click/issues/3481"
+          },
+          {
+           "author": {
+            "login": "davidism"
+           },
+           "createdAt": "2026-05-22T15:02:07Z",
+           "body": "Deprecated code, such as `BaseCommand`, the parser module, etc, different than remaining compat stuff in that issue."
+          },
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-05-22T15:03:34Z",
+           "body": "> Deprecated code, such as `BaseCommand`, the parser module, etc, different than remaining compat stuff in that issue.\n\nMake sense, these are still lingering in the code base. Targeting 9.0 then."
+          },
+          {
+           "author": {
+            "login": "Rowlando13"
+           },
+           "createdAt": "2026-07-17T19:29:30Z",
+           "body": "This is vague and redundant. Going to close see #3154 as 9.0 gets closer. "
+          },
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-07-17T19:58:50Z",
+           "body": "> This is vague and redundant. Going to close see [#3154](https://github.com/pallets/click/issues/3154) as 9.0 gets closer.\n\nI guess you created this issue as a reminder of the first task to do as soon as we prepare 9.0.0, which is removing all deprecated code right? So why not keep this open an keep an inventory of stuff to delete in the body of that issue?"
+          },
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-12-01T10:29:38Z",
+           "body": "Some of the deprecated code is being removed by https://github.com/pallets/click/pull/3924"
+          }
+         ]
+        }
+       },
+       {
+        "number": 3930,
+        "createdAt": "2026-12-10T00:45:27Z",
+        "title": "Cleanups for 9.0",
+        "body": "- [ ] Little things that need to be cleaned up before 9.0 can be released\n- [ ] comments not addressed in #3924 \n- [ ] delete the old `parser-rewrite-1` branch\n- [ ] https://github.com/pallets/click/pull/3936",
+        "comments": {
+         "nodes": [
+          {
+           "author": {
+            "login": "Rowlando13"
+           },
+           "createdAt": "2026-12-10T00:45:56Z",
+           "body": "@kdeldycke If you could do your normal once over that would be great!"
+          },
+          {
+           "author": {
+            "login": "tom--pollard"
+           },
+           "createdAt": "2026-12-10T10:22:05Z",
+           "body": "Please could flit4+ be supported in this upcoming release? "
+          },
+          {
+           "author": {
+            "login": "Rowlando13"
+           },
+           "createdAt": "2026-12-10T16:07:56Z",
+           "body": "@tom--pollard what do you mean?"
+          },
+          {
+           "author": {
+            "login": "tom--pollard"
+           },
+           "createdAt": "2026-12-10T16:16:49Z",
+           "body": "> [@tom--pollard](https://github.com/tom--pollard) what do you mean?\n\nclick uses flit to build itself, currently it is pinned at <4, however flit4.x has been around for ~4 months now.\n\nFor downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build"
+          },
+          {
+           "author": {
+            "login": "tom--pollard"
+           },
+           "createdAt": "2026-12-10T16:18:43Z",
+           "body": "Note supporting flit 4.x does not mean that 3.x is no longer supported"
+          },
+          {
+           "author": {
+            "login": "tom--pollard"
+           },
+           "createdAt": "2026-12-10T16:20:17Z",
+           "body": "A similar request has been made to jinja, including from Fedora:\n\nhttps://github.com/pallets/jinja/issues/2232"
+          },
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-12-20T07:23:00Z",
+           "body": "> For downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build\n\nAh yes, good point @tom--pollard ! I also witnessed some frustrating issues from distribution packagers downstream because of this. The upcoming 9.x release is a good timing to address that. I will try to make a PR."
+          },
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-12-20T07:25:11Z",
+           "body": "> [@kdeldycke](https://github.com/kdeldycke) If you could do your normal once over that would be great!\n\nAhah lol. OK no worries. I'll check the left-overs of https://github.com/pallets/click/pull/3924#discussion_r4991850084 and propose a PR on top of `main` now that the messy stuff have been merged."
+          },
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-12-20T07:27:22Z",
+           "body": "BTW @davidism , we can now delete the ancient `parser-rewrite-1` branch now that https://github.com/pallets/click/pull/3924 has been merged. OK with that? :)"
+          },
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-12-20T08:18:25Z",
+           "body": "> > For downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build\n> \n> Ah yes, good point [@tom--pollard](https://github.com/tom--pollard) ! I also witnessed some frustrating issues from distribution packagers downstream because of this. The upcoming 9.x release is a good timing to address that. I will try to make a PR.\n\nJust proposed a `flit_core` uncap at: https://github.com/pallets/click/pull/3936"
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "number": 3919,
+     "title": "Run the short stress jobs nightly, separate them from long tests",
+     "createdAt": "2026-11-12T11:02:16Z",
+     "mergedAt": "2026-11-15T02:34:27Z",
+     "body": "I just realized that we do not have any stress tests running regularly. We skipped them because they were too long.\n\nTo get the best of both worlds, this PR:\n- Separate the long stress tests from the short ones\n- Activate nightly stress tests\n\nThis should increase our chances to catch funky regressions.\n\nThis PR targets `stable` so we benefits from them right away.\n\n### Running time\n\nHere is a comparison between the current Click tests and the ones on my fork with this branch:\n\n| Job | Before | All stress tests | Short stress tests only |\n| :-- | --: | --: | --: |\n| Stress 3.15 (main) | [5.85 s](https://github.com/pallets/click/actions/runs/43165175182/job/131005251733) | [30 min 18 s](https://github.com/kdeldycke/click/actions/runs/43206633200/job/131143328029) | 25 s |\n| Stress 3.15 (stable) | [5.18 s](https://github.com/pallets/click/actions/runs/43165175182/job/131005251892) | [1 h 05 min](https://github.com/kdeldycke/click/actions/runs/43206633200/job/131143328106) | 19 s |\n| Stress 3.15t (main) | [6.77 s](https://github.com/pallets/click/actions/runs/43165175182/job/131005252056) | [17 min 51 s](https://github.com/kdeldycke/click/actions/runs/43206633200/job/131143328126) | 34 s |\n| Stress 3.15t (stable) | [7.69 s](https://github.com/pallets/click/actions/runs/43165175182/job/131005252270) | [14 min 47 s](https://github.com/kdeldycke/click/actions/runs/43206633200/job/131143328115) | 21 s |\n| Stress Mac 3.15t (main) | [7.63 s](https://github.com/pallets/click/actions/runs/43165175182/job/131005252240) | [14 min 29 s](https://github.com/kdeldycke/click/actions/runs/43206633200/job/131181331229) | 48 s |\n| Stress Mac 3.15t (stable) | [6.29 s](https://github.com/pallets/click/actions/runs/43165175182/job/131005252310) | [9 min 56 s](https://github.com/kdeldycke/click/actions/runs/43206633200/job/131143327988) | 24 s |\n| **Sum of the 6 jobs** | **39 s** | **2 h 32 min** | **2 min 51 s** |\n\nThese results are the reasons I revised this PR in the first place to separate the long ones to the short ones.",
+     "author": {
+      "__typename": "User",
+      "login": "kdeldycke"
+     },
+     "mergeCommit": {
+      "oid": "25b998df062b240c95e3686c93c729f28ab11a3d"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "tests"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 4,
+      "nodes": [
+       {
+        "path": ".github/workflows/nightly.yaml",
+        "additions": 3,
+        "deletions": 3
+       },
+       {
+        "path": "docs/contributing.md",
+        "additions": 7,
+        "deletions": 0
+       },
+       {
+        "path": "pyproject.toml",
+        "additions": 11,
+        "deletions": 2
+       },
+       {
+        "path": "tests/test_stream_lifecycle.py",
+        "additions": 19,
+        "deletions": 8
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-11-06T06:33:55Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "message": "Run the `stress` tox env in the nightly Stress jobs"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "nodes": []
+     }
+    },
+    {
+     "number": 3884,
+     "title": "Fix `show_envvar` output for a sequence or an empty `envvar`",
+     "createdAt": "2026-10-06T13:28:53Z",
+     "mergedAt": "2026-10-06T20:59:00Z",
+     "body": "This PR fixes some awkward rendering in the `Error: Invalid value for '--units' (env var: xxxxx)` error message's hint for special cases of environment variables:\r\n\r\n| Parameter value | Hint before | Hint after |\r\n| --- | --- | --- |\r\n| `envvar=None` | Nothing | Nothing |\r\n| `envvar=\"\"` | `(env var: '')` | Nothing |\r\n| `envvar=[]` | `(env var: '[]')` | Nothing |\r\n| `envvar=[\"WEATHER_UNITS\", \"UNITS\"]` | `(env var: '['WEATHER_UNITS', 'UNITS']')` | `(env var: 'WEATHER_UNITS', 'UNITS')` |\r\n\r\nAlso fixes the rendering of help screen:\r\n| Parameter value | Help screen before | Help screen after |\r\n| --- | --- | --- |\r\n| `envvar=None` | Nothing | Nothing |\r\n| `envvar=\"\"` | `[env var: ]` | Nothing |\r\n| `envvar=[]` | `[env var: ]` | Nothing |\r\n\r\n",
+     "author": {
+      "__typename": "User",
+      "login": "kdeldycke"
+     },
+     "mergeCommit": {
+      "oid": "8c73ff134480f436faa0d041bd19aaf949aac22c"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "help output"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 3,
+      "nodes": [
+       {
+        "path": "CHANGES.md",
+        "additions": 5,
+        "deletions": 0
+       },
+       {
+        "path": "src/click/core.py",
+        "additions": 13,
+        "deletions": 10
+       },
+       {
+        "path": "tests/test_options.py",
+        "additions": 36,
+        "deletions": 0
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-10-06T13:20:26Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "message": "Fix `show_envvar` output for a sequence or an empty `envvar`"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "nodes": []
+     }
+    },
+    {
+     "number": 3866,
+     "title": "Deprecate parameter names that are: not a Python identifier, or a Python Keyword, or not lower-cased",
+     "createdAt": "2026-09-11T13:26:10Z",
+     "mergedAt": "2026-09-23T04:07:18Z",
+     "body": "This PR prepares the ground for #3827, which is going to refuse parameter names that are not valid Python identifiers.\r\n\r\nThis add `DeprecationWarning` that detect when `Parameter`, `Argument` or `Option` gets a `name` that will be not allowed in the future 9.0.0 release:\r\n- a parameter that is not a Python identifier (check against `str.identifier`)\r\n- a parameter that is a Python keyword (check against `keyword.iskeyword`)\r\n- an option name that is nor lower-cased\r\n\r\nThis PR also copy the majority of tests that were originally proposed in #3827, so the behavior of the `name` is locked down and frozen. This will prevent tweaking or introducing regressions during the full 8.x cycle.\r\n\r\nThis PR also inaugurate the 8.6.0 release on `main`.\r\n\r\n### Historical details\r\n\r\nOf course, I fucked-up the same way I fucked-up 2 months ago with https://github.com/pallets/click/pull/3701 , when juggling between `main` and `stable` branches made me push to `stable`. 😫\r\n\r\nSo:\r\n- I pushed by mistake https://github.com/pallets/click/commit/e2bddbc801dabc4efc3c3c1e32b53b3f938d3efc\r\n- I reverted my mistake on `stable` with https://github.com/pallets/click/commit/d036881798e34289a49b18a5c550c7cf687e5a7a\r\n- And this PR is what it should have been all along\r\n\r\nAnyway, this was resolved by resyncing both branches with https://github.com/pallets/click/pull/3876 .",
+     "author": {
+      "__typename": "User",
+      "login": "kdeldycke"
+     },
+     "mergeCommit": {
+      "oid": "06b2a678741131fd577ce170e23e5ca0aeba0309"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "parsing"
+       },
+       {
+        "name": "tests"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 8,
+      "nodes": [
+       {
+        "path": "CHANGES.md",
+        "additions": 9,
+        "deletions": 0
+       },
+       {
+        "path": "docs/upgrade-guides.md",
+        "additions": 2,
+        "deletions": 0
+       },
+       {
+        "path": "pyproject.toml",
+        "additions": 1,
+        "deletions": 1
+       },
+       {
+        "path": "src/click/core.py",
+        "additions": 90,
+        "deletions": 4
+       },
+       {
+        "path": "tests/test_arguments.py",
+        "additions": 366,
+        "deletions": 0
+       },
+       {
+        "path": "tests/test_deprecations.py",
+        "additions": 146,
+        "deletions": 0
+       },
+       {
+        "path": "tests/test_options.py",
+        "additions": 262,
+        "deletions": 1
+       },
+       {
+        "path": "uv.lock",
+        "additions": 1,
+        "deletions": 1
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-09-22T06:39:50Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "message": "Start 8.6.0."
+        }
+       },
+       {
+        "commit": {
+         "message": "Deprecate a parameter name that Click 9.0 will refuse or lower case\n\nPrepares the ground for #3827"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "nodes": []
+     }
+    },
+    {
+     "number": 3818,
+     "title": "Fix race condition on `KeyboardInterrupt` in `Command.main()`",
+     "createdAt": "2026-08-31T15:12:47Z",
+     "mergedAt": "2026-08-31T23:42:24Z",
+     "body": "This PR address https://github.com/pallets/click/issues/3802 by unifying the policy that was already implemented elsewhere in the code.\r\n\r\nThis applies the policy the pager has had since #351, where a late interrupt must not replace the intended outcome:\r\nhttps://github.com/pallets/click/blob/8b19813f2bfca99f1018a587a8cf54fc959f2e5d/src/click/_termui_impl.py#L618-L632\r\n\r\nSo now in `main()`, every handler takes the same two steps:\r\n- propagate when standalone mode is off, or\r\n- collect the message and the exit code.\r\n\r\nA final step then prints the message and exits, so a late interrupt can only lose the message, not the code.\r\n\r\nThis save one nesting level in the `try...except` cascade of `main()`.\r\n\r\nThis is in accordance with older policy choices from:\r\n- #2380: where we decided that the first interrupt still reaches non-standalone callers as `Abort`, and keeps the interrupt as its `__cause__`\r\n- #2584: where we decided not to change the `Aborted!` message\r\n\r\nWith these changes, we do not crash anymore, and a late interrupt after a successful run now exits 0, instead of printing a traceback.\r\n\r\nThis PR also adds stress tests that introduce random delays in the execution so we can catch regression at different points in time with real SIGINTs.\r\n\r\nOff course we can discuss the policy we rely on and I'm ready to change the code accordingly.",
+     "author": {
+      "__typename": "User",
+      "login": "kdeldycke"
+     },
+     "mergeCommit": {
+      "oid": "00f257bb8e714064bea16425007543bbc0800445"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "prompt"
+       },
+       {
+        "name": "tests"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 4,
+      "nodes": [
+       {
+        "path": "CHANGES.md",
+        "additions": 3,
+        "deletions": 0
+       },
+       {
+        "path": "docs/exceptions.md",
+        "additions": 39,
+        "deletions": 13
+       },
+       {
+        "path": "src/click/core.py",
+        "additions": 52,
+        "deletions": 24
+       },
+       {
+        "path": "tests/test_abort_interrupt.py",
+        "additions": 179,
+        "deletions": 0
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-08-31T13:49:23Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "message": "Fix race condition on `KeyboardInterrupt` arriving in `Command.main()`\n\nCloses #3802"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "nodes": [
+       {
+        "number": 3802,
+        "createdAt": "2026-08-28T16:16:08Z",
+        "title": "`KeyboardInterrupt` during `click.prompt()` can race",
+        "body": "## Bug\n\nWhen a user uses Ctrl-C during `click.prompt()`, this may cause an unhandled exception. Seen during CI on an Ubuntu 22.04 arm github runner. The same test on Ubuntu 22.04 x64, macOS arm, Windows x64/arm succeeded. This is likely to be a race that doesn't pop up every time\n\n```\n    | --- tty: Ctrl+C aborts at a prompt ---\n    | spawn /home/runner/work/ethstaker-deposit-cli/ethstaker-deposit-cli/ethstaker_deposit-cli-c082a10-linux-arm64/deposit --language english --ignore_connectivity generate-mnemonic\n    | Please choose the language of the mnemonic word list [1. 简体中文, 2. 繁體中文, 3. čeština, 4. English, 5. Français, 6. Italiano, 7. 日本語, 8. 한국어, 9. Português, 10. Español]:  [english]: ^CTraceback (most recent call last):\n    |   File \"click/core.py\", line 1490, in main\n    |   File \"click/core.py\", line 1968, in invoke\n    |   File \"click/core.py\", line 1300, in make_context\n    |   File \"click/core.py\", line 1311, in parse_args\n    |   File \"click/core.py\", line 2686, in handle_parse_result\n    |   File \"click/core.py\", line 3508, in consume_value\n    |   File \"ethstaker_deposit/utils/click.py\", line 62, in prompt_for_value\n    |   File \"click/core.py\", line 3372, in prompt_for_value\n    |   File \"click/termui.py\", line 218, in prompt\n    |   File \"click/termui.py\", line 201, in prompt_func\n    | click.exceptions.Abort\n    | \n    | During handling of the above exception, another exception occurred:\n    | \n    | Traceback (most recent call last):\n    |   File \"deposit.py\", line 128, in <module>\n    |   File \"deposit.py\", line 121, in run\n    |   File \"click/core.py\", line 1569, in __call__\n    |   File \"click/core.py\", line 1532, in main\n    |   File \"click/utils.py\", line 337, in echo\n    |   File \"click/_compat.py\", line 509, in should_strip_ansi\n    |   File \"click/_compat.py\", line 578, in isatty\n    | KeyboardInterrupt\n    | [PYI-3853:ERROR] Failed to execute script 'deposit' due to unhandled exception!\n    | \n    | [TEST FAIL] Unexpected EOF while waiting for: Aborted\n```\n\n## Replication\n\nProbably a `click.prompt()` with Ctrl-C on a slower machine, run often enough to eventually trigger this race condition. In our case it was the free github `ubuntu-22.04-arm` runner.\n\n## Expected\n\nclick handles the KeyboardInterrupt exception gracefully, regardless of timing or architecture.\n\nEnvironment:\n\n- Python version: 3.14\n- Click version: 8.4.2\n",
+        "comments": {
+         "nodes": [
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-09-01T06:42:04Z",
+           "body": "This has been fixed upstream in the `stable` branch and will be part of Click 8.5.1. Can you confirm it fix your issue?"
+          },
+          {
+           "author": {
+            "login": "yorickdowne"
+           },
+           "createdAt": "2026-09-01T07:34:29Z",
+           "body": "@kdeldycke Thank you! I can confirm that fixes it. A second interrupt no longer crashes click. In my testing, a single interrupt gives me \"Aborted!\", but two interrupts don't. I get a clean exit, but no message."
+          }
+         ]
+        }
+       }
+      ]
+     }
+    },
+    {
+     "number": 3817,
+     "title": "Remove unused bindings and constants from `_winconsole`",
+     "createdAt": "2026-08-31T08:56:37Z",
+     "mergedAt": "2026-08-31T13:24:59Z",
+     "body": "These constants are not used anywhere, so I would classify them as left-over from the previous Python 2 cleanup that was performed by @Rowlando13 in https://github.com/pallets/click/pull/3695 or @davidism in 00883dd3d0a29f68f375cab5e21cef0669941aba.\r\n\r\nThese were introduced 11 years ago in Click 6.x (see https://github.com/pallets/click/commit/bcf8feceb41b3f75f3cd07eb851734fa96cd1991) for Python 2 compatibility and not touched since then.\r\n\r\nAnd because this module is private, I choose not to add a changelog. Just tell me if you think it needs one and I will update this PR.",
+     "author": {
+      "__typename": "User",
+      "login": "kdeldycke"
+     },
+     "mergeCommit": {
+      "oid": "cbb5b2df1ee3492115f8c2ee5cbb09e2271fc714"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "windows"
+       },
+       {
+        "name": "typing"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "path": "src/click/_winconsole.py",
+        "additions": 0,
+        "deletions": 5
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-08-31T08:47:36Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "message": "Remove unused bindings and constants from `_winconsole`"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "nodes": []
+     }
+    }
+   ]
+  }
+ }
+}

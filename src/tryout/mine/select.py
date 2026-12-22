@@ -1,0 +1,78 @@
+"""Which merged pull requests can become tasks, and why the others cannot."""
+
+from __future__ import annotations
+
+import re
+
+from tryout.env.recipe import Recipe, matches_any
+from tryout.mine.authorship import ai_markers
+from tryout.mine.github import FileChange, IssueRef, PRRecord
+from tryout.schema import Strict
+
+SOURCE_RE = re.compile(r"\.(py|pyi|ts|tsx|mts|cts|js|mjs)$")
+# Documentation, changelogs, examples, repo automation and lockfiles: never source.
+DOC_RE = re.compile(
+    r"(\.md|\.mdx|\.rst|\.txt|\.lock|lock\.json|lock\.yaml)$"
+    r"|(^|/)(docs?|changelog|CHANGES|\.github|\.changeset|examples?)(/|$)",
+    re.IGNORECASE,
+)
+REVERT_OR_RELEASE_RE = re.compile(r"(?i)^(revert|release|bump version|prepare release)")
+MIN_SOURCE_LINES = 3
+MAX_SOURCE_LINES = 400
+MAX_SOURCE_FILES = 8
+
+
+class FilterResult(Strict):
+    keep: bool
+    reason: str
+
+
+def source_files(pr: PRRecord, recipe: Recipe) -> list[FileChange]:
+    """The changed files that are program source: not tests and not documentation."""
+    return [
+        f
+        for f in pr.files
+        if SOURCE_RE.search(f.path)
+        and not DOC_RE.search(f.path)
+        and not matches_any(f.path, recipe.test_globs)
+    ]
+
+
+def qualifying_issue(pr: PRRecord) -> IssueRef | None:
+    """The first closing issue, in GitHub's order, that was open before the work began."""
+    return next((i for i in pr.closing_issues if i.created_at < pr.first_commit_at), None)
+
+
+def _reason(pr: PRRecord, recipe: Recipe) -> str:
+    if pr.author_is_bot:
+        return "bot_author"
+    if not any(matches_any(f.path, recipe.test_globs) for f in pr.files):
+        return "no_tests"
+    source = source_files(pr, recipe)
+    if not source:
+        return "no_source"
+    lines = sum(f.additions + f.deletions for f in source)
+    # A cut-off file list is over 100 files, and its counts cannot be trusted.
+    if (
+        pr.files_truncated
+        or not MIN_SOURCE_LINES <= lines <= MAX_SOURCE_LINES
+        or len(source) > MAX_SOURCE_FILES
+    ):
+        return "size"
+    if any(f.path in recipe.deps_files for f in pr.files):
+        return "lockfile_or_manifest"
+    if REVERT_OR_RELEASE_RE.search(pr.title) or "release" in pr.labels:
+        return "revert_or_release"
+    if not pr.closing_issues:
+        return "no_closing_issue"
+    if qualifying_issue(pr) is None:
+        return "issue_after_first_commit"
+    if ai_markers(pr):
+        return "ai_coauthored"
+    return "ok"
+
+
+def filter_pr(pr: PRRecord, recipe: Recipe) -> FilterResult:
+    """Apply the filters in order; the first that matches names the reason."""
+    reason = _reason(pr, recipe)
+    return FilterResult(keep=reason == "ok", reason=reason)
