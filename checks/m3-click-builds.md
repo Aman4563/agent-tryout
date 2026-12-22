@@ -118,7 +118,7 @@ pager. The generator writes, then raises; click ends the pager, and the test exp
 had written nothing by then. Sometimes it was quicker. This is a race in the test, not in the image.
 
 - It failed at 8240d25b (once), 63274a79 (once, with both pagers) and 4b24a6c8 (once), in 3 of the
-  first 65 runs of the suite with `less`, and in none of the 51 runs of the final images.
+  first 65 runs of the suite with `less`, and in none of the 102 runs since.
 - The case is in the suite at the newest commit too, so it may fail at any of them.
 - The tests of pull request 3493 change the same file, `tests/test_utils.py`, so that one needs several
   runs. So does any comparison of the whole suite before and after a change.
