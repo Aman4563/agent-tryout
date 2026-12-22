@@ -20,6 +20,11 @@ CASES: dict[str, tuple[dict[str, Any], str]] = {
     "8 files": ({"files": [TEST, *(change(f"src/click/m{i}.py") for i in range(8))]}, "ok"),
     "9 files": ({"files": [TEST, *(change(f"src/click/m{i}.py") for i in range(9))]}, "size"),
     "file list cut off": ({"files_truncated": True}, "size"),
+    "file list cut off, no tests seen": (
+        {"files_truncated": True, "files": [change("src/click/core.py")]},
+        "size",
+    ),
+    "commit list cut off": ({"commits_truncated": True}, "size"),
     "lockfile": (
         {"files": [TEST, change("src/click/core.py"), change("uv.lock")]},
         "lockfile_or_manifest",

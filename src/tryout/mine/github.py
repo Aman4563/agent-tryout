@@ -6,6 +6,7 @@ third parties. It is data: nothing in it is executed, interpolated into a query 
 
 from __future__ import annotations
 
+import time
 from datetime import date, datetime
 from typing import Any
 
@@ -16,6 +17,8 @@ from tryout.schema import Strict
 API_URL = "https://api.github.com/graphql"
 SEARCH_LIMIT = 1000  # GitHub's search returns at most this many results
 REQUEST_TIMEOUT_S = 120.0
+TRANSIENT_STATUSES = frozenset({502, 503, 504})  # tried once more, as is a timeout
+RETRY_DELAY_S = 2.0
 
 QUERY = """
 query($q: String!, $cursor: String) {
@@ -30,7 +33,7 @@ query($q: String!, $cursor: String) {
         labels(first: 20) { nodes { name } }
         files(first: 100) { totalCount nodes { path additions deletions } }
         firstCommit: commits(first: 1) { nodes { commit { authoredDate } } }
-        commits(last: 30) { nodes { commit { message } } }
+        commits(last: 100) { totalCount nodes { commit { message authoredDate } } }
         closingIssuesReferences(first: 3) {
           nodes {
             number createdAt title body
@@ -76,8 +79,9 @@ class PRRecord(Strict):
     labels: list[str]
     files: list[FileChange]
     files_truncated: bool = False  # the pull request changes more files than were fetched
-    commit_messages: list[str]  # the last 30 commits
-    first_commit_at: datetime  # when the first commit was authored
+    commit_messages: list[str]  # the last 100 commits
+    commits_truncated: bool = False  # the pull request has more commits than were fetched
+    first_commit_at: datetime  # the earliest authoring time among the commits fetched
     closing_issues: list[IssueRef]
 
 
@@ -114,7 +118,12 @@ def _record(node: dict[str, Any]) -> PRRecord:
     author = node["author"]
     login = _login(author)
     files = _nodes(node["files"])
-    first = _nodes(node["firstCommit"])
+    commits = [c["commit"] for c in _nodes(node["commits"])]
+    # The first-listed commit is not always the oldest, and may be outside the last 100.
+    authored = [
+        datetime.fromisoformat(c["authoredDate"])
+        for c in commits + [c["commit"] for c in _nodes(node["firstCommit"])]
+    ]
     return PRRecord(
         number=node["number"],
         title=node["title"],
@@ -130,11 +139,30 @@ def _record(node: dict[str, Any]) -> PRRecord:
             for f in files
         ],
         files_truncated=(node["files"] or {}).get("totalCount", 0) > len(files),
-        commit_messages=[c["commit"]["message"] for c in _nodes(node["commits"])],
+        commit_messages=[c["message"] for c in commits],
+        commits_truncated=(node["commits"] or {}).get("totalCount", 0) > len(commits),
         # A pull request with no commits left has no files either, so no filter relies on this.
-        first_commit_at=first[0]["commit"]["authoredDate"] if first else node["createdAt"],
+        first_commit_at=min(authored, default=node["createdAt"]),
         closing_issues=[_issue(i) for i in _nodes(node["closingIssuesReferences"])],
     )
+
+
+def _post(client: httpx.Client, body: dict[str, Any]) -> httpx.Response:
+    """POST ``body``, once more after a timeout or a gateway failure."""
+    try:
+        response = client.post(API_URL, json=body)
+        if response.status_code not in TRANSIENT_STATUSES:
+            return response
+    except httpx.TimeoutException:
+        pass
+    time.sleep(RETRY_DELAY_S)
+    return client.post(API_URL, json=body)
+
+
+def _error(error: dict[str, Any]) -> str:
+    path = ".".join(str(part) for part in error.get("path") or [])
+    kind = error.get("type") or "error"
+    return f"{kind}{f' at {path}' if path else ''}: {error.get('message')}"
 
 
 def fetch_merged_prs(
@@ -147,8 +175,8 @@ def fetch_merged_prs(
     """Every pull request of ``repo`` merged from ``since`` to ``until``, both days included.
 
     Raises ``ValueError`` when the window holds more than the search can return,
-    ``httpx.HTTPStatusError`` on an HTTP failure and ``RuntimeError`` on a GraphQL error: a
-    partial list is never returned.
+    ``httpx.HTTPError`` on an HTTP or network failure and ``RuntimeError`` on a GraphQL error
+    or an answer without data: a partial list is never returned.
     """
     query = search_query(repo, since, until)
     records: dict[int, PRRecord] = {}  # by number: a page boundary can repeat a result
@@ -159,15 +187,14 @@ def fetch_merged_prs(
         headers={"Authorization": f"Bearer {token}"},
     ) as client:
         while True:
-            response = client.post(
-                API_URL, json={"query": QUERY, "variables": {"q": query, "cursor": cursor}}
-            )
+            response = _post(client, {"query": QUERY, "variables": {"q": query, "cursor": cursor}})
             response.raise_for_status()
             payload = response.json()
             if payload.get("errors"):
-                messages = "; ".join(str(e.get("message")) for e in payload["errors"])
-                raise RuntimeError(f"GitHub GraphQL: {messages}")
-            search = payload["data"]["search"]
+                raise RuntimeError(f"GitHub GraphQL: {'; '.join(map(_error, payload['errors']))}")
+            search = (payload.get("data") or {}).get("search")
+            if not search:
+                raise RuntimeError("GitHub GraphQL: no data in the answer")
             if search["issueCount"] > SEARCH_LIMIT:
                 raise ValueError("narrow the window")
             for node in search["nodes"]:

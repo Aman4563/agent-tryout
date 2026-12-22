@@ -57,10 +57,12 @@
       ]
      },
      "commits": {
+      "totalCount": 1,
       "nodes": [
        {
         "commit": {
-         "message": "Land the progress bar on its final position\n\nCloses #3571."
+         "message": "Land the progress bar on its final position\n\nCloses #3571.",
+         "authoredDate": "2026-08-15T07:01:10Z"
         }
        }
       ]
@@ -137,10 +139,12 @@
       ]
      },
      "commits": {
+      "totalCount": 1,
       "nodes": [
        {
         "commit": {
-         "message": "Validate style() color arguments, fix explicit black color argument"
+         "message": "Validate style() color arguments, fix explicit black color argument",
+         "authoredDate": "2026-07-08T11:20:37Z"
         }
        }
       ]
@@ -207,20 +211,24 @@
       ]
      },
      "commits": {
+      "totalCount": 3,
       "nodes": [
        {
         "commit": {
-         "message": "Add built-in PowerShell shell completion support"
+         "message": "Add built-in PowerShell shell completion support",
+         "authoredDate": "2026-06-26T10:32:04Z"
         }
        },
        {
         "commit": {
-         "message": "Fix ruff E501 line-too-long in PowerShell template"
+         "message": "Fix ruff E501 line-too-long in PowerShell template",
+         "authoredDate": "2026-06-26T10:36:56Z"
         }
        },
        {
         "commit": {
-         "message": "Merge remote-tracking branch 'origin/main' into zhihua/powershell\n\n# Conflicts:\n#\tsrc/click/shell_completion.py"
+         "message": "Merge remote-tracking branch 'origin/main' into zhihua/powershell\n\n# Conflicts:\n#\tsrc/click/shell_completion.py",
+         "authoredDate": "2026-07-01T07:41:59Z"
         }
        }
       ]

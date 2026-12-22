@@ -1,4 +1,5 @@
 import json
+import traceback
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -6,10 +7,11 @@ import httpx
 import pytest
 
 from tests.unit.prs import page, recorded
+from tryout.mine import github
 from tryout.mine.github import PRRecord, fetch_merged_prs
 
 SINCE, UNTIL = date(2026, 7, 1), date(2026, 12, 21)
-TOKEN = "not-a-real-token"
+TOKEN = "sentinel-token-value"
 
 
 def _fetch(*pages: dict[str, Any]) -> tuple[list[PRRecord], list[httpx.Request]]:
@@ -55,7 +57,8 @@ def test_query_asks_for_what_the_filters_need() -> None:
     for part in (
         "first: 50, after: $cursor",
         "files(first: 100)",
-        "commits(last: 30)",
+        "commits(last: 100) { totalCount",
+        "message authoredDate",
         "firstCommit: commits(first: 1)",
         "closingIssuesReferences(first: 3)",
         "comments(first: 50)",
@@ -100,6 +103,37 @@ def test_bot_deleted_author_and_truncated_files() -> None:
     assert [p.files_truncated for p in prs] == [False, True]
 
 
+def test_cut_off_commit_list_is_reported() -> None:
+    node = page(2)["data"]["search"]["nodes"][0]
+    long = {**node, "commits": {**node["commits"], "totalCount": 101}}
+    (short_pr,), _ = _fetch(_search([node]))
+    (long_pr,), _ = _fetch(_search([long]))
+    assert (short_pr.commits_truncated, long_pr.commits_truncated) == (False, True)
+
+
+@pytest.mark.parametrize(
+    ("listed_first", "fetched", "expected"),
+    [
+        ("2026-03-02", ["2026-03-01", "2026-03-03"], "2026-03-01"),
+        ("2026-03-01", ["2026-03-02", "2026-03-03"], "2026-03-01"),
+    ],
+)
+def test_first_commit_is_the_earliest_authored(
+    listed_first: str, fetched: list[str], expected: str
+) -> None:
+    def commit(day: str) -> dict[str, Any]:
+        return {"commit": {"message": "m", "authoredDate": f"{day}T00:00:00Z"}}
+
+    node = page(2)["data"]["search"]["nodes"][0]
+    changed = {
+        **node,
+        "firstCommit": {"nodes": [commit(listed_first)]},
+        "commits": {"totalCount": len(fetched), "nodes": [commit(d) for d in fetched]},
+    }
+    (pr,), _ = _fetch(_search([changed]))
+    assert pr.first_commit_at == datetime.fromisoformat(f"{expected}T00:00:00+00:00")
+
+
 def test_repeated_result_is_kept_once() -> None:
     node = page(2)["data"]["search"]["nodes"][0]
     prs, _ = _fetch(_search([node, node]))
@@ -112,12 +146,82 @@ def test_search_over_1000_raises() -> None:
     assert _fetch(_search([], count=1000))[0] == []
 
 
-def test_graphql_errors_raise() -> None:
-    with pytest.raises(RuntimeError, match="rate limit"):
-        _fetch({"errors": [{"message": "API rate limit exceeded"}]})
+def test_graphql_errors_raise_with_type_and_path() -> None:
+    error = {"type": "RATE_LIMITED", "path": ["search", 0], "message": "API rate limit exceeded"}
+    with pytest.raises(RuntimeError, match=r"RATE_LIMITED at search\.0: API rate limit exceeded"):
+        _fetch({"errors": [error]})
+    with pytest.raises(RuntimeError, match="boom"):
+        _fetch({"errors": [{"message": "boom"}]})
 
 
-def test_http_error_raises() -> None:
-    transport = httpx.MockTransport(lambda _: httpx.Response(502))
+@pytest.mark.parametrize("payload", [{"data": None}, {"data": {"search": None}}, {}])
+def test_missing_data_raises(payload: dict[str, Any]) -> None:
+    with pytest.raises(RuntimeError, match="no data"):
+        _fetch(payload)
+
+
+Outcome = int | type[httpx.TransportError] | dict[str, Any]
+
+
+def _play(*outcomes: Outcome) -> tuple[list[PRRecord], list[httpx.Request]]:
+    """Each request meets the next outcome: a status, a transport error or a 200 body."""
+    remaining, seen = list(outcomes), []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        outcome = remaining.pop(0)
+        if isinstance(outcome, int):
+            return httpx.Response(outcome)
+        if isinstance(outcome, dict):
+            return httpx.Response(200, json=outcome)
+        raise outcome("stalled", request=request)
+
+    transport = httpx.MockTransport(handle)
+    return fetch_merged_prs("pallets/click", SINCE, UNTIL, TOKEN, transport=transport), seen
+
+
+@pytest.fixture(autouse=True)
+def _no_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(github, "RETRY_DELAY_S", 0)
+
+
+@pytest.mark.parametrize("failure", [502, 503, 504, httpx.ReadTimeout, httpx.ConnectTimeout])
+def test_transient_failure_is_retried_once(failure: Outcome) -> None:
+    prs, requests = _play(failure, _search([]))
+    assert prs == []
+    assert len(requests) == 2
+    assert requests[0].content == requests[1].content
+
+
+def test_second_transient_failure_raises() -> None:
     with pytest.raises(httpx.HTTPStatusError):
-        fetch_merged_prs("pallets/click", SINCE, UNTIL, TOKEN, transport=transport)
+        _play(502, 503, _search([]))
+    with pytest.raises(httpx.ReadTimeout):
+        _play(httpx.ReadTimeout, httpx.ReadTimeout, _search([]))
+
+
+@pytest.mark.parametrize("failure", [401, 500])
+def test_other_http_errors_are_not_retried(failure: int) -> None:
+    with pytest.raises(httpx.HTTPStatusError):
+        _play(failure, _search([]))
+
+
+@pytest.mark.parametrize(
+    "outcomes",
+    [
+        (401,),
+        (502, 502),
+        (httpx.ReadTimeout, httpx.ReadTimeout),
+        (httpx.ConnectError,),
+        ({"errors": [{"message": "no"}]},),
+        ({"data": None},),
+        (_search([{"number": 1}]),),  # a result without the fields asked for
+        (_search([], count=1001),),
+    ],
+    ids=["401", "502", "timeout", "network", "graphql", "no data", "bad node", "too many"],
+)
+def test_errors_never_carry_the_token(outcomes: tuple[Outcome, ...]) -> None:
+    with pytest.raises(Exception) as caught:  # every kind of failure
+        _play(*outcomes)
+    shown = "".join(traceback.format_exception(caught.value)) + repr(caught.value)
+    assert TOKEN not in shown

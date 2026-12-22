@@ -6,4 +6,10 @@ This project is licensed under the MIT License (see LICENSE).
 agent-tryout runs third-party command-line tools and builds tasks from third-party
 open-source repositories. It does not include or redistribute those tools. Code and tests
 taken from a mined repository keep that repository's own license and copyright notices.
+
+Test fixtures: `tests/fixtures/github/click-search-p1.json` and
+`tests/fixtures/github/click-search-p2.json` are trimmed records of public pull requests and
+issues of pallets/click (https://github.com/pallets/click), which is licensed BSD-3-Clause,
+Copyright Pallets. The pull request and issue text in them remains its authors'.
+
 Product names mentioned in this repository are trademarks of their respective owners.

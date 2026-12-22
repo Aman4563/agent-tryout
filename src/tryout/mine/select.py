@@ -46,15 +46,18 @@ def qualifying_issue(pr: PRRecord) -> IssueRef | None:
 def _reason(pr: PRRecord, recipe: Recipe) -> str:
     if pr.author_is_bot:
         return "bot_author"
+    # A cut-off file list is over 100 files; nothing below can be judged from a part of it.
+    if pr.files_truncated:
+        return "size"
     if not any(matches_any(f.path, recipe.test_globs) for f in pr.files):
         return "no_tests"
     source = source_files(pr, recipe)
     if not source:
         return "no_source"
     lines = sum(f.additions + f.deletions for f in source)
-    # A cut-off file list is over 100 files, and its counts cannot be trusted.
+    # With commits left unread, a mark or an earlier first commit could be missed.
     if (
-        pr.files_truncated
+        pr.commits_truncated
         or not MIN_SOURCE_LINES <= lines <= MAX_SOURCE_LINES
         or len(source) > MAX_SOURCE_FILES
     ):

@@ -108,20 +108,24 @@
       ]
      },
      "commits": {
+      "totalCount": 3,
       "nodes": [
        {
         "commit": {
-         "message": "Remove BaseCommand, MultiCommand, get_binary_stream, get_text_stream."
+         "message": "Remove BaseCommand, MultiCommand, get_binary_stream, get_text_stream.",
+         "authoredDate": "2026-12-10T00:13:46Z"
         }
        },
        {
         "commit": {
-         "message": "Remove more deprecated functionality\n\n- click.utils.LazyFile\n- click.utils.KeepOpenFile\n- click.utils.make_default_short_help\n- click.utils.PacifyFlushWrapper\n- click.utils.safecall\n- Parameter.human_readable_name\n- CliRunner.isolated_filesystem"
+         "message": "Remove more deprecated functionality\n\n- click.utils.LazyFile\n- click.utils.KeepOpenFile\n- click.utils.make_default_short_help\n- click.utils.PacifyFlushWrapper\n- click.utils.safecall\n- Parameter.human_readable_name\n- CliRunner.isolated_filesystem",
+         "authoredDate": "2026-12-10T00:29:29Z"
         }
        },
        {
         "commit": {
-         "message": "Add pr to changelog."
+         "message": "Add pr to changelog.",
+         "authoredDate": "2026-12-10T00:34:46Z"
         }
        }
       ]
@@ -325,10 +329,12 @@
       ]
      },
      "commits": {
+      "totalCount": 1,
       "nodes": [
        {
         "commit": {
-         "message": "Run the `stress` tox env in the nightly Stress jobs"
+         "message": "Run the `stress` tox env in the nightly Stress jobs",
+         "authoredDate": "2026-11-06T06:33:55Z"
         }
        }
       ]
@@ -387,10 +393,12 @@
       ]
      },
      "commits": {
+      "totalCount": 1,
       "nodes": [
        {
         "commit": {
-         "message": "Fix `show_envvar` output for a sequence or an empty `envvar`"
+         "message": "Fix `show_envvar` output for a sequence or an empty `envvar`",
+         "authoredDate": "2026-10-06T13:20:26Z"
         }
        }
       ]
@@ -477,15 +485,18 @@
       ]
      },
      "commits": {
+      "totalCount": 2,
       "nodes": [
        {
         "commit": {
-         "message": "Start 8.6.0."
+         "message": "Start 8.6.0.",
+         "authoredDate": "2026-09-22T06:39:50Z"
         }
        },
        {
         "commit": {
-         "message": "Deprecate a parameter name that Click 9.0 will refuse or lower case\n\nPrepares the ground for #3827"
+         "message": "Deprecate a parameter name that Click 9.0 will refuse or lower case\n\nPrepares the ground for #3827",
+         "authoredDate": "2026-09-11T07:44:03Z"
         }
        }
       ]
@@ -552,10 +563,12 @@
       ]
      },
      "commits": {
+      "totalCount": 1,
       "nodes": [
        {
         "commit": {
-         "message": "Fix race condition on `KeyboardInterrupt` arriving in `Command.main()`\n\nCloses #3802"
+         "message": "Fix race condition on `KeyboardInterrupt` arriving in `Command.main()`\n\nCloses #3802",
+         "authoredDate": "2026-08-31T13:49:23Z"
         }
        }
       ]
@@ -632,10 +645,12 @@
       ]
      },
      "commits": {
+      "totalCount": 1,
       "nodes": [
        {
         "commit": {
-         "message": "Remove unused bindings and constants from `_winconsole`"
+         "message": "Remove unused bindings and constants from `_winconsole`",
+         "authoredDate": "2026-08-31T08:47:36Z"
         }
        }
       ]
