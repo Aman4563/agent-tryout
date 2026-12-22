@@ -1,0 +1,113 @@
+# agent-tryout: which coding agent fits your codebase?
+
+> **In development.** The task miner, the test environments and the sandbox work today. No agent has
+> been measured with it yet, so there are no results here.
+
+agent-tryout turns a repository's own merged pull requests into tasks for command-line coding agents:
+the agent gets the issue and the code from before the fix, and the pull request's tests, which it
+never sees, judge its patch. It shows how an agent does on your code instead of on a public
+benchmark.
+
+## How it works
+
+```mermaid
+flowchart TD
+    PR[Merged pull request] --> F{Usable<br/>as a task?}
+    F -- no --> L[Logged with the reason]
+    F -- yes --> S[Split]
+    S --> T[Task: issue text and<br/>code before the fix]
+    S --> H[Kept apart:<br/>the fix and its tests]
+    LOCK[The commit's lockfile] --> IMG[Offline image with the<br/>dependencies of that day]
+    T -.-> A[Agent works in<br/>a locked-down container]
+    IMG -.-> A
+    A -.-> P[Its patch]
+    P -.-> G[Hidden tests run in a fresh<br/>container without a network]
+    H -.-> G
+    IMG -.-> G
+    G -.-> R[Graded result]
+```
+
+Solid arrows work today, dotted ones do not yet. The agent's container exists, but has only run on a
+small sample project. A usable pull request closes one issue that is older than the work on it, and
+changes both source and tests.
+
+## What works now
+
+The first repository is [pallets/click](https://github.com/pallets/click).
+
+- **Mining.** Of 191 pull requests merged from 1 January to 21 December 2026, 23 became tasks. The
+  reason for each of the other 168 is logged; most often the pull request changed no tests (88). Ten
+  reasons and five task texts were checked against GitHub: the reasons were right and no text gave
+  the fix away, but only 3 of the 5 fully covered what the hidden tests ask for.
+  The task files are not in the repository yet. [How it was checked](checks/m2-miner-click.md)
+- **Environments.** All 23 starting commits have an image, 12 in total, built from the lockfile of
+  that commit. click's own suite loads in every one, without a network: 1,365 tests pass at the
+  oldest, 2,703 at the newest. One of click's tests has a race and fails now and then.
+  [Per-commit results](checks/m3-click-builds.md)
+- **Sandbox.** An agent's container has a read-only system, no capabilities, limits on memory,
+  processors and processes, and one way out: a proxy that lets through named hosts only. A scripted
+  stand-in for an agent runs through all of it in CI.
+- **Secrets.** What a run leaves behind is cleared of credentials and account details and then
+  scanned, before it is kept.
+
+## What does not exist yet
+
+- Checking that each task's hidden tests fail before the fix and pass after it.
+- Running agents on the mined tasks, grading their patches, and the report. The commands `validate`,
+  `freeze`, `run`, `grade`, `report`, `status` and `doctor` are listed but only say so.
+- Real agents. Adapters for three command-line agents are written and tested without an account;
+  none has been confirmed in a real run.
+- A second repository.
+
+## What is protected, and what is not
+
+The agent is treated as untrusted: it may look for the answer, or change what judges it.
+
+| Risk | Today |
+|---|---|
+| Reading the fix from git history | The workspace is one fresh commit, with no remote and no tags |
+| Reading the fix or the hidden tests from the image | Images hold dependencies only; the build fails if the project itself can be imported from one |
+| Looking the fix up online | Only the hosts on the agent's list can be reached |
+| Taking the place of the test tools | In the click images, Python can import nothing from the workspace's `src/` but click itself |
+| Ending the tests early or breaking them | A run whose exit code and results disagree is marked unusable; one that ends early shows which tests are missing |
+
+Not protected:
+
+- Code under test runs in the same process as the tests, so it can write its own passing report. The
+  rules that grading needs against this are written down but not built.
+- A model may have seen the fix in training. Tasks from 2026 make that less likely, not impossible.
+- Containers share the host's kernel. This is no defense against someone with a container escape.
+- An agent can send what is in its workspace to the hosts it is allowed to reach.
+
+## Try it
+
+You need [uv](https://docs.astral.sh/uv/), git, [gitleaks](https://github.com/gitleaks/gitleaks) and
+Docker on an arm64 machine, such as a Mac with Apple silicon. The first run downloads the base images.
+
+```sh
+git clone https://github.com/Aman4563/agent-tryout.git
+cd agent-tryout
+uv sync
+
+# Build click's dependencies as they were at one commit
+uv run tryout build --repo click --commit 4f776f287abe8ccccad8085ecfd8e1dbf33466f0
+
+# Build them at five commits and run click's own suite in each (a few minutes)
+uv run pytest tests/docker/test_build_click.py -m "docker and network"
+
+# Send the scripted stand-in through the sandbox on the sample project; no account needed
+uv run pytest tests/docker/test_spike_fake.py -m docker
+
+# The unit tests (about five minutes)
+uv run pytest
+```
+
+Mining (`uv run tryout mine click`) reads GitHub with the maintainer's stored sign-in. To run it
+yourself, sign in with the GitHub CLI (`gh auth login`) and set
+`GITHUB_USER` in `src/tryout/mine/task.py` to your account.
+
+## License and credit
+
+[MIT](LICENSE). Tasks are made from the work of others: click is by
+[Pallets](https://palletsprojects.com/) and its contributors, under the BSD-3-Clause license, and its
+issues belong to the people who wrote them. [NOTICE](NOTICE) has the details.

@@ -1,0 +1,100 @@
+{
+  "agents": {
+    "claude_code": {
+      "cli": "claude_code",
+      "version": "2.1.346",
+      "artifact": {
+        "url": "",
+        "sha256": "",
+        "filename": ""
+      },
+      "mode": "untested",
+      "launch": "headless",
+      "egress": "connect",
+      "auth": {
+        "kind": "env",
+        "env_name": null,
+        "file_rel": null,
+        "keychain": "claude-oauth-token",
+        "rotates": null,
+        "login_argv": [],
+        "login_port": null
+      },
+      "allow_hosts": [],
+      "noise_hosts": [],
+      "env": {},
+      "deny_tools": [
+        "WebFetch",
+        "WebSearch"
+      ],
+      "extra_args": [],
+      "session_paths": [],
+      "terms": "unchecked",
+      "terms_notes": "",
+      "reason": ""
+    },
+    "grok": {
+      "cli": "grok",
+      "version": "1.0.116",
+      "artifact": {
+        "url": "",
+        "sha256": "",
+        "filename": ""
+      },
+      "mode": "untested",
+      "launch": "headless",
+      "egress": "connect",
+      "auth": {
+        "kind": "file",
+        "env_name": null,
+        "file_rel": ".grok/auth.json",
+        "keychain": "grok-credentials",
+        "rotates": null,
+        "login_argv": [],
+        "login_port": null
+      },
+      "allow_hosts": [],
+      "noise_hosts": [],
+      "env": {},
+      "deny_tools": [],
+      "extra_args": [],
+      "session_paths": [],
+      "terms": "unchecked",
+      "terms_notes": "",
+      "reason": ""
+    },
+    "opencode": {
+      "cli": "opencode",
+      "version": "1.19.6",
+      "artifact": {
+        "url": "",
+        "sha256": "",
+        "filename": ""
+      },
+      "mode": "untested",
+      "launch": "headless",
+      "egress": "connect",
+      "auth": {
+        "kind": "none",
+        "env_name": null,
+        "file_rel": null,
+        "keychain": null,
+        "rotates": null,
+        "login_argv": [],
+        "login_port": null
+      },
+      "allow_hosts": [],
+      "noise_hosts": [],
+      "env": {},
+      "deny_tools": [
+        "webfetch"
+      ],
+      "extra_args": [],
+      "session_paths": [],
+      "terms": "unchecked",
+      "terms_notes": "",
+      "reason": ""
+    }
+  },
+  "configs": []
+}

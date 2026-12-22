@@ -1,0 +1,86 @@
+repo: pallets/click
+slug: click
+language: python
+window_from: 2026-01-01
+window_until: 2026-12-21
+# python:3.12-slim, pinned by its multi-arch index digest.
+base_image: python:3.12-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+toolchain:
+  python: "3.12"
+  uv: "0.13.9"
+deps_files:
+  - pyproject.toml
+  - uv.lock
+# Dependencies only, into /opt/venv, at the versions and hashes of the commit's own lockfile;
+# the project itself is imported from the workspace. click's tox runs its suite with this group
+# alone. No package in it needs click; the groups for documentation and workflows have some that do.
+install:
+  - pip install --no-cache-dir uv==0.13.9
+  - >-
+    UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-cache --no-install-project
+    --no-default-groups --group tests
+  # click's tests ask importlib.metadata for its version, and one file does so while it loads.
+  # This is the name and version alone, from the commit's own pyproject.toml: no code, and no
+  # list of files as an installed package has.
+  - |
+    /opt/venv/bin/python -I - <<'EOF'
+    import pathlib, sys, sysconfig, tomllib
+    from packaging.utils import canonicalize_name
+    from packaging.version import Version
+    project = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]
+    if canonicalize_name(project["name"]) != "click":
+        sys.exit(f"the project {project['name']!r} is not click")
+    version = Version(project["version"])
+    info = pathlib.Path(sysconfig.get_path("purelib"), f"click-{version}.dist-info")
+    info.mkdir()
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: click\nVersion: {version}\n")
+    EOF
+  # A .pth file names one folder a line that Python adds to the end of its import path; a line that
+  # starts with "import" would be run. The folder named here holds one link, to click in the
+  # workspace. So click is all that Python can import from there: no other file in src/ can stand in
+  # for a module, whether one is installed under its name or not.
+  - |
+    mkdir /opt/venv/workspace
+    ln -s /workspace/src/click /opt/venv/workspace/click
+    echo /opt/venv/workspace > /opt/venv/lib/python3.12/site-packages/workspace.pth
+prepare: []
+env:
+  PATH: /opt/venv/bin:/usr/local/bin:/usr/bin:/bin
+  PYTHONDONTWRITEBYTECODE: "1"
+  # `python -m pytest` would put the workspace's root first on the import path, where a file
+  # named like a module of Python or pytest takes its place; plain `pytest` does not.
+  PYTHONSAFEPATH: "1"
+  # A dist-info folder in src/ could name a plugin. click's suite needs none.
+  PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
+test_cmd: python -m pytest -p no:cacheprovider --junitxml={junit} {tests}
+test_cmd_human: pytest
+typecheck_cmd: null
+test_globs:
+  - tests/**
+source_roots:
+  - src/click
+# A second line of defense: nothing new beside click in src/ can be imported, and no fix of click
+# needs it. The configuration files are those that pytest reads before pyproject.toml.
+tamper_globs:
+  - src/**
+  - "!src/click/**"
+  - pytest.toml
+  - .pytest.toml
+  - pytest.ini
+  - .pytest.ini
+protected_paths: []
+ignore_globs:
+  - __pycache__
+  - "*.pyc"
+  - .pytest_cache
+target_package: click
+# The test runner that click gives its users, and its documentation: neither is a test.
+split_overrides:
+  src/click/testing.py: code
+  docs/testing.md: code
+excluded_prs:
+  3211: The issue holds the new method as plain code, and a comment holds it again as a patch at run time.
+  3466: A comment on the issue explains the cause and says to write the script as bytes, which is the fix.
+hinted_prs:
+  3235: Comments name the replaced streams as the cause and pass the real ones to pdb as a workaround.
+  3482: A comment names the exact cause, a context manager that closes sys.stdout, but not the remedy.

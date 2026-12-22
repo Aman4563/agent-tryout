@@ -1,0 +1,218 @@
+"""The `tryout` command line."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from enum import StrEnum
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from tryout.secrets import keychain
+from tryout.secrets.redact import harvest_account_ids, scan_tree, secret_values
+
+app = typer.Typer(
+    name="tryout",
+    help="Mine a repo's merged pull requests into sealed tasks and measure coding agents on them.",
+    no_args_is_help=True,
+    add_completion=False,
+)
+
+_PASSTHROUGH = {"allow_extra_args": True, "ignore_unknown_options": True}
+
+
+def _not_implemented(name: str) -> None:
+    typer.echo(f"tryout {name}: not implemented yet", err=True)
+    raise typer.Exit(2)
+
+
+def _stub(name: str, summary: str) -> None:
+    def command(ctx: typer.Context) -> None:
+        _not_implemented(name)
+
+    command.__doc__ = summary
+    app.command(name, context_settings=_PASSTHROUGH)(command)
+
+
+for _name, _summary in (
+    ("validate", "Check that hidden tests fail before the fix and pass after it."),
+    ("freeze", "Freeze a repo's validated tasks and record their hashes."),
+    ("run", "Run a campaign's queued jobs in sandboxed containers."),
+    ("grade", "Grade finished runs against the hidden tests."),
+    ("report", "Build the Markdown and SVG results report."),
+    ("status", "Show lanes, progress and ETA for a campaign."),
+    ("doctor", "Check the machine and setup before a campaign night."),
+):
+    _stub(_name, _summary)
+
+
+@app.command("mine")
+def mine_command(
+    slug: Annotated[str, typer.Argument(help="Recipe name, e.g. click.")],
+) -> None:
+    """Collect merged pull requests and turn them into candidate tasks."""
+    import httpx
+
+    from tryout.mine import task
+
+    try:
+        report = task.mine(slug)
+    except (OSError, RuntimeError, ValueError, httpx.HTTPError, subprocess.SubprocessError) as e:
+        typer.echo(f"tryout mine: {e}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"kept {report.kept}")
+    typer.echo(f"dropped {sum(report.dropped.values())}")
+    for reason, count in sorted(report.dropped.items(), key=lambda item: (-item[1], item[0])):
+        typer.echo(f"  {reason} {count}")
+
+
+@app.command("build")
+def build_command(
+    repo: Annotated[str, typer.Option("--repo", help="Recipe name, e.g. click.")],
+    commit: Annotated[
+        str | None,
+        typer.Option("--commit", help="One full commit id. Default: each mined task's base."),
+    ] = None,
+) -> None:
+    """Build a repo's base and dependency images from its recipe."""
+    from tryout.env import build
+    from tryout.env.recipe import load_recipe
+    from tryout.sandbox import workspace
+
+    try:
+        recipe = load_recipe(repo)
+        workspace.mirror(recipe.repo)
+        typer.echo(build.build_base(recipe))
+        for sha in [commit] if commit is not None else build.task_commits(recipe.slug):
+            tag = build.build_deps(recipe, sha)
+            typer.echo(f"{sha} {tag} {build.image_digest(tag)}")
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
+        typer.echo(f"tryout build: {e}", err=True)
+        raise typer.Exit(1) from None
+
+
+secrets_app = typer.Typer(
+    help="Store, check and scan subscription credentials.", no_args_is_help=True
+)
+app.add_typer(secrets_app, name="secrets")
+
+
+@secrets_app.command("put")
+def secrets_put(
+    name: Annotated[str, typer.Argument(help="Credential name, e.g. claude-oauth-token.")],
+    from_clipboard: Annotated[
+        bool, typer.Option("--from-clipboard", help="Read, then clear, the clipboard.")
+    ] = False,
+    from_file: Annotated[Path | None, typer.Option("--from-file", help="Read a file.")] = None,
+    stdin: Annotated[bool, typer.Option("--stdin", help="Read standard input.")] = False,
+) -> None:
+    """Store a credential in the Keychain. Prints only its name and size."""
+    if [from_clipboard, from_file is not None, stdin].count(True) != 1:
+        typer.echo("choose exactly one of --from-clipboard, --from-file, --stdin", err=True)
+        raise typer.Exit(2)
+    if from_clipboard:
+        data = subprocess.run(
+            ["pbpaste"], capture_output=True, check=True, timeout=10
+        ).stdout.strip()
+        subprocess.run(["pbcopy"], input=b"", check=True, timeout=10)
+    elif from_file is not None:
+        data = from_file.read_bytes()
+    else:
+        data = typer.get_binary_stream("stdin").read().strip()
+    if not data:
+        typer.echo("nothing to store", err=True)
+        raise typer.Exit(1)
+    keychain.put(name, data)
+    typer.echo(f"stored {name} ({len(data)} bytes)")
+
+
+@secrets_app.command("check")
+def secrets_check() -> None:
+    """Print present or missing for each credential name (never the value)."""
+    for name in keychain.NAMES:
+        typer.echo(f"{name} {'present' if keychain.has(name) else 'missing'}")
+
+
+@secrets_app.command("scan")
+def secrets_scan(
+    path: Annotated[Path, typer.Argument(help="File tree to scan.")],
+    use_keychain: Annotated[
+        bool, typer.Option("--keychain/--no-keychain", help="Also look for stored values.")
+    ] = True,
+) -> None:
+    """Scan a tree for stored credentials, their accounts' identifiers and token patterns;
+    exit 1 on any finding."""
+    known: list[bytes] = []
+    blobs: list[bytes] = []
+    if use_keychain:
+        if sys.platform != "darwin":
+            typer.echo("Keychain unavailable; scanning for patterns only", err=True)
+        else:
+            for name, cli in keychain.NAME_CLI.items():
+                if keychain.has(name):
+                    blobs.append(keychain.get(name))
+                    known += secret_values(blobs[-1], cli)
+    harvest = harvest_account_ids(blobs, [])
+    if harvest.capped is not None:
+        typer.echo(f"account identifiers not all known ({harvest.capped}); no scan", err=True)
+        raise typer.Exit(2)
+    findings = scan_tree(path, known, ids=harvest.ids)
+    for finding in findings:
+        typer.echo(f"{finding.path}:{finding.line}:{finding.kind}")
+    raise typer.Exit(1 if findings else 0)
+
+
+@secrets_app.command("login")
+def secrets_login(
+    cli: Annotated[str, typer.Argument(help="CLI name from spike/decisions.json.")],
+) -> None:
+    """Sign a CLI in inside a login container and store its credential file."""
+    from tryout.agents import base, pins
+    from tryout.sandbox import toy
+    from tryout.secrets import login
+
+    decision = base.load_decisions()[cli]
+    auth = decision.auth
+    if auth.kind != "file" or not auth.file_rel or not auth.keychain or not auth.login_argv:
+        typer.echo(f"{cli}: the decision record has no file sign-in (auth.kind=file)", err=True)
+        raise typer.Exit(2)
+    count = login.login(
+        cli,
+        pins.fetch(cli),
+        auth.file_rel,
+        auth.keychain,
+        auth.login_argv,
+        auth.login_port,
+        image=toy.base_image(),
+    )
+    typer.echo(f"stored {auth.keychain} ({count} bytes)")
+
+
+class SpikePrompt(StrEnum):
+    trivial = "trivial"
+    web = "web"
+    curl = "curl"
+
+
+class EgressMode(StrEnum):
+    log_only = "log-only"
+    enforce = "enforce"
+
+
+@app.command("spike")
+def spike_command(
+    cli: Annotated[str, typer.Argument(help="claude_code, grok, opencode or fake.")],
+    prompt: Annotated[SpikePrompt, typer.Option("--prompt", help="Which spike prompt.")],
+    egress: Annotated[EgressMode, typer.Option("--egress", help="Proxy mode.")],
+    record: Annotated[
+        bool, typer.Option("--record", help="Write a redacted fixture under tests/fixtures/cli.")
+    ] = False,
+    model: Annotated[str | None, typer.Option("--model", help="Override the model.")] = None,
+) -> None:
+    """Run one agent once on the toy repo in the sandbox and record what it did."""
+    from tryout import spike
+
+    path = spike.run_spike(cli, prompt.value, egress.value, record, model=model)
+    typer.echo(str(path))
