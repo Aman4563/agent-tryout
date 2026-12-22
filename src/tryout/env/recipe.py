@@ -29,7 +29,7 @@ class Recipe(Strict):
     deps_files: list[str]
     install: list[str]
     prepare: list[str]
-    env: dict[str, str]
+    env: dict[str, str]  # of every container of the repo: the agent's as well as the tests'
     test_cmd: str
     test_cmd_human: str
     typecheck_cmd: str | None
@@ -104,6 +104,10 @@ def matches_any(path: str, globs: list[str]) -> bool:
     """True when the whole repo-relative ``path`` matches one of ``globs``.
 
     ``*`` and ``?`` stay within one path segment, ``**`` crosses them, and ``**/`` also
-    matches no directory at all.
+    matches no directory at all. A glob that starts with ``!`` takes the paths it matches out
+    again, wherever it stands in the list.
     """
+    taken_out = [glob[1:] for glob in globs if glob.startswith("!")]
+    if any(re.fullmatch(_glob_regex(glob), path) for glob in taken_out):
+        return False
     return any(re.fullmatch(_glob_regex(glob), path) for glob in globs)

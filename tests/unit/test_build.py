@@ -1,5 +1,6 @@
 """The environment builder without Docker: what it asks Docker for, and what it refuses."""
 
+import contextlib
 import json
 import subprocess
 from pathlib import Path
@@ -39,10 +40,12 @@ class FakeDocker:
     """Records builds with their context; knows the images it built and their labels."""
 
     def __init__(self) -> None:
-        self.images: dict[str, str] = {}
+        self.images: dict[str, str] = {}  # tag -> label
+        self.ids: dict[str, str] = {}
         self.builds: list[tuple[list[str], dict[str, bytes], float | None]] = []
         self.removed: list[str] = []
         self.fail: BaseException | None = None
+        self.rm_code = 0
 
     def run(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         out = b""
@@ -57,15 +60,18 @@ class FakeDocker:
             if self.fail:
                 raise self.fail
             labels = [args[i + 1] for i, a in enumerate(args) if a == "--label"]
-            self.images[args[args.index("-t") + 1]] = "".join(
-                label.partition("=")[2] for label in labels
-            )
+            tag = args[args.index("-t") + 1]
+            self.images[tag] = "".join(label.partition("=")[2] for label in labels)
+            self.ids[tag] = f"sha256:{len(self.builds)}"
         elif args[:2] == ["image", "inspect"]:
             if args[-1] not in self.images:
                 return subprocess.CompletedProcess(args, 1, b"", b"no such image")
-            out = self.images[args[-1]].encode()
+            about = self.ids if "{{.Id}}" in args else self.images
+            out = about[args[-1]].encode()
         elif args[:2] == ["image", "rm"]:
             self.removed.append(args[-1])
+            if self.rm_code:
+                return subprocess.CompletedProcess(args, self.rm_code, b"", b"in use")
             self.images.pop(args[-1])
         return subprocess.CompletedProcess(args, 0, out, b"")
 
@@ -94,21 +100,33 @@ def test_the_context_holds_only_the_dependency_files_of_the_commit(
 def test_the_tag_is_reused_until_a_dockerfile_changes(
     fake: FakeDocker, sha: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    def deps_builds() -> int:
+        return sum(argv[argv.index("-t") + 1] == tag for argv, _, _ in fake.builds)
+
     tag = build.build_deps(recipe(), sha)
-    built = len(fake.builds)
     assert build.build_deps(recipe(), sha) == tag
-    assert len(fake.builds) == built
+    assert deps_builds() == 1
     for name in ("base.Dockerfile", "deps-python.Dockerfile"):
         (tmp_path / name).write_bytes((build.DOCKER_DIR / name).read_bytes())
     monkeypatch.setattr(build, "DOCKER_DIR", tmp_path)
     assert build.build_deps(recipe(), sha) == tag
-    assert len(fake.builds) == built
-    for name in ("deps-python.Dockerfile", "base.Dockerfile"):
+    assert deps_builds() == 1
+    for count, name in enumerate(("deps-python.Dockerfile", "base.Dockerfile"), start=2):
         with (tmp_path / name).open("a") as handle:
             handle.write("# changed\n")
         assert build.build_deps(recipe(), sha) == tag
-        assert len(fake.builds) > built, name
-        built = len(fake.builds)
+        assert deps_builds() == count, name
+
+
+def test_a_base_built_anew_under_its_tag_rebuilds_the_dependencies(
+    fake: FakeDocker, sha: str
+) -> None:
+    tag = build.build_deps(recipe(), sha)
+    base = build.build_base(recipe())
+    del fake.images[base]  # removed by hand; the packages it installs are newer by now
+    assert build.build_deps(recipe(), sha) == tag
+    tags = [argv[argv.index("-t") + 1] for argv, _, _ in fake.builds]
+    assert tags == [base, tag, base, tag]
 
 
 def test_an_image_that_fails_a_check_is_not_kept(
@@ -121,6 +139,10 @@ def test_an_image_that_fails_a_check_is_not_kept(
     with pytest.raises(build.BuildCheckError, match="caches_deleted"):
         build.build_deps(recipe(), sha)
     assert [ref.partition(":")[0] for ref in fake.removed] == ["tryout/deps-click"]
+    fake.rm_code = 1
+    with pytest.raises(build.BuildCheckError) as caught:
+        build.build_deps(recipe(), sha)
+    assert "could not be removed" in "".join(caught.value.__notes__)
 
 
 def test_a_reused_image_is_checked_too(
@@ -162,6 +184,27 @@ def test_arch_must_be_arm64(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(build.BuildCheckError) as caught:
         build.check_image("img", recipe())
     assert caught.value.name == "arch_arm64"
+
+
+def test_the_image_checks_run_offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    runs: list[list[str]] = []
+
+    def run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        if args[0] == "run":
+            runs.append(args)
+        out = b"arm64" if args[0] == "image" else b""
+        if "-c" in args and "python" in args:
+            out = b'["/opt/venv", null]'
+        return subprocess.CompletedProcess(args, 0, out, b"")
+
+    monkeypatch.setattr(docker, "run", run)
+    with contextlib.suppress(ValueError):  # the base image's own Python answers nothing here
+        build.check_image("img", recipe())
+    assert len(runs) >= 3
+    for argv in runs:
+        flags = argv[: argv.index("img")]
+        assert flags.count("--network") == 1
+        assert flags[flags.index("--network") + 1] == "none"
 
 
 def test_task_commits_are_unique_and_in_merge_order(

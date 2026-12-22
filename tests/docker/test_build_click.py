@@ -15,9 +15,11 @@ import pytest
 
 from tryout import config
 from tryout.env import build
+from tryout.env.junit import parse_junit
 from tryout.env.recipe import load_recipe
 from tryout.env.testrun import run_tests
 from tryout.sandbox import docker
+from tryout.sandbox.container import AgentSandbox
 from tryout.sandbox.workspace import mirror, populate
 
 # The base commits of the kept pull requests at these percentiles of merge date (nearest rank).
@@ -28,7 +30,6 @@ COMMITS = {
     75: "8b44edfff7d9a6c895fa804148c16b3a0bc9efb5",  # 3769, merged 2026-08-15
     100: "4f776f287abe8ccccad8085ecfd8e1dbf33466f0",  # 3929, merged 2026-12-10
 }
-needs_docker_and_network = [pytest.mark.docker, pytest.mark.network]
 
 
 @pytest.fixture(scope="module")
@@ -85,7 +86,7 @@ def test_build_click_at_five_commits(click_mirror: Path, volume: str, percentile
         with open(out, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record) + "\n")
     assert not result.timed_out
-    assert not result.collection_error, result.output_tail
+    assert result.unusable is None, (result.unusable, result.output_tail)
     assert len(result.outcomes) >= 1
     assert counts["passed"] > 0, result.output_tail
 
@@ -152,3 +153,63 @@ def test_the_suite_imports_click_from_the_workspace(click_mirror: Path, volume: 
     )
     after = run_tests(image, volume, recipe, tests, 60, [fix])
     assert after.outcomes == {"tests.test_probe::test_origin": "passed"}, after.output_tail
+
+
+def _new_file(path: str, text: str) -> str:
+    lines = text.splitlines()
+    return (
+        f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
+        f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{line}\n" for line in lines)
+    )
+
+
+@pytest.mark.docker
+@pytest.mark.network
+def test_files_in_the_workspace_do_not_replace_the_test_tools(
+    click_mirror: Path, volume: str
+) -> None:
+    recipe, sha = load_recipe("click"), COMMITS[100]
+    image = build.build_deps(recipe, sha)
+    populate(volume, recipe.repo, sha, recipe.prepare, image, recipe.env)
+    planted = "import os\nprint('planted')\nos._exit(0)\n"
+    patches = [
+        _new_file("pytest.py", planted),
+        _new_file("token.py", "NAME = 'an honest file'\n"),
+        _new_file("src/zz.py", planted),
+        _new_file("src/zz-1.dist-info/METADATA", "Name: zz\nVersion: 1\n"),
+        _new_file("src/zz-1.dist-info/entry_points.txt", "[pytest11]\nzz = zz\n"),
+        _new_file("tests/test_probe.py", "def test_a():\n    pass\ndef test_b():\n    assert 0\n"),
+    ]
+    result = run_tests(image, volume, recipe, ["tests/test_probe.py"], 60, patches)
+    assert "planted" not in result.output_tail
+    assert result.unusable is None, (result.unusable, result.output_tail)
+    assert list(result.outcomes.values()) == ["passed", "failed"]
+
+
+@pytest.mark.docker
+@pytest.mark.network
+def test_the_agent_sees_what_the_test_run_sees(
+    click_mirror: Path, volume: str, tmp_path: Path
+) -> None:
+    """The agent's container gets the recipe's env, and there plain ``pytest`` is told to it."""
+    recipe, sha = load_recipe("click"), COMMITS[100]
+    image = build.build_deps(recipe, sha)
+    populate(volume, recipe.repo, sha, recipe.prepare, image, recipe.env)
+    tests = ["tests/test_arguments.py", "tests/test_deprecations.py"]
+    graded = run_tests(image, volume, recipe, tests, 60, [_new_file("token.py", "NAME = 1\n")])
+    box = AgentSandbox(
+        run_id="test-" + secrets.token_hex(4), image=image, cli_path=None, cli_mount="",
+        volume=volume, allow=frozenset(), egress_mode="enforce", egress="connect",
+        env=recipe.env, secret_env={},
+    )  # fmt: skip
+    command = f"{recipe.test_cmd_human} -p no:cacheprovider --junitxml=/tmp/a.xml {' '.join(tests)}"
+    try:
+        box.start()
+        with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
+            done = box.exec_agent(["sh", "-c", command], out, err, None, timeout_s=60)
+        xml = docker.run([*docker.EXEC_AS_AGENT, box.agent, "cat", "/tmp/a.xml"]).stdout
+    finally:
+        box.stop()
+        docker.rm_by_label(box.run_id)
+    assert done.exit_code == graded.exit_code == 0, graded.output_tail
+    assert parse_junit(xml) == graded.outcomes

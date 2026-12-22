@@ -2,8 +2,9 @@ from pathlib import Path
 
 import pytest
 from defusedxml.common import DefusedXmlException
+from defusedxml.ElementTree import ParseError
 
-from tryout.env.junit import parse_junit
+from tryout.env.junit import UnnamedCaseError, parse_junit
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "junit" / "pytest-click.xml"
 
@@ -60,6 +61,18 @@ def test_parse_junit_rejects_entity_expansion() -> None:
         parse_junit(xml)
     with pytest.raises(DefusedXmlException):
         parse_junit(b"<!DOCTYPE t><testsuites/>")
+
+
+@pytest.mark.parametrize("encoding", ["shift_jis", "no-such-encoding", "utf-7"])
+def test_an_encoding_the_parser_does_not_know_is_a_parse_error(encoding: str) -> None:
+    with pytest.raises(ParseError):
+        parse_junit(f'<?xml version="1.0" encoding="{encoding}"?><testsuites/>'.encode())
+
+
+@pytest.mark.parametrize("attributes", ['classname="a"', 'classname="a" name=""', 'name="  "', ""])
+def test_a_case_without_a_name_is_refused(attributes: str) -> None:
+    with pytest.raises(UnnamedCaseError):
+        parse_junit(_suite(_case("ok"), f"<testcase {attributes}/>"))
 
 
 def test_parse_junit_pytest_fixture() -> None:

@@ -109,6 +109,43 @@ def test_a_reviewed_exclusion_needs_a_written_reason() -> None:
             recipe(hinted_prs={7: text})
 
 
+def test_a_glob_with_an_exclamation_mark_takes_paths_out() -> None:
+    globs = ["!src/click/**", "src/**", "tox.ini"]  # in any order
+    assert matches_any("src/pytest.py", globs)
+    assert matches_any("tox.ini", globs)
+    assert not matches_any("src/click/core.py", globs)
+    assert not matches_any("docs/a.md", ["!src/**"])
+
+
+@pytest.mark.parametrize(
+    ("path", "tampers"),
+    [
+        ("src/pytest.py", True),
+        ("src/token.py", True),
+        ("src/zz-1.dist-info/entry_points.txt", True),
+        ("src/zz.pth", True),
+        ("src/_pytest/__init__.py", True),
+        ("src/click.py", True),
+        ("src/clicker/a.py", True),
+        ("src/click", True),  # a file or a link in place of the package
+        ("pytest.toml", True),
+        ("src/click/core.py", False),
+        ("src/click/new/a.py", False),
+        ("docs/a.md", False),
+        ("pyproject.toml", False),
+    ],
+)
+def test_the_click_recipe_names_what_can_stand_in_for_the_test_tools(
+    path: str, tampers: bool
+) -> None:
+    assert matches_any(path, load_recipe("click").tamper_globs) is tampers
+
+
+def test_the_click_recipe_keeps_the_workspace_out_of_the_test_tools() -> None:
+    env = load_recipe("click").env
+    assert env["PYTHONSAFEPATH"] == env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
+
+
 def test_the_click_recipe_settles_its_paths() -> None:
     click = load_recipe("click")
     assert click.split_overrides == {"src/click/testing.py": "code", "docs/testing.md": "code"}

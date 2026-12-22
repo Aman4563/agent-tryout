@@ -23,14 +23,25 @@ _DEPS_DOCKERFILE = {"python": "deps-python.Dockerfile", "typescript": "deps-node
 _INPUTS = "tryout.inputs"  # label: what made the image, beyond what its tag's key covers
 _SHA_RE = re.compile(r"[0-9a-f]{40}")
 _VENV = "/opt/venv"
+_FIND_WORKSPACE = "find /workspace -mindepth 1 -print"
 
-_FIND_CACHES = r"""find / -xdev \( -path '*/.cache/uv' -o -path '*/.cache/pip' \
-    -o -path '*/.cache/pnpm' -o -name archive-v0 -o -name http-v2 -o -name _cacache \
-    -o -name .pnpm-store -o -path '*/pnpm/store' \) -print"""
-# RECORD lists the files of an installed package. A name and version without one is no
-# installation: a recipe may leave them for tests that ask importlib.metadata.
-_FIND_PYTHON = r"""find / -xdev \( -path "*/$1/__init__.py" -o -ipath "*/$1-*.dist-info/RECORD" \
-    -o -iname "$1-*.egg-info" -o -iname "$1-*.whl" \) -print"""
+# By place, by the marker file that uv and others leave (its venv has one too), and by the
+# folders inside a cache of uv, pip, npm, pnpm, yarn and bun, wherever it was put.
+_FIND_CACHES = r"""find / -xdev \( -path '*/.cache/*' -o -path '*/.local/share/uv' \
+    -o -name CACHEDIR.TAG ! -path /opt/venv/CACHEDIR.TAG \
+    -o -name 'archive-v[0-9]*' -o -name 'wheels-v[0-9]*' -o -name 'simple-v[0-9]*' \
+    -o -name 'sdists-v[0-9]*' -o -name 'http-v[0-9]*' -o -path '*/pip/http' \
+    -o -path '/tmp/pip-*' -o -name _cacache -o -name .pnpm-store -o -name pnpm-store \
+    -o -path '*/pnpm/store' -o -path '*/v[0-9]*/files/[0-9a-f][0-9a-f]' \
+    -o -path '*/.yarn/cache' -o -path '*/.bun/install/cache' \) -print"""
+# The project's source under any folder, on a Python's path or not, and its archives. Of its
+# package information only METADATA may be there: a recipe can leave the name and version for
+# tests that ask importlib.metadata.
+_FIND_PYTHON = r"""find / -xdev \( -iname "$1.py" -o -iname "$1.*.so" -o -path "*/$1/*.py" \
+    -o -path "*/$1/*.py[cio]" -o -path "*/$1/*.so" -o -iname "$1.cpython-*.pyc" \
+    -o -ipath "*/$1-*.dist-info/*" ! -path "*.dist-info/METADATA" -o -iname "$1-*.egg-info" \
+    -o -iname "$1.egg-info" -o -iname "$1-*.whl" -o -iname "$1-*.tar.*" -o -iname "$1-*.zip" \
+    \) -print"""
 _FIND_NODE = r"""find /deps/node_modules -path "*/$1/package.json" -print"""
 _PYTHON_SPEC = """
 import importlib.util, json, sys
@@ -90,14 +101,17 @@ def _deps_files(recipe: Recipe, commit_sha: str) -> dict[str, bytes]:
 def build_deps(recipe: Recipe, commit_sha: str) -> str:
     """The image with the dependencies the repo locks at ``commit_sha``, checked.
 
-    An image with the same tag is used again unless a Dockerfile changed since. One that
+    An image with the same tag is used again unless its base or Dockerfile changed. One that
     fails a check is removed.
     """
     files = _deps_files(recipe, commit_sha)
     tag = f"tryout/deps-{recipe.slug}:{deps_key(recipe, files)}"
     base = build_base(recipe)
     dockerfile = DOCKER_DIR / _DEPS_DOCKERFILE[recipe.language]
-    inputs = hashlib.sha256(base.encode() + b"\0" + dockerfile.read_bytes()).hexdigest()
+    # The base's content, not its tag: a base built anew under its tag can hold other packages.
+    inputs = hashlib.sha256(
+        image_digest(base).encode() + b"\0" + dockerfile.read_bytes()
+    ).hexdigest()
     label = docker.run(
         ["image", "inspect", "--format", f'{{{{index .Config.Labels "{_INPUTS}"}}}}', tag],
         check=False,
@@ -120,8 +134,9 @@ def build_deps(recipe: Recipe, commit_sha: str) -> str:
                 raise _failure(f"the image {tag}", error) from None
     try:
         check_image(tag, recipe)
-    except BuildCheckError:
-        docker.run(["image", "rm", tag], check=False)
+    except BuildCheckError as error:
+        if docker.run(["image", "rm", tag], check=False).returncode != 0:
+            error.add_note(f"the image {tag} could not be removed")
         raise
     return tag
 
@@ -147,15 +162,18 @@ def check_image(ref: str, recipe: Recipe) -> None:
     if found := _inside(ref, recipe.env, ["sh", "-c", _FIND_CACHES]):
         raise BuildCheckError("caches_deleted", found)
     target = recipe.target_package
+    if found := _inside(ref, recipe.env, ["sh", "-c", _FIND_WORKSPACE]):
+        raise BuildCheckError("target_not_installed", f"the workspace is not empty: {found}")
     if recipe.language == "python":
-        # -I: PYTHONPATH names the workspace, which is empty here and is not the image's.
         probe = ["python", "-I", "-c", _PYTHON_SPEC, target]
         prefix, origin = json.loads(_inside(ref, recipe.env, probe))
         if prefix != _VENV:
             raise BuildError(f"python in {ref} belongs to {prefix}, not {_VENV}")
-        # The base image's own Python, and copies that no Python would import.
+        # Again as the tests start it, with the recipe's import path, and the base image's own.
+        as_run = ["python", "-c", _PYTHON_SPEC, target]
         system = ["/usr/local/bin/python3", *probe[1:]]
-        origin = origin or json.loads(_inside(ref, recipe.env, system))[1]
+        for argv in (as_run, system):
+            origin = origin or json.loads(_inside(ref, recipe.env, argv))[1]
         if origin is not None:
             raise BuildCheckError("target_not_installed", origin)
     find = _FIND_PYTHON if recipe.language == "python" else _FIND_NODE

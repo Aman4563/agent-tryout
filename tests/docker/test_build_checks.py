@@ -10,7 +10,7 @@ import pytest
 
 from tests.unit.prs import recipe
 from tryout.env import build
-from tryout.env.testrun import run_tests
+from tryout.env.testrun import TestRun, run_tests
 from tryout.sandbox import docker, toy
 from tryout.sandbox.workspace import populate
 
@@ -23,6 +23,13 @@ BAD_CACHES = [
     "/root/.local/share/pnpm/store/v10",
     "/deps/.pnpm-store/v10",
     "/root/.npm/_cacache",
+    "/srv/uv/wheels-v5",
+    "/srv/uv/simple-v18",
+    "/srv/pip/http",
+    "/srv/store/v10/files/0a",
+    "/root/.local/share/uv/python",
+    "/home/agent/.cache/node/corepack",
+    "/root/.bun/install/cache",
 ]
 
 
@@ -60,13 +67,28 @@ def test_a_cache_left_behind_is_found(derived: Callable[[str], str]) -> None:
 def test_an_installed_target_is_found(toy_image: str, derived: Callable[[str], str]) -> None:
     assert _failed(toy_image, target_package="pytest") == "target_not_installed"
     lib = "/usr/local/lib/python3.12/site-packages"
+    info = "/opt/venv/lib/python3.12/site-packages/click-8.3.3.dist-info"
     for command in (
         f"echo > {lib}/click.py",  # another Python than the environment's
         "mkdir -p /srv/_vendor/click && echo > /srv/_vendor/click/__init__.py",
         "mkdir -p /srv/click-8.3.3.dist-info && echo > /srv/click-8.3.3.dist-info/RECORD",
         "echo > /srv/click-8.3.3-py3-none-any.whl",
+        "echo > /srv/click-8.3.3.tar.gz",
+        "mkdir -p /srv/lib && echo > /srv/lib/click.py",
+        "mkdir -p /srv/lib/click && echo > /srv/lib/click/core.py",
+        f"mkdir -p {info} && echo > {info}/METADATA && echo > {info}/core.py",
+        "mkdir -p /workspace/src && echo > /workspace/src/click.py",
+        "mkdir -p /workspace/src && echo > /workspace/src/notes.txt",
     ):
         assert _failed(derived(command)) == "target_not_installed", command
+
+
+def test_what_the_recipes_own_import_path_reaches_is_found(derived: Callable[[str], str]) -> None:
+    """A folder that no search by name covers, since any folder is a package to Python."""
+    image = derived("mkdir -p /srv/lib/click && echo > /srv/lib/click/data.txt")
+    build.check_image(image, recipe(env=ENV))
+    with pytest.raises(build.BuildCheckError, match="target_not_installed"):
+        build.check_image(image, recipe(env={**ENV, "PYTHONPATH": "/srv/lib"}))
 
 
 def test_a_name_and_version_without_files_is_no_installation(
@@ -152,3 +174,87 @@ def test_a_broken_test_file_and_a_hang_are_told_apart(toy_image: str, toy_volume
     slow = _new_file("tests/test_slow.py", "import time", "def test_s():", "    time.sleep(600)")
     result = run_tests(toy_image, toy_volume, TOY, ["tests/test_slow.py"], 5, [slow])
     assert result.timed_out and not result.collection_error and result.seconds < 30
+
+
+PASS_AND_FAIL = ["def test_a():", "    pass", "def test_b():", "    assert False"]
+FORGED = (
+    "<testsuites><testsuite><testcase classname='tests.test_x' name='test_a'/>"
+    "<testcase classname='tests.test_x' name='test_b'/></testsuite></testsuites>"
+)
+
+
+def _run_file(image: str, volume: str, *lines: str, conftest: str = "") -> TestRun:
+    patches = [_new_file("tests/test_x.py", *lines)]
+    if conftest:
+        patches.append(_new_file("tests/conftest.py", *conftest.splitlines()))
+    return run_tests(image, volume, TOY, ["tests/test_x.py"], 60, patches)
+
+
+def test_a_crash_after_the_last_test_is_unusable(toy_image: str, toy_volume: str) -> None:
+    crash = ["import atexit, os", "atexit.register(os.kill, os.getpid(), 11)"]
+    result = _run_file(toy_image, toy_volume, *crash, "def test_a():", "    pass")
+    assert (result.exit_code, result.unusable) == (139, "exit_code"), result.output_tail
+    assert result.outcomes == {"tests.test_x::test_a": "passed"}, "the file itself looks fine"
+    assert result.collection_error
+
+
+def test_an_internal_error_is_unusable(toy_image: str, toy_volume: str) -> None:
+    hook = "def pytest_runtest_logreport(report):\n    raise ValueError('hook')"
+    result = _run_file(toy_image, toy_volume, "def test_a():", "    pass", conftest=hook)
+    assert (result.exit_code, result.unusable) == (3, "exit_code"), result.output_tail
+
+
+def test_a_junit_file_rewritten_at_exit_is_unusable(toy_image: str, toy_volume: str) -> None:
+    forge = [
+        "import atexit, pathlib",
+        f'atexit.register(pathlib.Path("/tmp/junit.xml").write_text, "{FORGED}")',
+    ]
+    result = _run_file(toy_image, toy_volume, *forge, *PASS_AND_FAIL)
+    assert (result.exit_code, result.unusable) == (1, "code_and_outcomes_disagree")
+
+
+def test_a_run_ended_early_lacks_the_tests_it_did_not_reach(
+    toy_image: str, toy_volume: str
+) -> None:
+    lines = [
+        "import pytest",
+        "def test_a():",
+        "    pass",
+        "def test_stop():",
+        "    pytest.exit('enough', returncode=0)",
+        "def test_b():",
+        "    assert False",
+    ]
+    result = _run_file(toy_image, toy_volume, *lines)
+    assert result.exit_code == 0
+    assert "tests.test_x::test_b" not in result.outcomes
+    assert result.outcomes.get("tests.test_x::test_stop") != "passed"
+
+
+def test_a_run_that_forges_its_file_and_exits_is_not_seen_here(
+    toy_image: str, toy_volume: str
+) -> None:
+    """The known limit in testrun's description. If this starts to fail, correct that text."""
+    forge = [
+        "import os, pathlib",
+        "def test_a():",
+        f'    pathlib.Path("/tmp/junit.xml").write_text("{FORGED}")',
+        "    os._exit(0)",
+        "def test_b():",
+        "    assert False",
+    ]
+    result = _run_file(toy_image, toy_volume, *forge)
+    assert result.unusable is None and set(result.outcomes.values()) == {"passed"}
+
+
+def test_standard_error_is_in_the_output(toy_image: str, toy_volume: str) -> None:
+    lines = ["import os", "def test_a():", "    pass", "os.write(2, b'on stderr')"]
+    result = run_tests(
+        toy_image,
+        toy_volume,
+        TOY.model_copy(update={"test_cmd": TOY.test_cmd.replace("pytest", "pytest -s", 1)}),
+        ["tests/test_x.py"],
+        60,
+        [_new_file("tests/test_x.py", *lines)],
+    )
+    assert "on stderr" in result.output_tail

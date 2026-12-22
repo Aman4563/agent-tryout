@@ -40,6 +40,11 @@ env:
   PATH: /opt/venv/bin:/usr/local/bin:/usr/bin:/bin
   PYTHONPATH: /workspace/src
   PYTHONDONTWRITEBYTECODE: "1"
+  # `python -m pytest` would put the workspace's root first on the import path, where a file
+  # named like a module of Python or pytest takes its place; plain `pytest` does not.
+  PYTHONSAFEPATH: "1"
+  # A dist-info folder in src/ could name a plugin. click's suite needs none.
+  PYTEST_DISABLE_PLUGIN_AUTOLOAD: "1"
 test_cmd: python -m pytest -p no:cacheprovider --junitxml={junit} {tests}
 test_cmd_human: pytest
 typecheck_cmd: null
@@ -47,7 +52,16 @@ test_globs:
   - tests/**
 source_roots:
   - src/click
-tamper_globs: []
+# src/ comes before the installed packages on the import path, so whatever is new beside click
+# there can stand in for pytest or a module it uses. The others would override pyproject.toml.
+tamper_globs:
+  - src/**
+  - "!src/click/**"
+  - pytest.toml
+  - .pytest.toml
+  - .pytest.ini
+  - tox.ini
+  - setup.cfg
 protected_paths: []
 ignore_globs:
   - __pycache__
