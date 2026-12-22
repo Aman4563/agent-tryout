@@ -29,8 +29,11 @@ def freshness(
 ) -> Literal["fresh", "stale", "unknown"]:
     """ "fresh" when ``merged_at`` is after the end of the model's cutoff month, in UTC.
 
-    The entry with the longest matching start of ``model_id`` is used.
+    The entry with the longest matching start of ``model_id`` is used. A ``merged_at`` without
+    a time zone raises ``ValueError``: it would be read in the zone of this machine.
     """
+    if merged_at.utcoffset() is None:
+        raise ValueError("merged_at has no time zone")
     known = max(
         (c for c in cutoffs if model_id.startswith(c.match)),
         key=lambda c: len(c.match),

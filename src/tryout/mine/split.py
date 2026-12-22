@@ -287,6 +287,11 @@ def gold_diff(repo: str, merge_sha: str) -> tuple[str, str]:
         base = _git(repo, "rev-parse", "--verify", f"{merge_sha}^1").decode().strip()
     except subprocess.CalledProcessError:
         raise DiffError(f"{merge_sha} has no parent in the mirror") from None
+    # The diff of a renamed link does not say that it is one, so the modes are read apart.
+    changes = _git(repo, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, merge_sha)
+    for change in changes.split(b"\0")[:-1:2]:
+        if not all(mode.startswith((b"100", b"000")) for mode in change[1:].split()[:2]):
+            raise UnsafeDiffError(f"{merge_sha} changes a link or a submodule")
     diff = _git(
         repo, "diff", "--binary", "--full-index", "--find-renames", "--no-color",
         "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", base, merge_sha,

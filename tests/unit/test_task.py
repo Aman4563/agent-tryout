@@ -187,6 +187,37 @@ def test_a_second_run_replaces_the_first(src: Path, run: Any) -> None:
     assert notes.is_dir()
 
 
+def test_an_old_validation_goes_when_the_task_changes(src: Path, run: Any) -> None:
+    record = merged(src, 7, FIX)
+    run(record)
+    validation = store.task_dir("click-7") / "validation.json"
+    validation.write_text("{}")
+    run(record)
+    assert validation.exists()
+    told = [i.model_copy(update={"body": "new"}) for i in record.closing_issues]
+    run(record.model_copy(update={"closing_issues": told}))
+    assert not validation.exists()
+
+
+def test_a_reviewed_exclusion_is_logged_with_its_reason(src: Path, run: Any) -> None:
+    run(merged(src, 7, FIX), excluded_prs={7: "A comment explains the fix."})
+    assert log() == [
+        {
+            "pr": 7,
+            "keep": False,
+            "reason": "excluded_by_review",
+            "notes": ["A comment explains the fix."],
+        }
+    ]
+    assert not store.task_dir("click-7").exists()
+
+
+def test_the_log_shows_that_a_diff_was_removed(src: Path, run: Any) -> None:
+    told = issue().model_copy(update={"body": "```diff\n-a\n+b\n```"})
+    run(merged(src, 7, FIX, closing_issues=[told]))
+    assert log() == [{"pr": 7, "keep": True, "reason": "ok", "notes": ["diff_removed"]}]
+
+
 def test_frozen_tasks_are_never_mined_again(src: Path, run: Any) -> None:
     folder = config.REPO_ROOT / "tasks"
     folder.mkdir(parents=True)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import Field, field_validator
@@ -39,6 +39,8 @@ class Recipe(Strict):
     target_package: str
     suite_timeout_s: int = 300
     split_overrides: dict[str, Literal["code", "test"]] = Field(default_factory=dict)
+    # Pull requests that a person read and left out, each with the reason in words.
+    excluded_prs: dict[int, Annotated[str, Field(pattern=r"\S")]] = Field(default_factory=dict)
 
     @field_validator("repo")
     @classmethod

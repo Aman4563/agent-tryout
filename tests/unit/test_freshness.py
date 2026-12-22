@@ -31,6 +31,12 @@ def test_the_month_ends_in_utc() -> None:
     assert freshness(datetime(2026, 7, 1, 8, tzinfo=east), "model-a", [cutoff()]) == "stale"
 
 
+def test_a_time_without_a_zone_is_refused() -> None:
+    for cutoffs in ([cutoff()], []):
+        with pytest.raises(ValueError, match="time zone"):
+            freshness(datetime(2026, 7, 1), "model-a", cutoffs)
+
+
 def test_the_longest_prefix_wins() -> None:
     cutoffs = [cutoff("model"), cutoff("model-a", "2026-09"), cutoff("mod", "2020-01")]
     assert freshness(datetime(2026, 8, 1, tzinfo=UTC), "model-a-1", cutoffs) == "stale"

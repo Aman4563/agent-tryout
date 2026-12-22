@@ -26,6 +26,7 @@ from tryout.mine.split import (
     split_diff,
 )
 from tryout.mine.statement import (
+    DIFF_REMOVED,
     StatementError,
     build_statement,
     solution_in_statement,
@@ -146,8 +147,9 @@ def _remove_others(slug: str, kept: set[str]) -> None:
 def mine(slug: str) -> MineReport:
     """Write a task for each usable pull request in the recipe's window, and the log of all.
 
-    The log, ``mine-log.jsonl``, has one line per pull request; the note
-    "earlier_title" marks a task whose issue got a new title later. A second run replaces the
+    The log, ``mine-log.jsonl``, has one line per pull request. The note "earlier_title" marks
+    a task whose issue got a new title later, "diff_removed" one whose issue held a diff; an
+    excluded pull request has the reviewer's reason as its note. A second run replaces the
     first: its log, and the tasks that are no longer kept. Frozen tasks are never touched.
     """
     recipe = load_recipe(slug)
@@ -173,6 +175,10 @@ def mine(slug: str) -> MineReport:
                 issue = qualifying_issue(pr)
                 if issue and title_was_changed(issue, pr.created_at):
                     notes.append("earlier_title")
+                if DIFF_REMOVED in spec.statement:
+                    notes.append("diff_removed")
+        elif reason == "excluded_by_review":
+            notes.append(recipe.excluded_prs[pr.number])
         if reason != "ok":
             dropped[reason] += 1
         line = {"pr": pr.number, "keep": reason == "ok", "reason": reason}

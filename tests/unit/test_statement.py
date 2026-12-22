@@ -27,7 +27,14 @@ GONE = "[link removed]"
 def issue(
     body: str = "b", title: str = "t", comments: tuple[Comment, ...] = (), **more: object
 ) -> IssueRef:
-    values = {"number": 5, "created_at": BEFORE, "title": title, "body": body, "comments": comments}
+    values = {
+        "number": 5,
+        "repo": REPO,
+        "created_at": BEFORE,
+        "title": title,
+        "body": body,
+        "comments": comments,
+    }
     return IssueRef.model_validate({**values, **more})
 
 
@@ -77,6 +84,21 @@ def test_statement_strips_images_and_fix_links() -> None:
         "[![alt [x]](https://x.y/a.png)](https://github.com/pallets/click/pull/9)",
         "#77",
         "GH-77",
+        "PR#77",
+        "PR #77",
+        "PR-77",
+        "PR 77",
+        "pull/77",
+        "refs/pull/77/head",
+        "https://github.com:443/pallets/click/pull/9",
+        "/pallets/click/pull/9",
+        "pallets/click/commit/abc1234",
+        "[a](../pull/9)",
+        "[a](../../commit/abc1234)",
+        "[a](/pallets/click/compare/a...b)",
+        "[a](pull/9#issuecomment-1)",
+        "[a](../issues/77)",
+        "[a](<../pull/9>)",
         "pallets/click#77",
         "Pallets/Click#77",
     ],
@@ -98,6 +120,9 @@ def test_ways_to_link_the_fix(link: str) -> None:
         "#770 #76 a#77 &#77; other/repo#77 pallets/click#770",
         "[text](https://x.y) [a][b]",
         "a ! [b] (c)",
+        "PR#770 PR 7 SPR#77 pull/770 git fetch origin pull/9/head",
+        "[a](../issues/9) [a](docs/pull/9x.md) pallets/flask/pull/9",
+        "a/pallets/click/pull/9 http://x.y/pallets/click/pull/9",
     ],
 )
 def test_other_text_is_kept(text: str) -> None:
@@ -109,6 +134,10 @@ def test_hashes_of_the_fix_are_removed() -> None:
     kept = "bisected to fedcba9876, 0123456 7, 012345, x0123456, build 20241221"
     text = f"{sha} 01234567 0123456789ABCDEF `012345678`"
     assert body(text, (sha,)) == " ".join(["[commit removed]"] * 3) + " `[commit removed]`"
+    assert body("8.2.dev3+g0123456 v8-5-g01234567", (sha,)) == (
+        "8.2.dev3+[commit removed] v8-5-[commit removed]"
+    )
+    assert body("_0123456_ g012345 gg0123456", (sha,)) == "_[commit removed]_ g012345 gg0123456"
     assert body(f"fixed on main@{sha}", (sha,)) == "fixed on main@[commit removed]"
     assert body(kept.replace("0123456 7", "7654321 7"), (sha,)) == kept.replace(
         "0123456 7", "7654321 7"
@@ -130,12 +159,63 @@ DIFF = "@@ -1,2 +1,2 @@ def f():\n a\n-b\n+c"
         DIFF,
         f"diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n{DIFF}",
         f"--- a/x.py\n+++ b/x.py\n{DIFF}\n\\ No newline at end of file",
+        "```diff-python\n+ b\n```",
+        "``` .diff\n+ b\n```",
+        "```{.diff}\n+ b\n```",
+        "```Suggestion:-0+0\nnew\n```",
+        f"{DIFF}\n+more\n-than\n+counted",
+        '<pre lang="diff">\n-a\n\n+b\n</pre>',
+        "<PRE class=x lang=diff>-a\n+b</PRE>",
+        '<pre><code class="language-diff">-a\n+b</code></pre>',
     ],
 )
 def test_pasted_diffs_are_removed(block: str) -> None:
     assert body(f"Before\n\n{block}\n\nAfter") == "Before\n\n[diff removed]\n\nAfter"
     quoted = "\n".join("> " + line for line in block.split("\n"))
     assert body(f"Before\n\n{quoted}\n\nAfter") == "Before\n\n[diff removed]\n\nAfter"
+
+
+INDENTED = [
+    DIFF,
+    f"diff --git a/x b/x\n--- a/x\n+++ b/x\n{DIFF}\n\n+more",
+    "```diff\n- a\n\n+ b\n```",
+    f"```\n{DIFF}\n```",
+]
+
+
+@pytest.mark.parametrize("block", INDENTED)
+@pytest.mark.parametrize("indent", ["  ", "    ", "\t", "          "])
+def test_an_indented_diff_is_removed(block: str, indent: str) -> None:
+    inside = "\n".join(indent + line if line else line for line in block.split("\n"))
+    for before, after in (("Before", "After"), ("- item", "- next"), ("1. item", "After")):
+        text = body(f"{before}\n\n{inside}\n\n{after}")
+        for trace in ("+c", "- a", "+ b", "-b", "@@", "+++", "+more"):
+            assert trace not in text, trace
+        assert text.startswith(before) and text.endswith(after)
+        assert "[diff removed]" in text
+
+
+@pytest.mark.parametrize("mark", ["- ", "* ", "1. ", "> - ", "- > "])
+def test_a_diff_that_opens_a_list_item_is_removed(mark: str) -> None:
+    pad = "".join(c if c == ">" else " " for c in mark)
+    for block in INDENTED:
+        lines = block.split("\n")
+        inside = "\n".join([mark + lines[0], *(pad + line for line in lines[1:])])
+        text = body(f"Before\n\n{inside}\n\nAfter")
+        assert "+" not in text and text.startswith("Before\n\n") and text.endswith("\n\nAfter")
+
+
+def test_images_in_code_samples_are_kept() -> None:
+    sample = '<img src="a.png"> ![a](b)'
+    kept = (
+        f"```html\n{sample}\n```\n\n    {sample}\n\nUse `{sample}` or ``a ` {sample}``.\n\n"
+        f"- x\n\n  ```\n  {sample}\n  ```"
+    )
+    assert body(kept) == kept
+    assert body(f"a ` {sample} b\n\n` {sample}") == "a `   b\n\n`  "
+    assert body(f"`a\\` {sample} `b`") == "`a\\`   `b`"
+    assert body(f"\\``{sample}` and") == f"\\``{sample}` and"
+    assert body(f"\\`{sample} and ![`x`](y)") == "\\`  and "
 
 
 @pytest.mark.parametrize(
@@ -154,6 +234,22 @@ def test_what_is_no_diff_is_kept(text: str) -> None:
 
 def test_an_unclosed_diff_fence_keeps_the_text_after_it() -> None:
     assert body("```diff\n-a\n+b\n\nThe rest.") == "[diff removed]\n\nThe rest."
+
+
+def test_where_a_pasted_diff_ends() -> None:
+    assert body(f"{DIFF}\n\n- a list\n- of things") == "[diff removed]\n\n- a list\n- of things"
+    assert body(f"- x\n\n  {DIFF.replace(chr(10), chr(10) + '  ')}\n- next") == (
+        "- x\n\n[diff removed]\n- next"
+    )
+    assert body("  @@ -1,2 +1,2 @@\n a\n-b\n+c\nAfter") == "[diff removed]\nAfter"
+
+
+def test_a_pre_that_holds_no_diff_is_kept() -> None:
+    kept = '<pre lang="python">a</pre> <pre>-a</pre> use `<pre lang="diff">` and </pre>'
+    assert body(kept) == kept
+    assert body('See <pre lang="diff">-a</pre>, or <pre>@@ -1 +1 @@\n-a</pre>.') == (
+        "See [diff removed], or [diff removed]."
+    )
 
 
 def test_a_diff_fence_ends_with_the_quote_it_stands_in() -> None:
@@ -267,7 +363,36 @@ def test_a_line_inside_another_line_is_found() -> None:
     assert solution_in_statement("so return abcdefgh(1) then", patch)
 
 
+LINK = "[x](https://github.com/pallets/click/pull/"
 STATEMENTS: dict[str, Callable[[int], str]] = {
+    "escaped brackets": lambda n: "[\\" * (n // 2),
+    "link without an end": lambda n: LINK + "a" * n,
+    "link with stops": lambda n: LINK + "." * n,
+    "links without an end": lambda n: LINK * (n // len(LINK)),
+    "stops after a link": lambda n: LINK[4:] + ".a" * (n // 2) + ".",
+    "relative links": lambda n: "[x](../" * (n // 7),
+    "steps up": lambda n: "[x](" + "../" * (n // 3),
+    "pre tags": lambda n: "<pre lang=diff>" * (n // 15),
+    "pre attributes": lambda n: "<pre " + "lang=" * (n // 5),
+    "pre code": lambda n: "<pre><code class=" * (n // 17),
+    "indented hunks": lambda n: "    @@ -1 +1 @@\n" * (n // 16),
+    "hunks that promise more": lambda n: "@@ -1,99999999 +1,99999999 @@\n" * (n // 31),
+    "deep indents": lambda n: "".join(" " * k + "+a\n" for k in range(int((2 * n) ** 0.5))),
+    "quotes before a long hunk": lambda n: (
+        "> " * (n // 4) + "@@ -1,99999999 +1,99999999 @@" + "\n" * (n // 2)
+    ),
+    "indent before a diff fence": lambda n: " " * (n // 2) + "```diff" + "\n" * (n // 2),
+    "blank lines after a hunk": lambda n: ("@@ -1 +1 @@\n-a\n+b" + "\n" * 50) * (n // 70),
+    "images in code": lambda n: "`![`" * (n // 4),
+    "image openers in code": lambda n: "`<img `" * (n // 7),
+    "ticks of every length": lambda n: " ".join("`" * k for k in range(int((2 * n) ** 0.5))),
+    "backslashes": lambda n: "\\" * n + "`",
+    "quoted link texts": lambda n: "[x](https://github.com/pallets/click/pull/1(" * (n // 45),
+    "bare repository paths": lambda n: "/pallets/click" * (n // 14),
+    "pull request words": lambda n: "pull request " * (n // 13),
+    "steps to a reference": lambda n: "[a]: " + "../" * (n // 3),
+    "pre ends": lambda n: "<pre>" + "</pre " * (n // 6),
+    "code spans": lambda n: "`a` ``b `" * (n // 9),
     "nested images": lambda n: "![[a]" * (n // 5),
     "open images": lambda n: "![a](" * (n // 5),
     "image tags": lambda n: "<img " * (n // 5),

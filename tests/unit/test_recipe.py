@@ -32,7 +32,6 @@ def test_click_recipe_loads(monkeypatch: pytest.MonkeyPatch) -> None:
     assert loaded.source_roots == ["src/click"]
     assert loaded.target_package == "click"
     assert loaded.suite_timeout_s == 300
-    assert loaded.split_overrides == {}
     assert len(loaded.base_image.split("@sha256:")[1]) == 64
 
 
@@ -95,3 +94,18 @@ def test_a_slug_is_a_plain_name(slug: str) -> None:
 def test_a_repo_is_an_owner_and_a_name(repo: str) -> None:
     with pytest.raises(ValidationError):
         recipe(repo=repo)
+
+
+def test_a_reviewed_exclusion_needs_a_written_reason() -> None:
+    assert recipe(excluded_prs={7: "Says how to fix it."}).excluded_prs == {
+        7: "Says how to fix it."
+    }
+    for text in ("", "  "):
+        with pytest.raises(ValidationError):
+            recipe(excluded_prs={7: text})
+
+
+def test_the_click_recipe_settles_its_paths() -> None:
+    click = load_recipe("click")
+    assert click.split_overrides == {"src/click/testing.py": "code", "docs/testing.md": "code"}
+    assert click.excluded_prs[3466]

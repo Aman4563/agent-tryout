@@ -37,7 +37,7 @@ query($q: String!, $cursor: String) {
         commits(last: 100) { totalCount nodes { commit { oid message authoredDate } } }
         closingIssuesReferences(first: 10) { totalCount
           nodes {
-            number createdAt title body lastEditedAt
+            number repository { nameWithOwner } createdAt title body lastEditedAt
             comments(first: 100) { totalCount
               nodes { author { login } createdAt lastEditedAt isMinimized body }
             }
@@ -50,7 +50,7 @@ query($q: String!, $cursor: String) {
             closings: timelineItems(itemTypes: [CLOSED_EVENT], first: 20) { totalCount
               nodes { ... on ClosedEvent { createdAt closer { __typename
                 ... on PullRequest { number mergedAt repository { nameWithOwner } }
-                ... on Commit { repository { nameWithOwner } }
+                ... on Commit { oid repository { nameWithOwner } }
               } } }
             }
           }
@@ -85,12 +85,14 @@ class Fix(Strict):
     """A merged pull request that closes an issue, or a commit that closed it."""
 
     pr: int | None  # None for a commit
+    sha: str | None = None  # of a commit
     at: datetime  # when it was merged, or closed the issue
     repo: str
 
 
 class IssueRef(Strict):
     number: int
+    repo: str  # a pull request can close an issue of another repository
     created_at: datetime
     title: str
     body: str
@@ -148,16 +150,16 @@ def _fixes(node: dict[str, Any]) -> list[Fix]:
     issue closed by hand has no closer.
     """
     pulls = _nodes(node["closedByPullRequestsReferences"])
-    fixes = [(p["number"], p["mergedAt"], p) for p in pulls]
+    fixes = [(p["number"], None, p["mergedAt"], p) for p in pulls]
     for event in _nodes(node["closings"]):
         closer = event["closer"] or {}
         if closer.get("__typename") == "PullRequest":
-            fixes.append((closer["number"], closer["mergedAt"], closer))
+            fixes.append((closer["number"], None, closer["mergedAt"], closer))
         elif closer.get("__typename") == "Commit":
-            fixes.append((None, event["createdAt"], closer))
+            fixes.append((None, closer["oid"], event["createdAt"], closer))
     return [
-        Fix(pr=number, at=at, repo=source["repository"]["nameWithOwner"])
-        for number, at, source in fixes
+        Fix(pr=number, sha=sha, at=at, repo=source["repository"]["nameWithOwner"])
+        for number, sha, at, source in fixes
         if at
     ]
 
@@ -165,6 +167,7 @@ def _fixes(node: dict[str, Any]) -> list[Fix]:
 def _issue(node: dict[str, Any]) -> IssueRef:
     return IssueRef(
         number=node["number"],
+        repo=node["repository"]["nameWithOwner"],
         created_at=node["createdAt"],
         title=node["title"],
         body=node["body"] or "",

@@ -156,6 +156,24 @@ def test_gold_diff_refuses_text_that_is_not_utf8(repo: Path) -> None:
         gold_diff("o/r", git(repo, "rev-parse", "HEAD").strip())
 
 
+@pytest.mark.parametrize("change", ["rename", "delete", "add"])
+def test_gold_diff_refuses_a_link_however_it_changes(repo: Path, change: str) -> None:
+    link = repo / "docs"
+    if change != "add":
+        link.symlink_to("src/click/run.sh")
+        commit_all(repo, "link")
+    if change == "rename":
+        link.rename(repo / "manual")
+    elif change == "delete":
+        link.unlink()
+    else:
+        link.symlink_to("src")
+    commit_all(repo, "change")
+    mirror("o/r")
+    with pytest.raises(UnsafeDiffError):
+        gold_diff("o/r", git(repo, "rev-parse", "HEAD").strip())
+
+
 def test_gold_diff_has_a_size_limit(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(split, "MAX_DIFF_BYTES", 100)
     with pytest.raises(DiffError) as caught:

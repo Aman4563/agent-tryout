@@ -4,7 +4,7 @@ from typing import Any
 import pytest
 
 from tests.unit.prs import T0, change, fix, issue, pr, recipe, recorded
-from tryout.mine.github import Fix
+from tryout.mine.github import Fix, IssueRef
 from tryout.mine.select import filter_pr, qualifying_issue
 
 TEST = change("tests/test_core.py")
@@ -76,6 +76,7 @@ def test_first_matching_reason_wins() -> None:
     """Start with every rule broken and mend them one at a time, in order."""
     source = change("src/click/core.py")
     late = [issue(T0 + timedelta(days=1))]
+    foreign = issue(number=2).model_copy(update={"repo": "pallets/flask"})
     used = issue().model_copy(update={"fixes": [fix(9, T0)]})
     steps: list[tuple[str, dict[str, Any]]] = [
         ("bot_author", {"author_is_bot": False}),
@@ -87,9 +88,10 @@ def test_first_matching_reason_wins() -> None:
         ("no_closing_issue", {"closing_issues": late}),
         (
             "issue_after_first_commit",
-            {"closing_issues": [used, issue(number=2)], "closing_issues_truncated": True},
+            {"closing_issues": [used, foreign], "closing_issues_truncated": True},
         ),
         ("ai_coauthored", {"body": ""}),
+        ("foreign_issue", {"closing_issues": [used, issue(number=2)]}),
         ("statement_cut_off", {"closing_issues_truncated": False}),
         ("several_issues", {"closing_issues": [used]}),
         ("issue_already_used", {"closing_issues": [issue()]}),
@@ -104,7 +106,32 @@ def test_first_matching_reason_wins() -> None:
     for reason, mend in steps:
         assert filter_pr(pr(**broken), recipe()).reason == reason
         broken.update(mend)
+    reviewed = recipe(excluded_prs={1: "A comment explains the fix."})
+    assert filter_pr(pr(**broken), reviewed).reason == "excluded_by_review"
+    assert filter_pr(pr(author_is_bot=True), reviewed).reason == "bot_author"
     assert filter_pr(pr(**broken), recipe()).reason == "ok"
+
+
+@pytest.mark.parametrize("others", [[], [issue()], [issue(T0 + timedelta(days=1))]])
+def test_an_issue_of_another_repository_is_not_this_ones(others: list[IssueRef]) -> None:
+    foreign = issue(number=2).model_copy(update={"repo": "pallets/flask"})
+    for closing in ([foreign, *others], [*others, foreign]):
+        assert filter_pr(pr(closing_issues=closing), recipe()).reason == "foreign_issue"
+    same = issue().model_copy(update={"repo": "Pallets/Click"})
+    assert filter_pr(pr(closing_issues=[same]), recipe()).keep
+
+
+def test_its_own_commits_do_not_use_up_an_issue() -> None:
+    early = pr().merged_at - timedelta(hours=1)
+
+    def reason(sha: str | None) -> str:
+        known = issue().model_copy(update={"fixes": [fix(None, early, sha=sha)]})
+        return filter_pr(
+            pr(closing_issues=[known], commit_shas=["c" * 40, "d" * 40]), recipe()
+        ).reason
+
+    assert reason("d" * 40) == reason("a" * 40) == "ok"  # a commit of its own, its merge
+    assert reason("e" * 40) == reason(None) == "issue_already_used"
 
 
 def test_issue_created_after_first_commit_rejected() -> None:

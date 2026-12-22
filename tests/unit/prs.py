@@ -66,11 +66,15 @@ def change(path: str, lines: int = 10) -> FileChange:
 
 
 def issue(created_at: datetime = T0 - timedelta(days=1), number: int = 1) -> IssueRef:
-    return IssueRef(number=number, created_at=created_at, title="t", body="b", comments=[])
+    return IssueRef(
+        number=number, repo="pallets/click", created_at=created_at, title="t", body="b", comments=[]
+    )
 
 
-def fix(number: int | None, at: datetime, repo: str = "pallets/click") -> Fix:
-    return Fix(pr=number, at=at, repo=repo)
+def fix(
+    number: int | None, at: datetime, repo: str = "pallets/click", sha: str | None = None
+) -> Fix:
+    return Fix(pr=number, sha=sha, at=at, repo=repo)
 
 
 def pr(**changes: Any) -> PRRecord:

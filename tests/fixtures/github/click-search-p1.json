@@ -168,6 +168,9 @@
            "closer": null
           }
          ]
+        },
+        "repository": {
+         "nameWithOwner": "pallets/click"
         }
        }
       ]
@@ -361,6 +364,9 @@
            }
           }
          ]
+        },
+        "repository": {
+         "nameWithOwner": "pallets/click"
         }
        }
       ]
@@ -555,6 +561,9 @@
            "closer": null
           }
          ]
+        },
+        "repository": {
+         "nameWithOwner": "pallets/click"
         }
        }
       ]

@@ -205,6 +205,18 @@ def _label_lines(source: list[str], inline: Token) -> int:
     return len(lines)
 
 
+def code_blocks(text: str) -> list[tuple[int, int, str | None]]:
+    """The blocks of code in ``text``, with ``\n`` line ends: the first line, the line
+    after the last, and what the fence says after its mark, or None for an indented block."""
+    tokens: list[Token] = []
+    _PARSER.block.parse(_without_unclosed_openers(text), _PARSER, {}, tokens)
+    return [
+        (token.map[0], token.map[1], token.info if token.type == "fence" else None)
+        for token in tokens
+        if token.type in ("fence", "code_block") and token.map
+    ]
+
+
 def read(text: str, is_name: Callable[[str], bool]) -> list[Passage]:
     """The passages of ``text``. HTML comments and unticked boxes are left out.
 

@@ -59,7 +59,8 @@ def test_query_asks_for_what_the_filters_need() -> None:
         "files(first: 100)",
         "commits(last: 100) { totalCount",
         "oid message authoredDate",
-        "number createdAt title body lastEditedAt",
+        "number repository { nameWithOwner } createdAt title body lastEditedAt",
+        "... on Commit { oid repository { nameWithOwner } }",
         "createdAt lastEditedAt isMinimized body",
         "closedByPullRequestsReferences(first: 50) { totalCount",
         "closings: timelineItems(itemTypes: [CLOSED_EVENT], first: 20) { totalCount",
@@ -88,7 +89,7 @@ def test_recorded_pull_request_is_parsed() -> None:
     assert not pr.files_truncated
     assert pr.commit_messages
     (issue,) = pr.closing_issues
-    assert issue.number == 3802
+    assert (issue.number, issue.repo) == (3802, "pallets/click")
     assert issue.created_at == datetime(2026, 8, 28, 16, 16, 8, tzinfo=UTC)
     assert issue.title
     assert len(issue.comments) == 2
@@ -333,6 +334,7 @@ def test_every_merged_fix_of_an_issue_is_recorded() -> None:
         (4, when, "pallets/click"),
         (None, when, "pallets/click"),
     ]
+    assert [f.sha for f in issue.fixes] == [None] * 4 + ["c" * 40]
     assert not issue.fixes_truncated
     for name in ("closedByPullRequestsReferences", "closings"):
         assert _issue_with(**{name: {"totalCount": 60, "nodes": []}}).fixes_truncated

@@ -492,6 +492,9 @@
            }
           }
          ]
+        },
+        "repository": {
+         "nameWithOwner": "pallets/click"
         }
        },
        {
@@ -614,6 +617,9 @@
         "closings": {
          "totalCount": 0,
          "nodes": []
+        },
+        "repository": {
+         "nameWithOwner": "pallets/click"
         }
        }
       ]

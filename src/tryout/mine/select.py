@@ -56,9 +56,11 @@ def _issue_reason(pr: PRRecord, issue: IssueRef, repo: str) -> str:
 
     Judged from the issue's own list of fixes, which reaches outside the window mined, so the
     answer is the same for any window and order. Of two pull requests for one issue, both see
-    both, and only the first merged is kept.
+    both, and only the first merged is kept. A commit of the pull request itself that closed
+    the issue is no other fix.
     """
-    fixes = [f for f in issue.fixes if f.repo.casefold() == repo.casefold()]
+    own = {pr.merge_commit_sha, *pr.commit_shas}
+    fixes = [f for f in issue.fixes if f.repo.casefold() == repo.casefold() and f.sha not in own]
     if any(
         f.at < pr.merged_at or (f.at == pr.merged_at and f.pr is not None and f.pr < pr.number)
         for f in fixes
@@ -100,6 +102,8 @@ def _reason(pr: PRRecord, recipe: Recipe) -> str:
         return "size" if pr.closing_issues_truncated else "issue_after_first_commit"
     if ai_markers(pr):
         return "ai_coauthored"
+    if any(i.repo.casefold() != recipe.repo.casefold() for i in pr.closing_issues):
+        return "foreign_issue"  # its number and links would be read as this repository's
     if pr.closing_issues_truncated:
         return "statement_cut_off"
     if len(early) > 1:
@@ -108,6 +112,11 @@ def _reason(pr: PRRecord, recipe: Recipe) -> str:
 
 
 def filter_pr(pr: PRRecord, recipe: Recipe) -> FilterResult:
-    """Apply the filters in order; the first that matches names the reason."""
+    """Apply the filters in order; the first that matches names the reason.
+
+    What a person excluded comes last: it only takes away what every rule would keep.
+    """
     reason = _reason(pr, recipe)
+    if reason == "ok" and pr.number in recipe.excluded_prs:
+        reason = "excluded_by_review"
     return FilterResult(keep=reason == "ok", reason=reason)

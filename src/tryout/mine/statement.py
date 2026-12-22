@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import datetime
+from itertools import groupby
 
 from tryout.mine.github import IssueRef
+from tryout.mine.markdown import code_blocks
 from tryout.mine.split import added_lines
 
 LINK_REMOVED = "[link removed]"
@@ -23,23 +25,30 @@ MAX_SHARE = 0.5
 # Everything a text file or a command argument cannot carry, line breaks and tabs apart.
 _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\ud800-\udfff]")
 
-_BRACKETED = r"\[(?:[^\[\]\\]|\\.|\[(?:[^\[\]\\]|\\.)*+\])*+\]"  # one level of brackets inside
+# One level of brackets inside. An escaped bracket opens nothing.
+_BRACKETED = r"\[(?:[^\[\]\\]|\\.|\[(?:[^\[\]\\]|\\.)*+\])*+\]"
 _IN_PARENS = r"(?:[^()\n\\]|\\.|\([^()\n]*+\))*+"
 _IMAGE = re.compile(
     rf"!{_BRACKETED}(?:\({_IN_PARENS}\)|\[[^\[\]\n]*+\])"
     r"""|<img\b(?:[^<>"']|"[^"<]*+"|'[^'<]*+')*+>|<img\b[^<>]*+>""",
     re.IGNORECASE | re.DOTALL,
 )
-_HASH = re.compile(r"(?<![0-9a-z_])[0-9a-f]{7,40}(?![0-9a-z_])", re.IGNORECASE)
+_HASH = re.compile(r"(?<![0-9a-z])g?([0-9a-f]{7,40})(?![0-9a-z])", re.IGNORECASE)
+_TICKS = re.compile(r"(\\*+)(`++)")
+_BLANK = re.compile(r"\n[ \t>]*+(?=\n)")
 
-_QUOTE = re.compile(r"(?: {0,3}> ?)*+")
-_FENCE = re.compile(
-    r"[ \t]*+(?:(?:[-*+]|\d{1,9}[.)])[ \t]++)*+"  # indented, or first in a list item
-    r"(?:(`{3,})[ \t]*+([\w-]*+)[^`]*|(~{3,})[ \t]*+([\w-]*+).*)"
-)
-_CLOSING_FENCE = re.compile(r"[ \t]*+(`{3,}|~{3,})[ \t]*+")
+_QUOTE = re.compile(r"[ \t]*+> ?")
+# What can stand before the first line of a block: indents, quote marks and list marks.
+_PREFIX = re.compile(r"(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*+")
+_FENCE = re.compile(r"(?:(`{3,})([^`]*+)|(~{3,})(.*+))")
 _DIFF_INFO = frozenset({"diff", "patch", "udiff", "suggestion"})
+_PRE = re.compile(r"(?<!`)<pre\b([^<>]*+)>(?:\s*+<code\b([^<>]*+)>)?", re.IGNORECASE)
+_PRE_END = re.compile(r"</pre\s*+>", re.IGNORECASE)
+_LANGUAGE = re.compile(
+    r"""(?<![\w-])(?:lang|class)\s*+=\s*+(?:"([^"]*+)"|'([^']*+)'|([^\s"']++))""", re.IGNORECASE
+)
 _HUNK = re.compile(r"@@ -\d{1,9}(?:,(\d{1,9}))? \+\d{1,9}(?:,(\d{1,9}))? @@")
+_LIST_ITEM = re.compile(r"[-+] {1,3}\S")
 _DIFF_HEADERS = (
     "diff --git ", "index ", "--- ", "+++ ", "old mode ", "new mode ", "new file mode ",
     "deleted file mode ", "similarity index ", "dissimilarity index ", "rename from ",
@@ -55,125 +64,262 @@ class StatementError(ValueError):
         self.reason = reason
 
 
+def _is_diff_language(name: str) -> bool:
+    """ "diff" in any of the ways to write it: ".diff", "{.diff}", "diff-python"."""
+    first = next(iter(name.strip("{} \t").split()), "")
+    return not _DIFF_INFO.isdisjoint(re.split(r"[^a-z]+", first.lower()))
+
+
+def _starts_diff(line: str) -> bool:
+    return line.startswith("diff --git ") or _HUNK.match(line) is not None
+
+
 class _Lines:
-    """The text line by line, with what is needed to find a fence's end without rereading."""
+    """The text line by line. A diff can stand in quotes and lists, or be indented."""
 
     def __init__(self, text: str) -> None:
         self.raw = text.split("\n")
-        self.depth: list[int] = []
-        self.bare: list[str] = []  # without the quote marks
-        self.closes: list[tuple[str, int]] = []  # the mark and length of a closing fence
-        for line in self.raw:
-            quote = _QUOTE.match(line)
-            end = quote.end() if quote else 0
-            self.depth.append(line.count(">", 0, end))
-            self.bare.append(line[end:])
-            closing = _CLOSING_FENCE.fullmatch(line, end)
-            self.closes.append((closing[1][0], len(closing[1])) if closing else ("", 0))
-        # From each line to the end: the lowest quote depth and the longest closing fences.
-        self.lowest = [0] * len(self.raw)
-        self.longest: list[dict[str, int]] = [{}] * len(self.raw)
-        lowest, longest = 1 << 60, {"`": 0, "~": 0}
-        for at in range(len(self.raw) - 1, -1, -1):
-            lowest = min(lowest, self.depth[at])
-            mark, length = self.closes[at]
-            if length > longest.get(mark, length):
-                longest = {**longest, mark: length}
-            self.lowest[at], self.longest[at] = lowest, longest
 
-    def fence_end(self, start: int, mark: str) -> int | None:
-        """The line after the fence opened on ``start``, or None if nothing closes it."""
-        after = start + 1
-        if after >= len(self.raw) or (
-            self.lowest[after] >= self.depth[start] and self.longest[after][mark[0]] < len(mark)
-        ):
-            return None
-        for at in range(after, len(self.raw)):
-            if self.depth[at] < self.depth[start]:
-                return at  # the quote it stood in is over
-            if self.closes[at][0] == mark[0] and self.closes[at][1] >= len(mark):
-                return at + 1
-        return None
+    def start(self, at: int) -> str:
+        """Line ``at`` without what stands before a block."""
+        line = self.raw[at]
+        prefix = _PREFIX.match(line)
+        return line[prefix.end() :] if prefix else line
+
+    def place(self, at: int) -> tuple[int, int]:
+        """How many quotes the block that starts on line ``at`` stands in, and its indent."""
+        line = self.raw[at]
+        prefix = line[: len(line) - len(self.start(at))]
+        quotes = prefix.count(">")
+        inner = prefix.rpartition(">")[2]
+        return quotes, len((inner[1:] if quotes and inner[:1] == " " else inner).expandtabs(4))
+
+    def inside(self, at: int, place: tuple[int, int]) -> tuple[str, bool]:
+        """Line ``at`` without the quote marks and the indent of ``place``, and whether it had
+        them all. A blank line has them."""
+        quotes, indent = place
+        line = self.raw[at]
+        start = 0
+        for _ in range(quotes):
+            mark = _QUOTE.match(line, start)
+            if not mark:
+                break
+            start, quotes = mark.end(), quotes - 1
+        width = 0
+        while width < indent and line[start : start + 1] in (" ", "\t"):
+            width += 4 - width % 4 if line[start] == "\t" else 1
+            start += 1
+        rest = " " * (width - indent) + line[start:]
+        return rest, not rest.strip() or (not quotes and width >= indent)
 
     def is_diff_start(self, at: int) -> bool:
-        line = self.bare[at]
-        return bool(
-            line.startswith("diff --git ")
-            or _HUNK.match(line)
-            or (
-                line.startswith("--- ")
-                and at + 2 < len(self.bare)
-                and self.bare[at + 1].startswith("+++ ")
-                and _HUNK.match(self.bare[at + 2])
-            )
+        line = self.start(at)
+        if _starts_diff(line):
+            return True
+        return (
+            line.startswith("--- ")
+            and at + 2 < len(self.raw)
+            and self.start(at + 1).startswith("+++ ")
+            and _HUNK.match(self.start(at + 2)) is not None
         )
 
     def diff_end(self, at: int) -> int:
-        """The line after the diff that starts on ``at``, by the line counts of its hunks."""
-        while at < len(self.bare):
-            hunk = _HUNK.match(self.bare[at])
-            if not hunk:
-                if not self.bare[at].startswith(_DIFF_HEADERS):
+        """The line after the diff that starts on ``at``.
+
+        The line counts of its hunks tell. Lines with a mark that follow are taken too, as the
+        counts are not always right.
+        """
+        place = self.place(at)
+        line = self.start(at)
+        end = at
+        while True:
+            hunk = _HUNK.match(line)
+            end += 1
+            if hunk:
+                end = self._marked(self._hunk_end(end, place, *hunk.groups()), place)
+            if end >= len(self.raw):
+                return end
+            line = self.inside(end, place)[0].lstrip()
+            if not _HUNK.match(line) and not line.startswith(_DIFF_HEADERS):
+                return end
+
+    def _hunk_end(self, at: int, place: tuple[int, int], *counts: str | None) -> int:
+        old, new = (int(count or 1) for count in counts)
+        while at < len(self.raw) and (old > 0 or new > 0):
+            line, _ = self.inside(at, place)
+            sign = line[:1]
+            if sign not in ("", " ", "+", "-", "\\"):
+                if not self.raw[at][:1].isspace():
                     break
-                at += 1
-                continue
-            old, new = (int(count or 1) for count in hunk.groups())
+                sign = " "  # indented less than the first line
+            old -= sign in ("", " ", "-")
+            new -= sign in ("", " ", "+")
             at += 1
-            while at < len(self.bare) and (old > 0 or new > 0):
-                sign = self.bare[at][:1]
-                if sign not in ("", " ", "+", "-", "\\"):
+        return at
+
+    def _marked(self, at: int, place: tuple[int, int]) -> int:
+        """The line after the added and removed lines from ``at`` on. After a blank line, what
+        reads as a list item is text."""
+        end = at
+        while at < len(self.raw):
+            line, is_inside = self.inside(at, place)
+            if line.strip():
+                after_blank = at > end
+                if not is_inside or line[0] not in "+-" or (after_blank and _LIST_ITEM.match(line)):
                     break
-                old -= sign in ("", " ", "-")
-                new -= sign in ("", " ", "+")
-                at += 1
+                end = at + 1
+            at += 1
+        return end
+
+    def unclosed_end(self, at: int, mark: str) -> int:
+        """The line after a diff fence that the parser saw no end of: the lines that look like
+        a diff, and a closing fence right after them."""
+        place = self.place(at)
+        at += 1
+        while at < len(self.raw):
+            line = self.inside(at, place)[0]
+            if line[:1] not in ("", "+", "-", " ", "@", "\\"):
+                return at + 1 if line.rstrip() == mark else at
+            at += 1
         return at
 
 
-def _without_diffs(text: str) -> str:
-    """``text`` with each pasted diff or suggested change replaced by a mark."""
-    lines = _Lines(text)
+def _without_pre_diffs(text: str) -> str:
+    """``text`` with each diff in an HTML ``<pre>`` replaced by a mark."""
     kept: list[str] = []
     at = 0
+    while opening := _PRE.search(text, at):
+        closing = _PRE_END.search(text, opening.end())
+        if not closing:
+            break
+        names = (
+            name
+            for attributes in opening.groups("")
+            for found in _LANGUAGE.finditer(attributes)
+            for name in "".join(found.groups("")).split()
+        )
+        content = text[opening.end() : closing.start()]
+        if any(map(_is_diff_language, names)) or any(
+            _starts_diff(line.lstrip(" \t>")) for line in content.split("\n")
+        ):
+            # Quote and list marks before the tag go with it.
+            line = text.rfind("\n", at, opening.start()) + 1 or at
+            prefix = _PREFIX.fullmatch(text, line, opening.start())
+            kept += [text[at : line if prefix else opening.start()], DIFF_REMOVED]
+        else:
+            kept.append(text[at : closing.end()])
+        at = closing.end()
+    kept.append(text[at:])
+    return "".join(kept)
+
+
+def _blocks(text: str) -> Iterator[tuple[str, bool]]:
+    """``text`` in parts of whole lines, each with whether it is a code sample. A pasted diff
+    or suggested change is replaced by a mark."""
+    lines = _Lines(text)
+    samples = {start: (end, info) for start, end, info in code_blocks(text)}
+    at = code_until = 0
     while at < len(lines.raw):
-        opening = _FENCE.fullmatch(lines.bare[at])
+        stop, info = samples.get(at, (at, None))
+        code_until = max(code_until, stop)
+        opening = _FENCE.fullmatch(lines.start(at))
         end = None
-        is_diff = False
-        if opening:
-            info = (opening[2] or opening[4] or "").lower()
-            end = lines.fence_end(at, opening[1] or opening[3])
-            is_diff = info in _DIFF_INFO
-            if end is not None:
-                is_diff = is_diff or any(
-                    lines.bare[inner].startswith("diff --git ") or _HUNK.match(lines.bare[inner])
-                    for inner in range(at + 1, end)
-                )
-            elif is_diff:  # never closed: take the lines that look like a diff, no more
-                end = at + 1
-                while end < len(lines.raw) and lines.bare[end][:1] in ("+", "-", " ", "@", "\\"):
-                    end += 1
+        if info is not None:
+            if _is_diff_language(info) or any(
+                _starts_diff(lines.start(inner)) for inner in range(at + 1, stop)
+            ):
+                end = stop
+        elif opening and _is_diff_language(opening[2] or opening[4] or ""):
+            end = lines.unclosed_end(at, opening[1] or opening[3])
         elif lines.is_diff_start(at):
-            is_diff, end = True, lines.diff_end(at)
-            while not lines.bare[end - 1].strip():
+            end = lines.diff_end(at)
+        if end is not None:
+            place = lines.place(at)
+            while end > at + 1 and not lines.inside(end - 1, place)[0].strip():
                 end -= 1  # blank lines at the end belong to the text
-        end = at + 1 if end is None else end
-        kept += [DIFF_REMOVED] if is_diff else lines.raw[at:end]
+            yield DIFF_REMOVED, False
+        else:
+            end = stop if info is not None else at + 1
+            yield "\n".join(lines.raw[at:end]), at < code_until
         at = end
-    return "\n".join(kept)
+
+
+def _code_spans(text: str) -> list[tuple[int, int]]:
+    """Where the code between backticks stands in ``text``, which holds no code block."""
+    spans: list[tuple[int, int]] = []
+    start = 0
+    for end in [*(blank.start() for blank in _BLANK.finditer(text)), len(text)]:
+        marks = list(_TICKS.finditer(text, start, end))
+        start = end
+        following: dict[int, list[int]] = {}
+        for at in range(len(marks) - 1, -1, -1):
+            following.setdefault(len(marks[at][2]), []).append(at)
+        at = 0
+        while at < len(marks):
+            # An escaped backtick opens nothing; inside code a backslash is plain text.
+            escaped = len(marks[at][1]) % 2
+            same = following.get(len(marks[at][2]) - escaped, [])
+            while same and same[-1] <= at:
+                same.pop()
+            if same:  # a span ends at the next mark of the same length
+                spans.append((marks[at].start(2) + escaped, marks[same[-1]].end()))
+                at = same[-1]
+            at += 1
+    return spans
+
+
+def _without_images(text: str) -> str:
+    """``text``, which holds no code block, without the images outside code spans."""
+    spans = _code_spans(text)
+    kept: list[str] = []
+    at = passed = 0
+    while image := _IMAGE.search(text, at):
+        while passed < len(spans) and spans[passed][1] <= image.start():
+            passed += 1
+        if passed < len(spans) and spans[passed][0] <= image.start():
+            end = spans[passed][1]
+            kept.append(text[at:end])
+        else:
+            end = image.end()
+            kept.append(text[at : image.start()])
+        at = end
+    kept.append(text[at:])
+    return "".join(kept)
+
+
+def _without_diffs_and_images(text: str) -> str:
+    groups = groupby(_blocks(_without_pre_diffs(text)), key=lambda block: block[1])
+    parts = [("\n".join(part for part, _ in group), is_code) for is_code, group in groups]
+    return "\n".join(part if is_code else _without_images(part) for part, is_code in parts)
 
 
 def _fix_links(repo: str, pr: int) -> re.Pattern[str]:
-    """Links to pull requests, commits and comparisons of ``repo`` or a fork of it with the
+    """Links to any pull request, commit or comparison of ``repo`` or of a fork of it with the
     same name, and every way to write a link to pull request ``pr``."""
+    own = re.escape(repo)
     name = re.escape(repo.partition("/")[2])
+    # To the end of the address; a stop is a part of it only when more follows.
+    more = r"""[^\s()<>\[\]"'`|.,;:!?*]"""
+    tail = rf"(?:{more}|[.,;:!?*]++(?={more}))*+"
+    page = r"(?:pulls?/\d|commits?/[0-9a-f]|compare/)"
+    issue = rf"issues/{pr}(?!\d)"
     url = (
         r"(?<![\w.-])(?:https?://)?(?:(?:www|redirect|api|patch-diff)\.)?"
-        r"github(?:usercontent)?\.com/(?:repos/|raw/)?"
-        rf"(?:[\w.-]++/{name}/(?:pulls?|commits?|compare)/|{re.escape(repo)}/issues/{pr}(?!\d))"
-        r"""[^\s()<>\[\]"'`|]*(?<![.,;:!?*])"""
+        r"github(?:usercontent)?\.com(?::\d{1,5})?/(?:repos/|raw/)?"
+        rf"(?:[\w.-]++/{name}/(?:pulls?|commits?|compare)/|{own}/{issue}){tail}"
     )
+    # Without a host: from the page of an issue, or from the root of the site.
+    relative = (
+        rf"(?:(?:\.{{1,2}}/)*+(?:{page}|{issue})|(?:\.{{1,2}}/)*+/?[\w.-]++/{name}/{page}"
+        rf"|/{own}/{issue}){tail}"
+    )
+    bare = rf"(?<![\w&/#.:-])/?{own}/{page}{tail}"
+    branch = rf"(?<![\w&/#.-])(?:refs/)?(?:pull|pulls)/{pr}(?:/(?:head|merge))?(?![\w/])"
     return re.compile(
-        rf"{_BRACKETED}\(\s*+<?{url}{_IN_PARENS}\)|<{url}>|{url}"
-        rf"|(?<![\w&/#.-]){re.escape(repo)}#{pr}(?!\w)|(?<![\w&/#-])(?:GH-|#){pr}(?!\w)",
+        rf"(?<!\\){_BRACKETED}\(\s*+<?(?:{url}|{relative}){_IN_PARENS}\)|<{url}>|{url}|{bare}"
+        rf"""|(?:(?<=\]: )|(?<=href=["'])){relative}|{branch}"""
+        rf"|(?<![\w&/#.-]){own}#{pr}(?!\w)"
+        rf"|(?<![\w&/#-])(?:(?:PR|pull request)[ -]?#?|GH-|#){pr}(?!\w)",
         re.IGNORECASE | re.DOTALL,
     )
 
@@ -220,13 +366,13 @@ def build_statement(
         shas.setdefault(sha[:7], []).append(sha)
 
     def commit(match: re.Match[str]) -> str:
-        found = match[0].lower()
+        found = match[1].lower()
         known = any(sha.startswith(found) for sha in shas.get(found[:7], []))
         return COMMIT_REMOVED if known else match[0]
 
     def clean(text: str) -> str:
         text = _CONTROLS.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
-        text = _IMAGE.sub("", _without_diffs(text))
+        text = _without_diffs_and_images(text)
         return _HASH.sub(commit, links.sub(LINK_REMOVED, text))
 
     parts = [f"{clean(_title_at(issue, pr_created_at))}\n\n{clean(issue.body)}"]

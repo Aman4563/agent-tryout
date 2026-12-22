@@ -37,3 +37,9 @@ ignore_globs:
   - "*.pyc"
   - .pytest_cache
 target_package: click
+# The test runner that click gives its users, and its documentation: neither is a test.
+split_overrides:
+  src/click/testing.py: code
+  docs/testing.md: code
+excluded_prs:
+  3466: A comment on the issue explains the cause and says to write the script as bytes, which is the fix.
