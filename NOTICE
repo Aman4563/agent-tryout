@@ -20,7 +20,9 @@ Task data: the task files that `tryout mine` writes under `tasks/` hold code, te
 text taken from the mined repository. The code and tests keep that repository's license; the
 issue text remains its authors'. The repositories are:
 - `tasks/click/`: pallets/click, BSD-3-Clause, Copyright 2014 Pallets
-  (https://github.com/pallets/click/blob/main/LICENSE.txt)
+  (https://github.com/pallets/click/blob/main/LICENSE.txt). Each task's folder has its own NOTICE
+  with the pull request, the issue and the license text. The changes in `recipes/partial-fixes/`
+  that apply to click quote a few lines of it, under the same license.
 - `tasks/hono/`: honojs/hono, MIT, Copyright (c) 2021 - present, Yusuke Wada and Hono
   contributors (https://github.com/honojs/hono/blob/main/LICENSE)
 - `tasks/black/`: psf/black, MIT, Copyright (c) 2018 Łukasz Langa

@@ -74,8 +74,8 @@ class Validation(Strict):
     drop_reason: str | None
     drop_detail: str | None = None  # the reason in words, where a person gave it
     set_aside: list[SetAside] = Field(default_factory=list)
-    # Whether the most obvious incomplete fix resolves the task. Only made for a task with tests
-    # set aside, whose remaining ones must still tell it from a whole fix.
+    # Whether the most obvious incomplete fix resolves the task. Made for a task that lost tests,
+    # whose remaining ones must still tell it from a whole fix.
     partial_resolves: bool | None = None
     tests: list[str] = Field(default_factory=list)  # the test files that were run
     not_loading_before: list[str] = Field(default_factory=list)  # those that need the fix to load

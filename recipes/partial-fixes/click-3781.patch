@@ -1,0 +1,29 @@
+diff --git a/src/click/termui.py b/src/click/termui.py
+--- a/src/click/termui.py
++++ b/src/click/termui.py
+@@ -4,6 +4,7 @@
+ import inspect
+ import io
+ import itertools
++import os
+ import re
+ import sys
+ import typing as t
+@@ -837,7 +838,7 @@
+     env: cabc.Mapping[str, str] | None = None,
+     require_save: bool = True,
+     extension: str = ".txt",
+-    filename: str | cabc.Iterable[str] | None = None,
++    filename: str | os.PathLike[str] | cabc.Iterable[str] | None = None,
+ ) -> None: ...
+ 
+ 
+@@ -847,7 +848,7 @@
+     env: cabc.Mapping[str, str] | None = None,
+     require_save: bool = True,
+     extension: str = ".txt",
+-    filename: str | cabc.Iterable[str] | None = None,
++    filename: str | os.PathLike[str] | cabc.Iterable[str] | None = None,
+ ) -> str | bytes | bytearray | None:
+     r"""Edits the given text in the defined editor.  If an editor is given
+     (should be the full path to the executable but the regular operating

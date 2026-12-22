@@ -388,11 +388,9 @@ def _examine(bench: Bench, found: dict[str, object]) -> None:
     found["gold_resolves"] = _resolves(bench, files, bench.code, everything)
     found["empty_resolves"] = _resolves(bench, files, "", [*f2p, *p2p])
     found["profile_ok"] = _profiles_agree(bench)
-    if found["set_aside"]:
-        if bench.partial is None:
-            raise ValueError(
-                "tests are set aside, so recipes/partial-fixes needs an incomplete fix"
-            )
+    if found["set_aside"] and bench.partial is None:
+        raise ValueError("tests are set aside, so recipes/partial-fixes needs an incomplete fix")
+    if bench.partial is not None:
         found["partial_resolves"] = _resolves(bench, files, bench.partial, [*f2p, *p2p])
     if not found["gold_resolves"]:
         raise _DropError("gold_not_resolved")
