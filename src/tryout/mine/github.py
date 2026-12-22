@@ -34,10 +34,10 @@ query($q: String!, $cursor: String) {
         files(first: 100) { totalCount nodes { path additions deletions } }
         firstCommit: commits(first: 1) { nodes { commit { authoredDate } } }
         commits(last: 100) { totalCount nodes { commit { message authoredDate } } }
-        closingIssuesReferences(first: 3) {
+        closingIssuesReferences(first: 10) { totalCount
           nodes {
             number createdAt title body
-            comments(first: 50) { nodes { author { login } createdAt body } }
+            comments(first: 100) { totalCount nodes { author { login } createdAt body } }
           }
         }
       }
@@ -65,6 +65,7 @@ class IssueRef(Strict):
     title: str
     body: str
     comments: list[Comment]
+    comments_truncated: bool = False  # the issue has more comments than were fetched
 
 
 class PRRecord(Strict):
@@ -83,10 +84,13 @@ class PRRecord(Strict):
     commits_truncated: bool = False  # the pull request has more commits than were fetched
     first_commit_at: datetime  # the earliest authoring time among the commits fetched
     closing_issues: list[IssueRef]
+    closing_issues_truncated: bool = False  # it closes more issues than were fetched
 
 
 def search_query(repo: str, since: date, until: date) -> str:
-    return f"repo:{repo} is:pr is:merged merged:{since.isoformat()}..{until.isoformat()}"
+    # Sorted by creation, so a pull request merged while paging lands after the pages read.
+    window = f"merged:{since.isoformat()}..{until.isoformat()}"
+    return f"repo:{repo} is:pr is:merged {window} sort:created-asc"
 
 
 def _nodes(connection: dict[str, Any] | None) -> list[dict[str, Any]]:
@@ -95,6 +99,10 @@ def _nodes(connection: dict[str, Any] | None) -> list[dict[str, Any]]:
 
 def _login(author: dict[str, Any] | None) -> str:
     return str((author or {}).get("login") or "")
+
+
+def _cut_off(connection: dict[str, Any] | None) -> bool:
+    return bool((connection or {}).get("totalCount", 0) > len(_nodes(connection)))
 
 
 def _issue(node: dict[str, Any]) -> IssueRef:
@@ -111,10 +119,13 @@ def _issue(node: dict[str, Any]) -> IssueRef:
             )
             for c in _nodes(node["comments"])
         ],
+        comments_truncated=_cut_off(node["comments"]),
     )
 
 
 def _record(node: dict[str, Any]) -> PRRecord:
+    if not (node["mergeCommit"] or {}).get("oid"):
+        raise RuntimeError(f"pull request #{node['number']} has no merge commit")
     author = node["author"]
     login = _login(author)
     files = _nodes(node["files"])
@@ -131,19 +142,20 @@ def _record(node: dict[str, Any]) -> PRRecord:
         author_is_bot=(author or {}).get("__typename") == "Bot" or login.endswith("[bot]"),
         created_at=node["createdAt"],
         merged_at=node["mergedAt"],
-        merge_commit_sha=(node["mergeCommit"] or {}).get("oid") or "",
+        merge_commit_sha=node["mergeCommit"]["oid"],
         body=node["body"] or "",
         labels=[label["name"] for label in _nodes(node["labels"])],
         files=[
             FileChange(path=f["path"], additions=f["additions"], deletions=f["deletions"])
             for f in files
         ],
-        files_truncated=(node["files"] or {}).get("totalCount", 0) > len(files),
+        files_truncated=_cut_off(node["files"]),
         commit_messages=[c["message"] for c in commits],
-        commits_truncated=(node["commits"] or {}).get("totalCount", 0) > len(commits),
+        commits_truncated=_cut_off(node["commits"]),
         # A pull request with no commits left has no files either, so no filter relies on this.
         first_commit_at=min(authored, default=node["createdAt"]),
         closing_issues=[_issue(i) for i in _nodes(node["closingIssuesReferences"])],
+        closing_issues_truncated=_cut_off(node["closingIssuesReferences"]),
     )
 
 
@@ -176,7 +188,8 @@ def fetch_merged_prs(
 
     Raises ``ValueError`` when the window holds more than the search can return,
     ``httpx.HTTPError`` on an HTTP or network failure and ``RuntimeError`` on a GraphQL error
-    or an answer without data: a partial list is never returned.
+    or an answer without data, a cursor that does not move, a pull request without a merge
+    commit, or fewer pull requests than the search counted: a partial list is never returned.
     """
     query = search_query(repo, since, until)
     records: dict[int, PRRecord] = {}  # by number: a page boundary can repeat a result
@@ -202,5 +215,12 @@ def fetch_merged_prs(
                     record = _record(node)
                     records[record.number] = record
             if not search["pageInfo"]["hasNextPage"]:
-                return list(records.values())
-            cursor = search["pageInfo"]["endCursor"]
+                break
+            previous, cursor = cursor, search["pageInfo"]["endCursor"]
+            if cursor is None or cursor == previous:
+                raise RuntimeError("GitHub GraphQL: the cursor did not move")
+    if len(records) < search["issueCount"]:
+        raise RuntimeError(
+            f"GitHub search returned {len(records)} of {search['issueCount']} pull requests"
+        )
+    return list(records.values())

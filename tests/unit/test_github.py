@@ -46,7 +46,7 @@ def test_pagination_follows_cursor() -> None:
     assert [p.number for p in prs] == expected
     sent = [json.loads(r.content)["variables"] for r in requests]
     assert [v["cursor"] for v in sent] == [None, first["data"]["search"]["pageInfo"]["endCursor"]]
-    query = "repo:pallets/click is:pr is:merged merged:2026-07-01..2026-12-21"
+    query = "repo:pallets/click is:pr is:merged merged:2026-07-01..2026-12-21 sort:created-asc"
     assert [v["q"] for v in sent] == [query, query]
     assert all(r.headers["authorization"] == f"Bearer {TOKEN}" for r in requests)
 
@@ -60,8 +60,8 @@ def test_query_asks_for_what_the_filters_need() -> None:
         "commits(last: 100) { totalCount",
         "message authoredDate",
         "firstCommit: commits(first: 1)",
-        "closingIssuesReferences(first: 3)",
-        "comments(first: 50)",
+        "closingIssuesReferences(first: 10) { totalCount",
+        "comments(first: 100) { totalCount",
         "labels(",
     ):
         assert part in query
@@ -95,7 +95,7 @@ def test_bot_deleted_author_and_truncated_files() -> None:
     ghost = {**node, "number": 2, "author": None}
     ghost["files"] = {**node["files"], "totalCount": 101}
     # An empty object is what search returns for a result that is not a pull request.
-    prs, _ = _fetch(_search([bot, {}, None, ghost]))
+    prs, _ = _fetch(_search([bot, {}, None, ghost], count=2))
     assert [(p.author_login, p.author_is_bot) for p in prs] == [
         ("pre-commit-ci", True),
         ("", False),
@@ -136,14 +136,48 @@ def test_first_commit_is_the_earliest_authored(
 
 def test_repeated_result_is_kept_once() -> None:
     node = page(2)["data"]["search"]["nodes"][0]
-    prs, _ = _fetch(_search([node, node]))
+    prs, _ = _fetch(_search([node, node], count=1))
     assert len(prs) == 1
 
 
 def test_search_over_1000_raises() -> None:
     with pytest.raises(ValueError, match="narrow the window"):
         _fetch(_search([], count=1001))
-    assert _fetch(_search([], count=1000))[0] == []
+
+
+def test_fewer_results_than_counted_raise() -> None:
+    node = page(2)["data"]["search"]["nodes"][0]
+    with pytest.raises(RuntimeError, match="1 of 2"):
+        _fetch(_search([node, node], count=2))
+
+
+@pytest.mark.parametrize("cursor", [None, "same"])
+def test_a_cursor_that_does_not_move_raises(cursor: str | None) -> None:
+    stuck = _search([], count=1)
+    stuck["data"]["search"]["pageInfo"] = {"hasNextPage": True, "endCursor": cursor}
+    with pytest.raises(RuntimeError, match="cursor"):
+        _fetch(stuck, stuck, stuck)
+
+
+def test_a_missing_merge_commit_raises_and_names_the_pull_request() -> None:
+    node = page(2)["data"]["search"]["nodes"][0]
+    with pytest.raises(RuntimeError, match=f"#{node['number']} has no merge commit"):
+        _fetch(_search([{**node, "mergeCommit": None}]))
+
+
+def test_cut_off_closing_issues_and_comments_are_recorded() -> None:
+    node = page(1)["data"]["search"]["nodes"]
+    node = next(n for n in node if n["number"] == 3818)
+    references = node["closingIssuesReferences"]
+    issue = references["nodes"][0]
+    long = {**issue, "comments": {**issue["comments"], "totalCount": 101}}
+    cut = {**node, "closingIssuesReferences": {"totalCount": 11, "nodes": [long]}}
+    (short_pr,), _ = _fetch(_search([node]))
+    (long_pr,), _ = _fetch(_search([cut]))
+    assert not short_pr.closing_issues_truncated
+    assert not short_pr.closing_issues[0].comments_truncated
+    assert long_pr.closing_issues_truncated
+    assert long_pr.closing_issues[0].comments_truncated
 
 
 def test_graphql_errors_raise_with_type_and_path() -> None:

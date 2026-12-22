@@ -10,6 +10,7 @@ taken from a mined repository keep that repository's own license and copyright n
 Test fixtures: `tests/fixtures/github/click-search-p1.json` and
 `tests/fixtures/github/click-search-p2.json` are trimmed records of public pull requests and
 issues of pallets/click (https://github.com/pallets/click), which is licensed BSD-3-Clause,
-Copyright Pallets. The pull request and issue text in them remains its authors'.
+Copyright Pallets. The pull request and issue text in them remains its authors'. Whole results were removed, and
+each page's `issueCount` was set to the number of records kept.
 
 Product names mentioned in this repository are trademarks of their respective owners.

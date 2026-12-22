@@ -359,9 +359,10 @@ def test_planted_values_cost_linear_time_whatever_their_shape(kind: str, length:
     planted, filler, tails = _worst(kind, length)
     redactor = Redactor(KNOWN, ids=_planted_ids(planted))
     text = filler * (MIB // len(filler)) + " " + " ".join(tails)
-    started = time.monotonic()
+    # CPU time of this thread: a busy machine does not count against the matching.
+    started = time.thread_time()
     out, _ = redactor.redact_text(text)
-    elapsed = time.monotonic() - started
+    elapsed = time.thread_time() - started
     assert elapsed < 4, f"{kind}/{length}: {elapsed:.2f} s per MiB"
     if length <= 128:
         assert all(t not in out for t in tails), "values up to 128 bytes: every form matched"
@@ -740,7 +741,6 @@ def _akia_flood(root: Path, mib: float, *, seed: int = 2) -> Path:
 _FLOOD_PROBE = r"""
 import json, resource, sys, time
 from pathlib import Path
-from types import SimpleNamespace
 from tryout.secrets import redact
 def own_peak():
     # Linux keeps the forking process's peak RSS across exec in ru_maxrss (pytest's, here), so
@@ -1656,7 +1656,6 @@ def test_a_diff_over_its_cap_voids_the_run_and_keeps_no_diff(
 _GIT_PROBE = r"""
 import json, resource, sys, time
 from pathlib import Path
-from types import SimpleNamespace
 from tryout import config, spike
 from tryout.sandbox import collect
 def own_peak():

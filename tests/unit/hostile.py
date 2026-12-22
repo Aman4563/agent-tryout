@@ -42,6 +42,38 @@ INPUTS: dict[str, Callable[[int], str]] = {
     "unclosed quoted fences": _repeat("> ```x\n> > ~~~y\n"),
     "subjects and fillers": _repeat("I have also then "),
     "contracted subjects": _repeat("we're "),
+    "fences in list items": _repeat("- ```x\n"),
+    "fences in nested quotes": _repeat("> ```x\n> > ```x\n> > > ```x\n"),
+    "falling fence lengths": lambda size: "".join(
+        "`" * length + "x\n" for length in range(int((2 * size) ** 0.5), 2, -1)
+    )[:size],
+    "falling fences then short lines": lambda size: (
+        "".join("`" * length + "x\n" for length in range(int(size**0.5), 3, -1)) + "``x\n" * size
+    )[:size],
+    "punctuation": _repeat(". "),
+    "symbols after a stop": _repeat("- ", "a. "),
+    "unticked boxes": _repeat("- [ ] a\nb\n"),
+    "deep quotes": _repeat(">"),
+    "deep quote lines": lambda size: "".join(
+        "> " * depth + "a\n" for depth in range(1, int(size**0.5))
+    )[:size],
+    "deep lists": _repeat("- "),
+    "deep list lines": lambda size: "".join(
+        "  " * depth + "- a\n" for depth in range(int(size**0.5))
+    )[:size],
+    "images": _repeat("!["),
+    "nested brackets": lambda size: "[" * (size // 2) + "]" * (size - size // 2),
+    "link parens": _repeat("[a](("),
+    "cdata openers": _repeat("<![CDATA[", "a "),
+    "processing openers": _repeat("<?", "a "),
+    "comment openers in a line": _repeat("<!--", "a "),
+    "quoted attributes": _repeat('<a b="', "a "),
+    "tables": _repeat("c|d\n", "a|b\n-|-\n"),
+    "soft breaks": _repeat("a\n"),
+    "tool chains": _repeat("Claude and ", "I used "),
+    "sentence starts": _repeat("Used. "),
+    "helped": _repeat("AI helped "),
+    "trailers with names": _repeat("co-authored-by: Claude Martin <a@b.cd> "),
     "stars": _repeat("*"),
     "stars in a word": lambda size: "a" + "*" * (size - 2) + "a",
     "emphasis pairs": _repeat("a*_"),

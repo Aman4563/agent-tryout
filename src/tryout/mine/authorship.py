@@ -3,23 +3,52 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 
+from tryout.mine import markdown
 from tryout.mine.github import PRRecord
 
 _AGENTS = "claude|copilot|cursor|codex|devin|grok|opencode|gemini|chatgpt|openai|anthropic"
-# A co-author trailer, and an agent named on it.
+_VENDOR = r"(?:(?:github|openai|anthropic|google|microsoft)(?:['\u2019]s)?\s+)"
+# A co-author trailer, and an agent named on it as a whole word.
 _TRAILER_KEY = re.compile("co-authored-by:", re.IGNORECASE)
-_AGENT = re.compile(_AGENTS, re.IGNORECASE)
+_AGENT = re.compile(rf"(?<![A-Za-z])(?:{_AGENTS}|cursoragent)(?![A-Za-z])", re.IGNORECASE)
+# A person who shares a name with a tool: "Claude Martin <claude.martin@example.org>".
+_PERSON = re.compile(
+    r"\s*(?:claude|devin)\s+(?!(?:code|opus|sonnet|haiku|fable|ai|agent|bot|max|instant)\b)"
+    r"(?-i:[A-Z])[\w'\u2019-]+\s*<(?P<local>[^<>@]*)@(?P<domain>[^<>@]*)>",
+    re.IGNORECASE,
+)
+_VENDOR_DOMAINS = ("anthropic.com", "cognition.ai", "cognition-labs.com", "devin.ai")
 # An agent credited as the generator: the whole word, and Cursor only with its capital.
 _GENERATED = re.compile(
-    rf"generated (?:with|by) [\[*_`]*((?-i:Cursor)|(?!cursor)(?:{_AGENTS}))(?![A-Za-z0-9])",
+    rf"generated (?:with|by) [\[*_`]*{_VENDOR}?((?-i:Cursor)|(?!cursor)(?:{_AGENTS}))"
+    r"(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _ROBOT = re.compile(r"🤖\s*generated", re.IGNORECASE)
 
-# A first-person statement: "I used X", "we're using X", "I asked X". Only these words may stand
-# between the subject and the verb. A noun or pronoun there means someone else did the using
-# ("I saw someone using X"), and a negation is not among them.
+# The tools a statement can name. Atomic, so a follow word cannot be dodged by matching less.
+_TOOL = (
+    r"(?>claude(?:\s+(?:code|opus|sonnet|haiku)(?:\s*\d+(?:\.\d+)?)?)?"
+    r"|(?:opus|sonnet|haiku)\s*\d+(?:\.\d+)?|chatgpt|gpt(?:-?\d+(?:\.\d+)?[a-z]?)?"
+    r"|copilot(?:\s+chat)?|codex|gemini|opencode|grok|devin(?!['\u2019]s)|(?-i:Cursor)"
+    r"|ai(?:\s+(?:tools?|assistants?|agents?))?|(?:large\s+)?language\s+models?|llms?)"
+)
+_TOOL_WORD = re.compile(rf"\b{_TOOL}\b", re.IGNORECASE)
+_TOOL_NAME = re.compile(rf"{_VENDOR}?{_TOOL}", re.IGNORECASE)
+_LEAD = rf"(?:(?:a|an|the|some|both|local|generative|small|new)\s+){{0,3}}{_VENDOR}?"
+# Not a tool that did the work: an API, a plugin, and so on. An extension used to write is one.
+_NOT_A_PRODUCT = (
+    r"(?![\s-]+(?:api|sdk|client|integration|plugin|provider|support|position|movement|partition"
+    r"|extension(?!\s+to\s+(?:write|draft|generate|create|implement|fix|debug|review)\b))s?\b)"
+)
+_ITEM = rf"{_LEAD}{_TOOL}\b{_NOT_A_PRODUCT}"
+# The list is bounded: a pattern that may start at any tool must not read a long chain from each.
+_TOOLS = rf"(?P<tools>{_ITEM}(?:(?:\s*,\s*|\s+(?:and|or)\s+|\s*[&+/]\s*){_ITEM}){{0,5}})"
+
+# Only these words may stand between "I" or "we" and the verb. A noun or pronoun there means
+# someone else did it ("I saw someone using X"), and a negation is not among them.
 _FILLER = (
     r"used\s+to|ended\s+up|ha(?:ve|s|d)\s+to"
     r"|to|able|chose|decided|managed|needed|successfully"
@@ -32,197 +61,114 @@ _FILLER = (
     r"|originally|partially|partly|personally|previously|primarily|rarely|really|recently"
     r"|simply|sometimes|somewhat|sparingly|specifically|still|subsequently|then|too|twice|usually"
 )
-_TOOL = (
-    r"(?>claude(?:\s+code)?|chatgpt|copilot|codex|gemini|opencode|grok|devin(?!['\u2019]s)"
-    r"|(?-i:Cursor)|ai(?:\s+(?:tools?|assistants?))?|(?:large\s+)?language\s+models?|llms?)"
+_SUBJECT = rf"\b(?:I|we)(?:['\u2019](?:ve|m|re|d))?\b(?:\s+(?:{_FILLER})){{0,3}}?"
+_HELP = r"with\s+(?:(?:the|some)\s+)?(?:help|assistance)\s+(?:of|from)"
+_HOW = r"(?:(?:mostly|partly|partially|largely|entirely|primarily|also|initially)\s+){0,2}"
+_MADE = (
+    r"(?:written|drafted|created|generated|coded|implemented|developed|authored|refactored|made)"
 )
-_STATEMENT = re.compile(
-    r"\b(?:I|we)(?:['\u2019](?:ve|m|re|d))?\b"
-    rf"(?:\s+(?:{_FILLER})){{0,3}}?"
-    r"\s+(?P<verb>used|use|using|leveraged|relied\s+on|asked)"
-    r"(?:\s+(?:a|an|the|some))?"
-    r"(?:\s+(?:github|openai|anthropic|google))?"
-    rf"\s+(?P<tool>{_TOOL})\b"
-    r"(?![\s-]+(?:api|sdk|client|integration|extension|plugin|provider|support|position|movement)"
-    r"s?\b)",
-    re.IGNORECASE,
+# The start of a sentence; a new line counts only with a capital, as wrapped prose has none.
+_START = r"(?:\A|[.!?:;]\s+|\n(?=(?-i:[A-Z])))\W{0,8}?"
+_TASK = (
+    r"(?:write|draft|generate|create|implement|fix|debug|review|refactor|find|help|add"
+    r"|investigate|analy[sz]e|produce|reproduce)"
 )
 
-_UNTICKED = re.compile(r"[\s>]*(?:[-*+]|\d+[.)])\s*\[\s*\]")
-_QUOTE = re.compile(r"\s*(?:>\s?)*")
-# A backtick fence cannot have a backtick after it on its line; that is inline code.
-_FENCE = re.compile(r"\s*(`{3,}(?=[^`]*$)|~{3,})")
-_OWN_BLOCK = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s|#|\|)")  # list item, heading, table row
-_BACKTICKS = re.compile("`+")
-# A Markdown link is read as its text. Neither part may hold its own opener, so a search from
-# one opener stops at the next and the whole pass stays linear.
-_LINK = re.compile(r"\[([^\[\]]*)\]\([^()]*\)")
-_EMPHASIS = re.compile(r"(?<![A-Za-z0-9])[*_]+|[*_]+(?![A-Za-z0-9])")
+_STATEMENTS = tuple(
+    re.compile(pattern, re.IGNORECASE)
+    for pattern in (
+        # "I used X", "we're using X", "I asked X".
+        rf"{_SUBJECT}\s+(?P<verb>used|use|using|leveraged|relied\s+on|asked)\s+{_TOOLS}",
+        # "I wrote this using X".
+        rf"{_SUBJECT}\s+(?:wrote|written|drafted|made|created|implemented|developed|built|coded"
+        r"|fixed|generated|refactored|prepared|debugged)"
+        r"(?:\s+(?:this|it|these|them|all|the|a|my|of|most|some|part|pr|patch|change|changes"
+        r"|code|tests?|docs?|documentation|description|commit|fix)){0,4}"
+        rf"\s+(?:with|using|{_HELP})\s+{_TOOLS}",
+        # "Used X to write the tests", with no subject.
+        rf"{_START}(?:(?:also|then)\s+)?(?:used|using)\s+{_TOOLS}(?:\s+extension)?"
+        rf"\s+(?:to\s+(?:help\s+(?:me\s+)?)?{_TASK}\b"
+        r"|for\s+(?:this|(?:the\s+)?(?:tests?|code|docs?|fix|pr|change|description))\b)",
+        # "Written with X", "This PR was drafted using X".
+        rf"{_START}(?:(?:this|the)\s+(?:(?:pr|patch|change|commit|code|tests?|docs?"
+        rf"|description)\s+)?(?:(?:was|were|is|has\s+been)\s+)?)?{_HOW}{_MADE}\s+"
+        rf"(?:with|using|by|{_HELP})\s+{_TOOLS}(?!\s+(?-i:[A-Z][a-z]))",
+        # "with help from X".
+        rf"\b{_HELP}\s+{_TOOLS}",
+        # "X helped me write this".
+        rf"\b{_TOOLS}\s+(?:also\s+)?(?:helped|assisted)\s+(?:(?:me|us)\b|(?:to\s+)?{_TASK}\b)",
+    )
+)
+# A statement led by one of these is a condition or a denial.
+_LED_BY = re.compile(r"\b(?:if|when|whenever|unless|whether|no|not|without)\s+\Z", re.IGNORECASE)
 
 
-# The text is written by strangers, so each step reads it in time close to linear. A pattern
-# that scans ahead from every opener for a closer that may not exist does not.
-
-
-def _without_comments(text: str) -> str:
-    """``text`` without its HTML comments; a comment that is never closed stays."""
-    kept, position = [], 0
-    while (start := text.find("<!--", position)) >= 0:
-        end = text.find("-->", start + 4)
-        if end < 0:
-            break
-        kept.append(text[position:start])
-        position = end + 3
-    kept.append(text[position:])
-    return "".join(kept)
-
-
-def _without_code(text: str) -> str:
-    """``text`` with each inline code span replaced by ``¤``.
-
-    A span runs from a run of backticks to the next run of the same length. A run with no
-    partner is plain text.
-    """
-    runs = [match.span() for match in _BACKTICKS.finditer(text)]
-    partner: list[int | None] = [None] * len(runs)
-    later: dict[int, int] = {}  # run length -> the nearest run of that length further on
-    for index in range(len(runs) - 1, -1, -1):
-        length = runs[index][1] - runs[index][0]
-        partner[index] = later.get(length)
-        later[length] = index
-    kept, position, index = [], 0, 0
-    while index < len(runs):
-        closer = partner[index]
-        if closer is None:
-            index += 1
-            continue
-        kept.append(text[position : runs[index][0]])
-        kept.append(" ¤ ")
-        position = runs[closer][1]
-        index = closer + 1
-    kept.append(text[position:])
-    return "".join(kept)
-
-
-def _trailer_names(line: str) -> list[str]:
-    """For each co-author trailer on ``line``, the first agent named after it."""
-    names: list[str] = []
-    position = 0
-    while key := _TRAILER_KEY.search(line, position):
-        agent = _AGENT.search(line, key.end())
-        if agent is None:
-            break
-        names.append(agent[0].lower())
-        position = agent.end()
-    return names
-
-
-def _lines(text: str) -> list[str]:
-    """``text`` without what a template puts there: HTML comments and unticked boxes."""
-    return [line for line in _without_comments(text).splitlines() if not _UNTICKED.match(line)]
-
-
-def _quoted_lines(text: str) -> list[tuple[str, int, re.Match[str] | None]]:
-    """Each line of ``text`` as (line without its quote marks, quote depth, fence mark)."""
-    lines = []
-    for raw in text.splitlines():
-        quote = _QUOTE.match(raw)
-        start = quote.end() if quote else 0
-        line = raw[start:]
-        lines.append((line, raw[:start].count(">"), _FENCE.match(line)))
-    return lines
-
-
-def _closed_fences(lines: list[tuple[str, int, re.Match[str] | None]]) -> set[int]:
-    """The indexes of the lines whose fence mark has a closing fence further on.
-
-    A closing fence has the same character, at least as many of them and nothing after them,
-    in the same quote: a quote that ends first leaves the fence open. One pass backwards.
-    """
-    closed: set[int] = set()
-    # For each quote depth still open, the longest closing fence further on, by character.
-    later: list[tuple[int, dict[str, int]]] = []
-    for index in range(len(lines) - 1, -1, -1):
-        line, depth, mark = lines[index]
-        while later and later[-1][0] > depth:
-            later.pop()
-        if mark is None:
-            continue
-        if not later or later[-1][0] != depth:
-            later.append((depth, {}))
-        longest = later[-1][1]
-        char, length = mark[1][0], len(mark[1])
-        if longest.get(char, 0) >= length:
-            closed.add(index)
-        if not line[mark.end() :].strip():
-            longest[char] = max(length, longest.get(char, 0))
-    return closed
-
-
-def _paragraphs(text: str) -> list[str]:
-    """The prose of ``text``, one string per paragraph, list item, heading or table row.
-
-    HTML comments, fenced and inline code, emphasis marks and unticked boxes are left out.
-    A fence that is never closed leaves out only its own mark, so a stray one hides nothing.
-    Quoted text stays, and hard-wrapped lines are joined.
-    """
-    lines = _quoted_lines(_without_comments(text))
-    closed = _closed_fences(lines)
-    blocks: list[list[str]] = [[]]
-    fence, fence_depth = "", 0
-    depth = 0
-    for index, (line, level, mark) in enumerate(lines):
-        if fence:
-            closes = mark is not None and level == fence_depth and mark[1].startswith(fence)
-            if mark and closes and not line[mark.end() :].strip():
-                fence = ""
-            continue
-        if mark:
-            blocks.append([])
-            if index in closed:
-                fence, fence_depth = mark[1], level
-                continue
-            line = line[mark.end() :]
-        if not line.strip() or _OWN_BLOCK.match(line) or level > depth:
-            blocks.append([])
-        depth = level
-        if line.strip():
-            blocks[-1].append(line.strip())
-            if line.lstrip().startswith("#"):
-                blocks.append([])
-    joined = (" ".join(block) for block in blocks if block)
-    return [
-        _EMPHASIS.sub("", _LINK.sub(r"\1", _without_code(block)))
-        for block in joined
-        if not _UNTICKED.match(block)
-    ]
+def is_tool_name(text: str) -> bool:
+    return _TOOL_NAME.fullmatch(text) is not None
 
 
 def _tool_name(written: str) -> str:
-    """``Claude Code`` as ``claude``, ``AI tools`` as ``ai``, ``language models`` as ``llm``."""
+    """``Claude Code`` and ``Opus 4.6`` as ``claude``, ``GPT-5`` as ``gpt``, and so on."""
     words = written.lower().split()
     if words[-1].startswith(("llm", "model")):
         return "llm"
-    return words[0]
+    if words[0].startswith(("opus", "sonnet", "haiku")):
+        return "claude"
+    return "gpt" if words[0].startswith("gpt") else words[0]
+
+
+def _trailer_names(text: str) -> list[str]:
+    """For each co-author trailer in ``text``, the first agent named on it."""
+    names: list[str] = []
+    for line in text.split("\n"):
+        keys = list(_TRAILER_KEY.finditer(line))
+        ends = [key.start() for key in keys[1:]] + [len(line)]
+        for key, end in zip(keys, ends, strict=False):
+            trailer = line[key.end() : end]
+            person = _PERSON.match(trailer)
+            if person and not (
+                person["domain"].lower() in _VENDOR_DOMAINS
+                or "noreply" in person["local"].lower()
+                or "[bot]" in trailer
+            ):
+                continue
+            if agent := _AGENT.search(trailer):
+                names.append(agent[0].lower().removesuffix("agent"))
+    return names
+
+
+def _statements(prose: str) -> Iterator[str]:
+    """The tools named by each admission in ``prose``."""
+    # Brackets left by a reference link with no definition: "[Claude Code][1]".
+    prose = _REFERENCE.sub(r"\1", prose)
+    for pattern in _STATEMENTS:
+        for match in pattern.finditer(prose):
+            if _LED_BY.search(prose, max(match.start() - 12, 0), match.start()):
+                continue
+            asked = (match.groupdict().get("verb") or "").lower() == "asked"
+            for tool in _TOOL_WORD.findall(match["tools"]):
+                name = _tool_name(tool)
+                if not (asked and name == "devin"):
+                    yield name
+
+
+_REFERENCE = re.compile(r"\[([^\[\]]*)\](?:\[[^\[\]]*\])?")
 
 
 def ai_markers(pr: PRRecord) -> list[str]:
     """The AI tools the pull request credits, lower case, each once.
 
-    They are listed message by message (description first); within one, trailers and
-    generator lines come before first-person statements. A ``🤖 Generated`` mark that names no
-    known agent is reported as ``generated``.
+    They are listed message by message (description first), passage by passage. A
+    ``🤖 Generated`` mark that names no known agent is reported as ``generated``.
     """
     found: dict[str, None] = {}
     for text in (pr.body, *pr.commit_messages):
-        for line in _lines(text):
-            names = _trailer_names(line) + [m[1].lower() for m in _GENERATED.finditer(line)]
-            if not names and _ROBOT.search(line):
-                names = ["generated"]
-            found.update(dict.fromkeys(names))
-        for paragraph in _paragraphs(text):
-            for m in _STATEMENT.finditer(paragraph):
-                name = _tool_name(m["tool"])
-                if not (name == "devin" and m["verb"].lower() == "asked"):
-                    found[name] = None
+        for passage in markdown.read(text, is_tool_name):
+            for line in passage.shown.split("\n"):
+                names = _trailer_names(line) + [m[1].lower() for m in _GENERATED.finditer(line)]
+                if not names and _ROBOT.search(line):
+                    names = ["generated"]
+                found.update(dict.fromkeys(names))
+            if passage.prose is not None:
+                found.update(dict.fromkeys(_statements(passage.prose)))
     return list(found)

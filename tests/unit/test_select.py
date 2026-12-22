@@ -106,6 +106,14 @@ def test_issue_created_after_first_commit_rejected() -> None:
         assert qualifying_issue(late) is None
 
 
+def test_a_cut_off_issue_list_never_says_the_issue_came_late() -> None:
+    late = [issue(T0 + timedelta(days=1))]
+    cut = pr(closing_issues=late, closing_issues_truncated=True)
+    assert filter_pr(cut, recipe()).reason == "size"
+    early = pr(closing_issues=[issue()], closing_issues_truncated=True)
+    assert filter_pr(early, recipe()).keep
+
+
 def test_one_earlier_issue_is_enough_and_is_the_one_named() -> None:
     mixed = pr(closing_issues=[issue(T0 + timedelta(days=1), 2), issue(number=3), issue(number=4)])
     assert filter_pr(mixed, recipe()).keep

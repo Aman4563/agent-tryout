@@ -69,7 +69,8 @@ def _reason(pr: PRRecord, recipe: Recipe) -> str:
     if not pr.closing_issues:
         return "no_closing_issue"
     if qualifying_issue(pr) is None:
-        return "issue_after_first_commit"
+        # An issue left unread may be the early one, so a cut-off list proves no lateness.
+        return "size" if pr.closing_issues_truncated else "issue_after_first_commit"
     if ai_markers(pr):
         return "ai_coauthored"
     return "ok"
