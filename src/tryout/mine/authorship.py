@@ -7,8 +7,9 @@ import re
 from tryout.mine.github import PRRecord
 
 _AGENTS = "claude|copilot|cursor|codex|devin|grok|opencode|gemini|chatgpt|openai|anthropic"
-# The first agent named on a co-author trailer.
-_TRAILER = re.compile(rf"co-authored-by:[^\n]*?({_AGENTS})", re.IGNORECASE)
+# A co-author trailer, and an agent named on it.
+_TRAILER_KEY = re.compile("co-authored-by:", re.IGNORECASE)
+_AGENT = re.compile(_AGENTS, re.IGNORECASE)
 # An agent credited as the generator: the whole word, and Cursor only with its capital.
 _GENERATED = re.compile(
     rf"generated (?:with|by) [\[*_`]*((?-i:Cursor)|(?!cursor)(?:{_AGENTS}))(?![A-Za-z0-9])",
@@ -36,19 +37,78 @@ _NEGATION = re.compile(
     r"\b(?:not|never|no|without|cannot|didnt|dont|havent)\b|n['\u2019]t\b", re.IGNORECASE
 )
 
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _UNTICKED = re.compile(r"[\s>]*(?:[-*+]|\d+[.)])\s*\[\s*\]")
 _QUOTE = re.compile(r"\s*(?:>\s?)*")
-_FENCE = re.compile(r"\s*(`{3,}|~{3,})")
+# A backtick fence cannot have a backtick after it on its line; that is inline code.
+_FENCE = re.compile(r"\s*(`{3,}(?=[^`]*$)|~{3,})")
 _OWN_BLOCK = re.compile(r"\s*(?:(?:[-*+]|\d+[.)])\s|#|\|)")  # list item, heading, table row
-_INLINE_CODE = re.compile(r"(`+)(?:(?!\1).)+?\1")
-_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")  # a Markdown link is read as its text
+_BACKTICKS = re.compile("`+")
+# A Markdown link is read as its text. Neither part may hold its own opener, so a search from
+# one opener stops at the next and the whole pass stays linear.
+_LINK = re.compile(r"\[([^\[\]]*)\]\([^()]*\)")
 _EMPHASIS = re.compile(r"(?<![A-Za-z0-9])[*_]+|[*_]+(?![A-Za-z0-9])")
+
+
+# The text is written by strangers, so each step reads it in time close to linear. A pattern
+# that scans ahead from every opener for a closer that may not exist does not.
+
+
+def _without_comments(text: str) -> str:
+    """``text`` without its HTML comments; a comment that is never closed stays."""
+    kept, position = [], 0
+    while (start := text.find("<!--", position)) >= 0:
+        end = text.find("-->", start + 4)
+        if end < 0:
+            break
+        kept.append(text[position:start])
+        position = end + 3
+    kept.append(text[position:])
+    return "".join(kept)
+
+
+def _without_code(text: str) -> str:
+    """``text`` with each inline code span replaced by ``¤``.
+
+    A span runs from a run of backticks to the next run of the same length. A run with no
+    partner is plain text.
+    """
+    runs = [match.span() for match in _BACKTICKS.finditer(text)]
+    partner: list[int | None] = [None] * len(runs)
+    later: dict[int, int] = {}  # run length -> the nearest run of that length further on
+    for index in range(len(runs) - 1, -1, -1):
+        length = runs[index][1] - runs[index][0]
+        partner[index] = later.get(length)
+        later[length] = index
+    kept, position, index = [], 0, 0
+    while index < len(runs):
+        closer = partner[index]
+        if closer is None:
+            index += 1
+            continue
+        kept.append(text[position : runs[index][0]])
+        kept.append(" ¤ ")
+        position = runs[closer][1]
+        index = closer + 1
+    kept.append(text[position:])
+    return "".join(kept)
+
+
+def _trailer_names(line: str) -> list[str]:
+    """For each co-author trailer on ``line``, the first agent named after it."""
+    names: list[str] = []
+    position = 0
+    while key := _TRAILER_KEY.search(line, position):
+        agent = _AGENT.search(line, key.end())
+        if agent is None:
+            break
+        names.append(agent[0].lower())
+        position = agent.end()
+    return names
 
 
 def _lines(text: str) -> list[str]:
     """``text`` without what a template puts there: HTML comments and unticked boxes."""
-    return [line for line in _HTML_COMMENT.sub("", text).splitlines() if not _UNTICKED.match(line)]
+    return [line for line in _without_comments(text).splitlines() if not _UNTICKED.match(line)]
 
 
 def _paragraphs(text: str) -> list[str]:
@@ -60,7 +120,7 @@ def _paragraphs(text: str) -> list[str]:
     blocks: list[list[str]] = [[]]
     fence = ""
     depth = 0
-    for raw in _HTML_COMMENT.sub("", text).splitlines():
+    for raw in _without_comments(text).splitlines():
         quote = _QUOTE.match(raw)
         start = quote.end() if quote else 0
         line, level = raw[start:], raw[:start].count(">")
@@ -82,7 +142,7 @@ def _paragraphs(text: str) -> list[str]:
                 blocks.append([])
     joined = (" ".join(block) for block in blocks if block)
     return [
-        _EMPHASIS.sub("", _LINK.sub(r"\1", _INLINE_CODE.sub(" ¤ ", block)))
+        _EMPHASIS.sub("", _LINK.sub(r"\1", _without_code(block)))
         for block in joined
         if not _UNTICKED.match(block)
     ]
@@ -106,7 +166,7 @@ def ai_markers(pr: PRRecord) -> list[str]:
     found: dict[str, None] = {}
     for text in (pr.body, *pr.commit_messages):
         for line in _lines(text):
-            names = [m[1].lower() for p in (_TRAILER, _GENERATED) for m in p.finditer(line)]
+            names = _trailer_names(line) + [m[1].lower() for m in _GENERATED.finditer(line)]
             if not names and _ROBOT.search(line):
                 names = ["generated"]
             found.update(dict.fromkeys(names))
