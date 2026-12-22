@@ -1,0 +1,12 @@
+diff --git a/src/click/core.py b/src/click/core.py
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -1626,7 +1626,7 @@
+             if chain:
+                 subcommand_metavar = "COMMAND1 [ARGS]... [COMMAND2 [ARGS]...]..."
+             else:
+-                subcommand_metavar = "COMMAND [ARGS]..."
++                subcommand_metavar = "[COMMAND] [ARGS]..."
+ 
+         self.subcommand_metavar = subcommand_metavar
+         self.chain = chain

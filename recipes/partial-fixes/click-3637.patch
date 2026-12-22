@@ -1,0 +1,36 @@
+diff --git a/src/click/shell_completion.py b/src/click/shell_completion.py
+--- a/src/click/shell_completion.py
++++ b/src/click/shell_completion.py
+@@ -204,6 +204,14 @@
+ 
+ complete --no-files --command %(prog_name)s --arguments \
+ "(%(complete_func)s)";
++"""
++
++
++_SOURCE_POWERSHELL = """\
++Register-ArgumentCompleter -Native -CommandName %(prog_name)s -ScriptBlock {
++    $env:%(complete_var)s = 'powershell_complete'
++    %(prog_name)s
++}
+ """
+ 
+ 
+@@ -456,9 +464,17 @@
+         return f"{item.type},{item.value}"
+ 
+ 
++class PowerShellComplete(ShellComplete):
++    """Shell completion for PowerShell: the script alone."""
++
++    name = "powershell"
++    source_template = _SOURCE_POWERSHELL
++
++
+ _available_shells: t.Final[dict[str, type[ShellComplete]]] = {
+     "bash": BashComplete,
+     "fish": FishComplete,
++    "powershell": PowerShellComplete,
+     "zsh": ZshComplete,
+ }
+ 
