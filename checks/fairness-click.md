@@ -40,8 +40,8 @@ Issue texts that hint at the fix: 3493 names the line and had a diff, which is r
 
 A separate reader judged the same tests from the pull requests, the issues' titles and first posts,
 and the old code, without this page and without running anything. Our issue text also holds the
-comments that were there before the pull request, which changes some answers. The two readings agree on 3126,
-3235, 3364, 3482, 3484, 3493, 3507, 3642, 3653, 3678, 3781, 3858 and 3896. The others:
+comments that were there before the pull request, which changes some answers. The two readings agree on
+3126, 3235, 3364, 3482, 3484, 3493, 3507, 3642, 3653, 3678, 3781 and 3896. The others:
 
 | Pull request | First reading | Second reading | Settled |
 |---|---|---|---|
@@ -54,6 +54,7 @@ comments that were there before the pull request, which changes some answers. Th
 | 3704 | Unfair: a deprecation is not what the issue asks | Fair, read from issue 3700, which asks for it | **Unfair.** Our text is issue 3501, about threads, whose comments send the deprecation to 3700 |
 | 3769 | Unfair: `bar.pos == 20` | Fairly sure they are fair; says that changing only the shown text fails | **Unfair.** Such a change does all the issue asks for, so it should not fail |
 | 3818 | Two unfair | The same two, and unsure about the one without standalone mode | **All three unfair** |
+| 3858 | Fair | Fair, but a patch with wrong types passes, since only a type checker could tell | **Fair, but maybe not enough.** An incomplete fix is tried, as below |
 | 3929 | Left to the runs | The tests don't check the fix | **Dropped by the runs**: no test turns from failing to passing |
 
 Where the two differed and the old code did not settle it, the test was set aside.
@@ -86,7 +87,8 @@ A name that the tests need is given to the agent if the output of the tests befo
 ## What is left must tell a whole fix from half of one
 
 For each task that lost a test and has others left, the most obvious incomplete fix is in
-`recipes/partial-fixes/`. The task only stays if the remaining tests turn that down.
+`recipes/partial-fixes/`. The task only stays if the remaining tests turn that down. 3781 and 3858
+count too: their files for type checkers are not run.
 
 | Pull request | The incomplete fix |
 |---|---|
@@ -94,7 +96,9 @@ For each task that lost a test and has others left, the most obvious incomplete 
 | 3434 | Print the program name but leave a space after it |
 | 3507 | Put the brackets always, also where a command is needed |
 | 3637 | Print a script for PowerShell, but no completions |
+| 3781 | Allow a path in the type of the argument only |
 | 3818 | Guard only the message `Aborted!` |
+| 3858 | Let `click.Path` take a type argument, but don't derive it from `path_type` |
 
 ## Hints in the issue text
 

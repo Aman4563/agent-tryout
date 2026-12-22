@@ -51,7 +51,7 @@ issue contradicts, or one particular way to build the fix. Doubt counts as unfai
 - Tests set aside don't decide whether a task is solved. They stay in `validation.json` with a sentence
   each, so that results can also be told with them counted.
 - If no fixed test is left, the task is dropped as `tests_beyond_statement`.
-- If some are left, they must still tell a whole fix from half of one: the most obvious incomplete fix,
+- If some are left, or a test file for type checkers is not run, the rest must still tell a whole fix from half of one: the most obvious incomplete fix,
   in `recipes/partial-fixes/`, must not resolve the task. If it does, the task is dropped as
   `tests_do_not_pin_fix`.
 - A task whose issue contains a working fix is dropped as `issue_contains_fix`. One whose issue only
