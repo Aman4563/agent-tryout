@@ -22,6 +22,7 @@ _ROBOT = re.compile(r"🤖\s*generated", re.IGNORECASE)
 # ("I saw someone using X"), and a negation is not among them.
 _FILLER = (
     r"used\s+to|ended\s+up|ha(?:ve|s|d)\s+to"
+    r"|to|able|chose|decided|managed|needed|successfully"
     r"|am|are|was|were|be|been|being|have|has|had|do|does|did"
     r"|will|would|can|could|may|might|must|should"
     r"|started|began|tried|kept|continued"
@@ -36,7 +37,7 @@ _TOOL = (
     r"|(?-i:Cursor)|ai(?:\s+(?:tools?|assistants?))?|(?:large\s+)?language\s+models?|llms?)"
 )
 _STATEMENT = re.compile(
-    r"\b(?:I|we)(?:['\u2019](?:ve|m|re))?\b"
+    r"\b(?:I|we)(?:['\u2019](?:ve|m|re|d))?\b"
     rf"(?:\s+(?:{_FILLER})){{0,3}}?"
     r"\s+(?P<verb>used|use|using|leveraged|relied\s+on|asked)"
     r"(?:\s+(?:a|an|the|some))?"
