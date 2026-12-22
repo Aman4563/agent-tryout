@@ -84,3 +84,13 @@ excluded_prs:
 hinted_prs:
   3235: Comments name the replaced streams as the cause and pass the real ones to pdb as a workaround.
   3482: A comment names the exact cause, a context manager that closes sys.stdout, but not the remedy.
+# Pass and fail on the same code, so no task counts them, whatever its own runs say.
+unsteady_tests:
+  test_echo_via_pager: >-
+    Failed in 5 of 269 runs of the unchanged suite, with cat and with less as the pager. The case
+    "Exception in generator function argument" expects that the pager wrote nothing before click
+    ends it, which is a race.
+credit:
+  license: BSD-3-Clause
+  copyright: 2014 Pallets
+  license_file: LICENSE.txt

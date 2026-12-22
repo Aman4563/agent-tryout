@@ -90,7 +90,9 @@ def _apply(container: str, patch: str, number: int, count: int) -> None:
         raise PatchError(number, count, detail) from None
 
 
-def _execute(container: str, command: str, timeout_s: int) -> tuple[int | None, float, str]:
+def _execute(
+    container: str, command: str, timeout_s: int, tail_bytes: int
+) -> tuple[int | None, float, str]:
     """The exit code (None if cut), the seconds and the end of the output of ``command``."""
     proc = subprocess.Popen(
         ["docker", *docker.EXEC_AS_AGENT, "-w", WORKSPACE, container, "bash", "-c", command],
@@ -105,7 +107,7 @@ def _execute(container: str, command: str, timeout_s: int) -> tuple[int | None, 
     def pump() -> None:
         while chunk := source.read1(_CHUNK):  # type: ignore[attr-defined]
             tail.extend(chunk)
-            del tail[:-TAIL_BYTES]
+            del tail[:-tail_bytes]
 
     reader = threading.Thread(target=pump, daemon=True)
     started = time.monotonic()
@@ -123,7 +125,7 @@ def _execute(container: str, command: str, timeout_s: int) -> tuple[int | None, 
     return code, seconds, bytes(tail).decode("utf-8", "replace")
 
 
-def _read_junit(container: str) -> tuple[dict[str, Outcome], Unusable | None]:
+def read_junit(container: str) -> tuple[dict[str, Outcome], Unusable | None]:
     """The outcomes, or none and the reason."""
     with tempfile.TemporaryDirectory() as tmp:
         dest = Path(tmp) / "junit.xml"
@@ -148,7 +150,7 @@ def _read_junit(container: str) -> tuple[dict[str, Outcome], Unusable | None]:
     return outcomes, None if outcomes else "no_cases"
 
 
-def _judge(
+def judge(
     code: int | None, outcomes: dict[str, Outcome], unread: Unusable | None
 ) -> Unusable | None:
     if code is None:
@@ -168,6 +170,11 @@ def _remove(container: str) -> bool:
         return False
 
 
+def test_command(recipe: Recipe, tests: list[str]) -> str:
+    """The recipe's test command for ``tests``, with its JUnit file at ``JUNIT``."""
+    return recipe.test_cmd.replace("{junit}", JUNIT).replace("{tests}", shlex.join(tests))
+
+
 def run_tests(
     image: str,
     volume: str,
@@ -175,9 +182,11 @@ def run_tests(
     tests: list[str],
     timeout_s: int,
     patches: list[str],
+    tail_bytes: int = TAIL_BYTES,
 ) -> TestRun:
     """Apply ``patches`` (their text, in order; an empty one is skipped) to the workspace in
-    ``volume``, then run ``tests``, or the whole suite if there are none.
+    ``volume``, then run ``tests``, or the whole suite if there are none. The last
+    ``tail_bytes`` of the output are kept.
 
     The patches stay applied. Raises PatchError if one does not apply. A test id that is missing
     from the outcomes is never a pass, see TestRun.
@@ -186,7 +195,7 @@ def run_tests(
     env_args: list[str] = []
     for key, value in {**recipe.env, "HOME": HOME}.items():
         env_args += ["-e", f"{key}={value}"]
-    command = recipe.test_cmd.replace("{junit}", JUNIT).replace("{tests}", shlex.join(tests))
+    command = test_command(recipe, tests)
     try:
         docker.run(
             [
@@ -213,14 +222,14 @@ def run_tests(
         for number, patch in enumerate(patches, start=1):
             if patch:
                 _apply(name, patch, number, len(patches))
-        code, seconds, tail = _execute(name, command, timeout_s)
-        outcomes, unread = _read_junit(name) if code is not None else ({}, None)
+        code, seconds, tail = _execute(name, command, timeout_s, tail_bytes)
+        outcomes, unread = read_junit(name) if code is not None else ({}, None)
     except BaseException as error:
         if not _remove(name):
             error.add_note(f"the container {name} could not be removed")
         raise
     removed = _remove(name)
-    unusable = _judge(code, outcomes, unread)
+    unusable = judge(code, outcomes, unread)
     return TestRun(
         outcomes=outcomes,
         exit_code=code,

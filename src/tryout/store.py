@@ -76,7 +76,26 @@ def read_task(task_id: str) -> tuple[TaskSpec, str, str]:
     return task, code, test
 
 
+def update_task(task: TaskSpec) -> None:
+    """Rewrite ``task.json`` alone, with what validation found out; the validation stays."""
+    refuse_frozen(task.id)
+    write_json_atomic(task_dir(task.id) / "task.json", task)
+
+
+class FrozenTaskError(RuntimeError):
+    """The task's files are frozen: results already rest on them."""
+
+
+def refuse_frozen(task_id: str) -> None:
+    path = config.REPO_ROOT / "tasks" / "frozen.json"
+    if path.is_file():
+        repos = json.loads(path.read_text(encoding="utf-8"))["repos"]
+        if any(task_id in (*r.get("task_ids", ()), *r["task_hashes"]) for r in repos):
+            raise FrozenTaskError(f"{task_id} is frozen and cannot be changed")
+
+
 def write_validation(v: Validation) -> None:
+    refuse_frozen(v.task_id)
     write_json_atomic(task_dir(v.task_id) / "validation.json", v)
 
 

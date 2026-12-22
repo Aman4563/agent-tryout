@@ -18,6 +18,17 @@ SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
 _REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/(?!\.{1,2}$)[A-Za-z0-9._][A-Za-z0-9._-]*")
 
 
+Reason = Annotated[str, Field(pattern=r"\S")]
+
+
+class Credit(Strict):
+    """Whose code and tests a task holds. The license text goes into each task's NOTICE."""
+
+    license: str
+    copyright: str
+    license_file: str  # in the repository
+
+
 class Recipe(Strict):
     repo: str
     slug: str
@@ -42,9 +53,14 @@ class Recipe(Strict):
     suite_timeout_s: int = 300
     split_overrides: dict[str, Literal["code", "test"]] = Field(default_factory=dict)
     # Pull requests that a person read and left out, each with the reason in words.
-    excluded_prs: dict[int, Annotated[str, Field(pattern=r"\S")]] = Field(default_factory=dict)
+    excluded_prs: dict[int, Reason] = Field(default_factory=dict)
     # Kept ones whose issue points close to the fix, so that results can be told without them.
-    hinted_prs: dict[int, Annotated[str, Field(pattern=r"\S")]] = Field(default_factory=dict)
+    hinted_prs: dict[int, Reason] = Field(default_factory=dict)
+    # Kept ones whose hidden tests ask for more than the issue and the code settle.
+    beyond_statement: dict[int, Reason] = Field(default_factory=dict)
+    # Test functions seen both to pass and to fail on the same code, with the count of runs.
+    unsteady_tests: dict[str, Reason] = Field(default_factory=dict)
+    credit: Credit | None = None
 
     @field_validator("repo")
     @classmethod
