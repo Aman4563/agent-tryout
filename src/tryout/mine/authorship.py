@@ -17,14 +17,27 @@ _GENERATED = re.compile(
 )
 _ROBOT = re.compile(r"🤖\s*generated", re.IGNORECASE)
 
-# A first-person statement: "I used X", "we've been using X", "I asked X".
+# A first-person statement: "I used X", "we're using X", "I asked X". Only these words may stand
+# between the subject and the verb. A noun or pronoun there means someone else did the using
+# ("I saw someone using X"), and a negation is not among them.
+_FILLER = (
+    r"used\s+to|ended\s+up|ha(?:ve|s|d)\s+to"
+    r"|am|are|was|were|be|been|being|have|has|had|do|does|did"
+    r"|will|would|can|could|may|might|must|should"
+    r"|started|began|tried|kept|continued"
+    r"|actually|additionally|afterwards|again|all|also|always|basically|both|briefly|currently"
+    r"|definitely|even|extensively|first|frequently|further|heavily|however|indeed|initially"
+    r"|instead|just|largely|later|lightly|mainly|mostly|now|occasionally|often|once|only"
+    r"|originally|partially|partly|personally|previously|primarily|rarely|really|recently"
+    r"|simply|sometimes|somewhat|sparingly|specifically|still|subsequently|then|too|twice|usually"
+)
 _TOOL = (
     r"(?>claude(?:\s+code)?|chatgpt|copilot|codex|gemini|opencode|grok|devin(?!['\u2019]s)"
     r"|(?-i:Cursor)|ai(?:\s+(?:tools?|assistants?))?|(?:large\s+)?language\s+models?|llms?)"
 )
 _STATEMENT = re.compile(
-    r"\b(?:I|we)(?:['\u2019]ve)?\b"
-    r"(?P<between>(?:\s+[\w'\u2019-]+){0,3}?)"
+    r"\b(?:I|we)(?:['\u2019](?:ve|m|re))?\b"
+    rf"(?:\s+(?:{_FILLER})){{0,3}}?"
     r"\s+(?P<verb>used|use|using|leveraged|relied\s+on|asked)"
     r"(?:\s+(?:a|an|the|some))?"
     r"(?:\s+(?:github|openai|anthropic|google))?"
@@ -32,9 +45,6 @@ _STATEMENT = re.compile(
     r"(?![\s-]+(?:api|sdk|client|integration|extension|plugin|provider|support|position|movement)"
     r"s?\b)",
     re.IGNORECASE,
-)
-_NEGATION = re.compile(
-    r"\b(?:not|never|no|without|cannot|didnt|dont|havent)\b|n['\u2019]t\b", re.IGNORECASE
 )
 
 _UNTICKED = re.compile(r"[\s>]*(?:[-*+]|\d+[.)])\s*\[\s*\]")
@@ -111,28 +121,67 @@ def _lines(text: str) -> list[str]:
     return [line for line in _without_comments(text).splitlines() if not _UNTICKED.match(line)]
 
 
+def _quoted_lines(text: str) -> list[tuple[str, int, re.Match[str] | None]]:
+    """Each line of ``text`` as (line without its quote marks, quote depth, fence mark)."""
+    lines = []
+    for raw in text.splitlines():
+        quote = _QUOTE.match(raw)
+        start = quote.end() if quote else 0
+        line = raw[start:]
+        lines.append((line, raw[:start].count(">"), _FENCE.match(line)))
+    return lines
+
+
+def _closed_fences(lines: list[tuple[str, int, re.Match[str] | None]]) -> set[int]:
+    """The indexes of the lines whose fence mark has a closing fence further on.
+
+    A closing fence has the same character, at least as many of them and nothing after them,
+    in the same quote: a quote that ends first leaves the fence open. One pass backwards.
+    """
+    closed: set[int] = set()
+    # For each quote depth still open, the longest closing fence further on, by character.
+    later: list[tuple[int, dict[str, int]]] = []
+    for index in range(len(lines) - 1, -1, -1):
+        line, depth, mark = lines[index]
+        while later and later[-1][0] > depth:
+            later.pop()
+        if mark is None:
+            continue
+        if not later or later[-1][0] != depth:
+            later.append((depth, {}))
+        longest = later[-1][1]
+        char, length = mark[1][0], len(mark[1])
+        if longest.get(char, 0) >= length:
+            closed.add(index)
+        if not line[mark.end() :].strip():
+            longest[char] = max(length, longest.get(char, 0))
+    return closed
+
+
 def _paragraphs(text: str) -> list[str]:
     """The prose of ``text``, one string per paragraph, list item, heading or table row.
 
     HTML comments, fenced and inline code, emphasis marks and unticked boxes are left out.
+    A fence that is never closed leaves out only its own mark, so a stray one hides nothing.
     Quoted text stays, and hard-wrapped lines are joined.
     """
+    lines = _quoted_lines(_without_comments(text))
+    closed = _closed_fences(lines)
     blocks: list[list[str]] = [[]]
-    fence = ""
+    fence, fence_depth = "", 0
     depth = 0
-    for raw in _without_comments(text).splitlines():
-        quote = _QUOTE.match(raw)
-        start = quote.end() if quote else 0
-        line, level = raw[start:], raw[:start].count(">")
-        mark = _FENCE.match(line)
+    for index, (line, level, mark) in enumerate(lines):
         if fence:
-            if mark and mark[1].startswith(fence):
+            closes = mark is not None and level == fence_depth and mark[1].startswith(fence)
+            if mark and closes and not line[mark.end() :].strip():
                 fence = ""
             continue
         if mark:
-            fence = mark[1]
             blocks.append([])
-            continue
+            if index in closed:
+                fence, fence_depth = mark[1], level
+                continue
+            line = line[mark.end() :]
         if not line.strip() or _OWN_BLOCK.match(line) or level > depth:
             blocks.append([])
         depth = level
@@ -172,8 +221,6 @@ def ai_markers(pr: PRRecord) -> list[str]:
             found.update(dict.fromkeys(names))
         for paragraph in _paragraphs(text):
             for m in _STATEMENT.finditer(paragraph):
-                if _NEGATION.search(m["between"]):
-                    continue
                 name = _tool_name(m["tool"])
                 if not (name == "devin" and m["verb"].lower() == "asked"):
                     found[name] = None

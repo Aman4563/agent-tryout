@@ -29,7 +29,6 @@ STEPS: dict[str, Callable[[str], object]] = {
     "statements": lambda text: list(authorship._STATEMENT.finditer(text)),
     "unticked box": lambda text: authorship._UNTICKED.match(text),
     "quote marker": lambda text: authorship._QUOTE.match(text),
-    "negation": lambda text: authorship._NEGATION.search(text),
 }
 
 
@@ -56,8 +55,7 @@ def test_each_step_is_fast_on_hostile_text(name: str, size: int) -> None:
         assert _timed(partial(run, text)) < LIMIT_S, step
 
 
-# Unclosed fences make the rest of a message code, so those two inputs are left out.
-@pytest.mark.parametrize("name", [n for n in INPUTS if not n.startswith("fence")])
+@pytest.mark.parametrize("name", INPUTS)
 def test_a_disclosure_after_hostile_text_is_still_found(name: str) -> None:
     text = INPUTS[name](SIZES[-1])
     disclosed = pr(body="", commit_messages=[text + "\n\nI used Claude."])
