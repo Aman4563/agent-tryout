@@ -19,10 +19,13 @@ import hashlib
 import json
 import secrets
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -119,12 +122,31 @@ def _write_tmp_file(box: AgentSandbox, path: str, data: bytes) -> None:
     docker.run(["exec", "-i", box.agent, "sh", "-c", script, "_", path], input=data)
 
 
+# Prints "file" for a regular file and "absent" only if nothing can be there: the nearest
+# existing parent is a folder this user may search. Anything else (a folder closed to the user, a
+# pipe, a dangling link) prints nothing.
+_LOOK_SCRIPT = """
+[ -f "$1" ] && { echo file; exit 0; }
+[ -e "$1" ] || [ -L "$1" ] && exit 3
+dir=${1%/*}
+while [ -n "$dir" ] && [ ! -e "$dir" ] && [ ! -L "$dir" ]; do dir=${dir%/*}; done
+[ -d "$dir" ] && [ -x "$dir" ] && { echo absent; exit 0; }
+exit 3
+"""
+
+
 def _read_home_file(box: AgentSandbox, rel: str) -> bytes:
-    """A HOME file after the run, capped at ``config.MAX_CREDENTIAL_BYTES`` (CollectError over
-    the cap: a credential that can't be read whole can't be redacted, so the run is void)."""
+    """A HOME file after the run, empty if there is none, capped at
+    ``config.MAX_CREDENTIAL_BYTES`` (CollectError over the cap: a credential that can't be read
+    whole can't be redacted, so the run is void). CollectError too unless the container itself
+    says the file is there or absent: ``docker exec`` also exits 1 when the container is gone."""
     path = f"/home/agent/{rel}"
-    if docker.run(["exec", box.agent, "test", "-f", path], check=False).returncode != 0:
+    look = docker.run(["exec", box.agent, "sh", "-c", _LOOK_SCRIPT, "_", path], check=False)
+    found = look.stdout.strip() if look.returncode == 0 else b""
+    if found == b"absent":
         return b""
+    if found != b"file":
+        raise collect.CollectError(f"could not look for a HOME file: exit {look.returncode}")
     with tempfile.TemporaryDirectory() as tmp:
         argv = ["docker", "exec", box.agent, "cat", path]
         dest = collect.stream_to_file(
@@ -295,6 +317,23 @@ def _proxy_leak_reason(proxy: Path, known: list[bytes]) -> str | None:
     )
 
 
+def _leftovers_reason(*, meta_only: bool) -> str:
+    reason = "agent_cleanup_failed: stopping every agent process could not be confirmed"
+    if not meta_only:
+        return reason
+    return f"{reason}, so the credential file could still change after it was read; {META_ONLY}"
+
+
+def _proxy_capped_reason(capped: collect.OutputCapped) -> str:
+    """Which cap ended the proxy log early: its own, or the one on the proxy's stderr."""
+    if capped.stream == "stderr":
+        return (
+            f"proxy stderr went over its cap of {capped.limit} bytes, so the proxy log may be "
+            "cut short, first part kept"
+        )
+    return f"proxy log went over its cap of {capped.limit} bytes, first part kept"
+
+
 def _session_reason(code: str) -> str:
     return (
         f"session_tree_refused: the session files could not be collected safely ({code}); "
@@ -311,12 +350,12 @@ class _MetaOnly(Exception):
 
 
 def _read_back(box: AgentSandbox, rel: str) -> bytes | None:
-    """The credential file after the run, or None if it could not be read whole (over
-    ``config.MAX_CREDENTIAL_BYTES``, which the agent can cause: the run keeps meta.json
-    only)."""
+    """The credential file after the run (empty if there is none), or None if it could not be
+    read whole: over ``config.MAX_CREDENTIAL_BYTES``, a docker call that failed or stalled, a
+    path the agent closed. The agent can cause each, so the run keeps meta.json only."""
     try:
         return _read_home_file(box, rel)
-    except collect.CollectError:
+    except (collect.CollectError, subprocess.SubprocessError, OSError):
         return None
 
 
@@ -694,6 +733,8 @@ def _exports(box: AgentSandbox, adapter: AgentAdapter, native: Path, exports: Pa
 
 
 def _run_exports(box: AgentSandbox, commands: list[list[str]], exports: Path) -> None:
+    """Run each command in the agent container. It runs with the HOME the agent left, so what
+    it leaves running is killed before anything else is collected, as after the agent."""
     for index, command in enumerate(commands):
         try:
             collect.stream_to_file(
@@ -713,6 +754,99 @@ def _run_exports(box: AgentSandbox, commands: list[list[str]], exports: Path) ->
                 f"({type(exc).__name__}{errno})\n",
                 encoding="utf-8",
             )
+        box.kill_leftovers()
+
+
+@dataclass
+class _Collected:
+    """What was collected after the agent exited. ``reasons`` are every reason the run is void,
+    in the order found: a later one never hides an earlier."""
+
+    reasons: list[str] = field(default_factory=list)
+    meta_only: bool = False
+    after: bytes | None = b""
+    final_tar: Path | None = None
+    exports_skipped: str | None = None
+    proxy_log_capped: bool = False
+
+
+def _collect(
+    box: AgentSandbox, adapter: AgentAdapter, d: AgentDecision, staging: Path
+) -> _Collected:
+    """Collect everything the run left, once the agent has exited, and remove the sandbox.
+    Never raises: the agent can make any step here fail or stall, so a failure is a void
+    reason and the run is kept."""
+    got = _Collected()
+    try:
+        _collect_into(got, box, adapter, d, staging)
+    except Exception as exc:
+        # Defence in depth: each step handles the failures it is known to have.
+        got.reasons.append(
+            f"collection_failed: {type(exc).__name__} while collecting the run; {META_ONLY}"
+        )
+        got.meta_only = True
+    return got
+
+
+def _collect_into(
+    got: _Collected, box: AgentSandbox, adapter: AgentAdapter, d: AgentDecision, staging: Path
+) -> None:
+    exports = staging / "exports"
+    exports.mkdir()
+    got.exports_skipped = _exports(box, adapter, staging / "native.ndjson", exports)
+    if box.leftovers:
+        # What still runs could rotate a credential file after it is read back.
+        got.meta_only = d.auth.file_rel is not None
+        got.reasons.append(_leftovers_reason(meta_only=got.meta_only))
+    session = staging / "session"
+    session.mkdir()
+    refused = _collect_session(box.agent, d.session_paths, session)
+    if d.auth.file_rel is not None:
+        got.after = _read_back(box, d.auth.file_rel)
+    try:
+        capped = box.save_proxy_log(staging / PROXY)
+    except (collect.CollectError, OSError) as exc:
+        # Unread, the log cannot be checked for the injected credentials (``_finish``).
+        got.reasons.append(
+            f"proxy_log_unreadable: the proxy log could not be read ({type(exc).__name__}); "
+            f"{META_ONLY}"
+        )
+        got.meta_only = True
+    else:
+        if capped is not None:
+            got.proxy_log_capped = capped.stream == "stdout"
+            got.reasons.append(_proxy_capped_reason(capped))
+    if not box.stop():
+        got.reasons.append(
+            "sandbox_not_removed: the agent container could not be removed, so the workspace may "
+            "have changed while it was collected"
+        )
+    if refused is not None:
+        got.reasons.append(_session_reason(refused))
+        got.meta_only = True
+        return
+    try:
+        got.final_tar = collect.tar_workspace(box.volume, box.image, [], staging / "final.tar")
+    except (collect.CollectError, OSError) as exc:
+        # The agent can make its workspace too large to collect: void, no diff.
+        got.reasons.append(
+            f"tree_unreadable: the final workspace could not be collected ({type(exc).__name__})"
+        )
+
+
+def _remove(box: AgentSandbox) -> None:
+    """Remove everything the run started. A failure is printed, not raised: it would hide a run
+    already kept, or the error that ended it."""
+    box.stop()
+    try:
+        docker.rm_by_label(box.run_id)
+    except (subprocess.SubprocessError, OSError) as exc:
+        print(
+            f"warning: could not remove the containers of {box.run_id} ({type(exc).__name__}); "
+            "they may still hold its credentials. Remove them with: docker rm -f "
+            f"$(docker ps -aq --filter label=tryout.run={box.run_id})",
+            file=sys.stderr,
+        )
 
 
 def run_spike(
@@ -780,34 +914,10 @@ def run_spike(
             open(staging / "stderr.log", "wb") as err,
         ):
             result = box.exec_agent(argv, out, err, stdin, timeout_s=AGENT_TIMEOUT_S)
-        exports = staging / "exports"
-        exports.mkdir()
-        exports_skipped = _exports(box, adapter, staging / "native.ndjson", exports)
-        session = staging / "session"
-        session.mkdir()
-        refused = _collect_session(box.agent, d.session_paths, session)
-        after = _read_back(box, d.auth.file_rel) if d.auth.file_rel is not None else b""
-        proxy_capped = box.save_proxy_log(staging / "proxy.jsonl")
-        box.stop()
-        # Every reason a run is void, in the order found: a later one never hides an earlier.
-        reasons: list[str] = []
+        got = _collect(box, adapter, d, staging)
+        reasons = got.reasons
         if result.capped:
-            reasons.append(f"agent {result.capped} went over its cap, agent killed")
-        if proxy_capped:
-            limit = config.MAX_PROXY_LOG_BYTES
-            reasons.append(f"proxy log went over its cap of {limit} bytes, first part kept")
-        if refused is not None:
-            reasons.append(_session_reason(refused))
-        final_tar: Path | None = None
-        if refused is None:
-            try:
-                final_tar = collect.tar_workspace(volume, image, [], staging / "final.tar")
-            except collect.CollectError as exc:
-                # The agent can make its workspace too large to collect: void, no diff.
-                reasons.append(
-                    "tree_unreadable: the final workspace could not be collected "
-                    f"({type(exc).__name__})"
-                )
+            reasons.insert(0, f"agent {result.capped} went over its cap, agent killed")
         shown = [a for a in argv if not (adapter.prompt_via == "arg" and a == prompt_text)]
         meta: dict[str, object] = {
             "argv_without_prompt": shown,
@@ -816,17 +926,17 @@ def run_spike(
             "timed_out": result.timed_out,
             "oom": result.oom,
             "capped": result.capped,
-            "proxy_log_capped": proxy_capped,
-            "exports_skipped": exports_skipped,
+            "proxy_log_capped": got.proxy_log_capped,
+            "exports_skipped": got.exports_skipped,
             "model": cfg.model,
         }
         # Inside the try: a harness failure while concluding purges staging too. Failures that
         # agent input can cause end inside _conclude, with meta.json kept.
         try:
             _conclude(
-                staging, cli=cli, fields=adapter.secret_fields, before=before, after=after,
-                session_paths=d.session_paths, base_tar=base_tar, final_tar=final_tar,
-                meta=meta, reasons=reasons, meta_only=refused is not None,
+                staging, cli=cli, fields=adapter.secret_fields, before=before, after=got.after,
+                session_paths=d.session_paths, base_tar=base_tar, final_tar=got.final_tar,
+                meta=meta, reasons=reasons, meta_only=got.meta_only,
             )  # fmt: skip
         finally:
             base_tar.unlink(missing_ok=True)
@@ -842,8 +952,7 @@ def run_spike(
         shutil.rmtree(staging, ignore_errors=True)
         raise
     finally:
-        box.stop()
-        docker.rm_by_label(run_id)
+        _remove(box)
 
     if not record:
         return staging

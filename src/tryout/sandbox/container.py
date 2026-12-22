@@ -4,6 +4,11 @@ Each run gets its own ``internal`` network. The agent container's only peer is t
 container (alias ``egress``), which is also on ``bridge`` and allows CONNECT to the agent's
 model hosts only. Secret env values reach the container as bare ``-e NAME`` with the value
 in the docker CLI's own environment, never on an argv.
+
+Agent processes are signalled from a separate container that joins the agent's process
+namespace, never by a command run in the agent's own: a process the agent leaves behind can
+stop (SIGSTOP) every process of its user, and can use up the process limit, so such a command
+may freeze or fail to start.
 """
 
 from __future__ import annotations
@@ -14,7 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Literal
 
@@ -67,6 +72,32 @@ _READY_TIMEOUT_S = 15.0
 _KILL_WAIT_S = 10.0
 _PUMP_CHUNK = 1 << 16
 _POLL_S = 0.2
+# Run as root with CAP_KILL only, sharing the agent's process namespace, where kill -1 reaches
+# every process but PID 1 (sleep) and this shell. After a KILL it prints "stopped" only once no
+# other process is left alive: kill's own status says nothing (it fails when there is nothing to
+# kill). A zombie is dead: PID 1 never reaps the agent's.
+_SIGNAL_SCRIPT = r"""
+tries=0
+while :; do
+    kill -"$1" -1 2>/dev/null
+    [ "$1" = KILL ] || { echo signalled; exit 0; }
+    left=0
+    for status in /proc/[0-9]*/status; do
+        pid=${status#/proc/}
+        pid=${pid%/status}
+        [ "$pid" = 1 ] || [ "$pid" = $$ ] && continue
+        state=
+        while read -r key value _; do
+            [ "$key" = State: ] && { state=$value; break; }
+        done 2>/dev/null <"$status"
+        case $state in "" | Z | X) ;; *) left=1 ;; esac
+    done
+    [ $left = 0 ] && { echo stopped; exit 0; }
+    tries=$((tries + 1))
+    [ $tries -lt 50 ] || exit 3
+    sleep 0.1
+done
+"""
 
 
 @dataclass(frozen=True)
@@ -90,6 +121,8 @@ class AgentSandbox:
     egress: Literal["connect", "sni"]
     env: dict[str, str]
     secret_env: dict[str, str]
+    # True once a cleanup could not confirm that every agent process was stopped.
+    leftovers: bool = field(default=False, init=False)
 
     @property
     def network(self) -> str:
@@ -221,7 +254,9 @@ class AgentSandbox:
         Each stream is capped (``config.MAX_AGENT_STDOUT_BYTES`` / ``..._STDERR_BYTES``):
         over its cap the file is cut there, every agent process is killed and ``capped``
         says which stream. On timeout: SIGTERM to every process but PID 1, ``grace_s``
-        seconds, then SIGKILL. After any exit, processes the agent left behind are killed.
+        seconds, then SIGKILL. After any exit, processes the agent left behind are killed
+        (``kill_leftovers``); a cleanup that fails or stalls is recorded, never raised.
+        ``wall_s`` leaves that last cleanup out.
         """
         command = ["docker", "exec"]
         if stdin is not None:
@@ -290,7 +325,8 @@ class AgentSandbox:
         if proc.poll() is None:
             proc.kill()
             proc.wait()
-        self._signal_all("KILL")  # whatever the agent left running in the background
+        wall_s = time.monotonic() - started
+        self.kill_leftovers()
         for thread in pumps:
             thread.join(timeout=10)
         if feeder is not None:
@@ -301,7 +337,7 @@ class AgentSandbox:
             exit_code=code,
             timed_out=timed_out,
             oom=code == 137 and not timed_out and cap is None,
-            wall_s=time.monotonic() - started,
+            wall_s=wall_s,
             capped=cap,
         )
 
@@ -313,13 +349,56 @@ class AgentSandbox:
             return False
         return True
 
-    def _signal_all(self, signal: str) -> None:
-        # kill -1 reaches every process the agent user owns except PID 1 (sleep) and itself.
-        docker.run(["exec", self.agent, "sh", "-c", f"kill -{signal} -1"], check=False)
+    def kill_leftovers(self) -> bool:
+        """Kill every process in the agent container but PID 1. False, and ``leftovers`` set
+        for good, if that could not be confirmed."""
+        stopped = self._signal_all("KILL")
+        self.leftovers = self.leftovers or not stopped
+        return stopped
 
-    def save_proxy_log(self, dest: Path) -> bool:
+    def _signal_all(self, signal: Literal["TERM", "KILL"]) -> bool:
+        """Signal every process in the agent container but PID 1, from outside it. True once
+        the signal is sent and, for KILL, no process is left alive; never raises for a docker
+        call that fails or stalls."""
+        try:
+            done = docker.run(
+                [
+                    "run",
+                    "--rm",
+                    *self._label,
+                    "--pid",
+                    f"container:{self.agent}",
+                    "--network",
+                    "none",
+                    "--read-only",
+                    "--user",
+                    "0:0",
+                    "--cap-drop",
+                    "ALL",
+                    "--cap-add",
+                    "KILL",
+                    "--security-opt",
+                    "no-new-privileges",
+                    "--entrypoint",
+                    "/bin/sh",
+                    egress_image(),
+                    "-c",
+                    _SIGNAL_SCRIPT,
+                    "_",
+                    signal,
+                ],
+                check=False,
+            )
+        except (subprocess.SubprocessError, OSError):
+            return False
+        expected = b"stopped" if signal == "KILL" else b"signalled"
+        return done.returncode == 0 and done.stdout.strip() == expected
+
+    def save_proxy_log(self, dest: Path) -> collect.OutputCapped | None:
         """Stream the proxy's JSON lines to ``dest``, at most ``config.MAX_PROXY_LOG_BYTES``.
-        Returns True if the log went over the cap; its first part is kept either way."""
+        Returns the cap that was passed, if any (the log's own, or the one on the proxy's
+        stderr): the first part of the log is kept either way. Raises CollectError if the log
+        could not be read."""
         try:
             collect.stream_to_file(
                 ["docker", "logs", self.proxy],
@@ -328,9 +407,9 @@ class AgentSandbox:
                 timeout_s=config.DOCKER_TIMEOUT_S,
                 keep_partial=True,
             )
-        except collect.OutputCapped:
-            return True
-        return False
+        except collect.OutputCapped as capped:
+            return capped
+        return None
 
     def proxy_log(self) -> str:
         """The proxy log as text (capped like ``save_proxy_log``)."""
@@ -339,7 +418,13 @@ class AgentSandbox:
             self.save_proxy_log(dest)
             return dest.read_text("utf-8", "replace")
 
-    def stop(self) -> None:
-        """Remove the agent and egress containers and the network; keep the volume."""
-        docker.run(["rm", "-f", self.agent, self.proxy], check=False)
-        docker.network_rm(self.network)
+    def stop(self) -> bool:
+        """Remove the agent and egress containers and the network; keep the volume. False if
+        the containers could not be removed; a docker call that stalls is not raised."""
+        removed = False
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            done = docker.run(["rm", "-f", self.agent, self.proxy], check=False)
+            removed = done.returncode == 0
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            docker.network_rm(self.network)
+        return removed

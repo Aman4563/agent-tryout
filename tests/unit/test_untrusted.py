@@ -1863,7 +1863,7 @@ def _fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 def _box() -> Any:
     import types
 
-    return types.SimpleNamespace(agent="tryout-agent-test")
+    return types.SimpleNamespace(agent="tryout-agent-test", kill_leftovers=lambda: True)
 
 
 def _expected_cmds(cli: str, sid: str) -> list[list[str]]:

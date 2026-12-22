@@ -210,6 +210,75 @@ def test_leftover_processes_killed_after_normal_exit(
     assert sh(box, "echo alive").stdout.strip() == b"alive"
 
 
+def test_the_cleanup_is_confirmed_when_nothing_is_left(make_sandbox: SandboxFactory) -> None:
+    """kill fails when there is no process to signal, which is what an honest agent leaves."""
+    box = make_sandbox()
+    assert box.kill_leftovers() is True and box.leftovers is False
+
+
+def test_the_cleanup_works_when_the_process_limit_is_used_up(
+    make_sandbox: SandboxFactory, tmp_path: Path
+) -> None:
+    """A command may fail to start in a container at its process limit; the cleanup's own
+    process does not count towards it."""
+    box = make_sandbox()
+    fill = """
+import os, time
+if not os.fork():
+    null = os.open("/dev/null", os.O_RDWR)
+    for fd in (0, 1, 2):
+        os.dup2(null, fd)
+    while True:
+        try:
+            if not os.fork():
+                time.sleep(600)
+        except OSError:
+            time.sleep(0.01)
+for _ in range(3000):
+    time.sleep(0.01)
+    try:
+        if not os.fork():
+            os._exit(0)
+        os.wait()
+    except OSError:
+        print("full")
+        break
+"""
+    with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
+        result = box.exec_agent(["python3", "-c", fill], out, err, None, timeout_s=60)
+    assert result.exit_code == 0 and (tmp_path / "out").read_bytes() == b"full\n"
+    assert box.leftovers is False
+    # Read from outside: the dead still count towards the limit until they are reaped.
+    rows = docker.run(["top", box.agent, "-eo", "pid,args"]).stdout.decode().splitlines()[1:]
+    assert [row.split(None, 1)[1] for row in rows] == ["sleep infinity"], "only PID 1 is left"
+
+
+def test_a_credential_file_is_absent_only_if_the_container_can_tell(
+    make_sandbox: SandboxFactory,
+) -> None:
+    from tryout.spike import _read_back
+
+    box = make_sandbox()
+    rel = ".cli/auth.json"
+    assert _read_back(box, rel) == b"", "no folder"
+    sh(box, "mkdir ~/.cli", check=True)
+    assert _read_back(box, rel) == b"", "no file"
+    sh(box, "echo secret > ~/.cli/auth.json", check=True)
+    assert _read_back(box, rel) == b"secret\n"
+    for hidden, undo in (
+        ("chmod 000 ~/.cli", "chmod 700 ~/.cli"),
+        ("chmod 000 ~/.cli/auth.json", "chmod 600 ~/.cli/auth.json"),
+        ("rm ~/.cli/auth.json; ln -s nowhere ~/.cli/auth.json", "rm ~/.cli/auth.json"),
+        ("mkfifo ~/.cli/auth.json", "rm ~/.cli/auth.json"),
+        ("rmdir ~/.cli; echo x > ~/.cli", "rm ~/.cli"),
+    ):
+        sh(box, hidden, check=True)
+        assert _read_back(box, rel) is None, hidden
+        sh(box, undo, check=True)
+    docker.run(["kill", box.agent])
+    assert _read_back(box, rel) is None, "docker exec exits 1 for a stopped container too"
+
+
 def test_proxy_log_is_streamed_with_a_cap(
     make_sandbox: SandboxFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -218,10 +287,11 @@ def test_proxy_log_is_streamed_with_a_cap(
     box = make_sandbox()
     for _ in range(3):
         sh(box, "curl -sS --max-time 5 https://github.com")
-    assert box.save_proxy_log(tmp_path / "proxy.jsonl") is False
+    assert box.save_proxy_log(tmp_path / "proxy.jsonl") is None
     assert len(read_proxy_log((tmp_path / "proxy.jsonl").read_text())) >= 3
     monkeypatch.setattr(config, "MAX_PROXY_LOG_BYTES", 100)
-    assert box.save_proxy_log(tmp_path / "small.jsonl") is True, "over the cap"
+    capped = box.save_proxy_log(tmp_path / "small.jsonl")
+    assert capped is not None and (capped.stream, capped.limit) == ("stdout", 100)
     assert (tmp_path / "small.jsonl").stat().st_size == 100, "the truncated log is kept"
 
 

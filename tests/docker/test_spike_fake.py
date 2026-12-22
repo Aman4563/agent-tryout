@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -454,3 +455,55 @@ def test_an_export_step_failure_keeps_the_run(
             "(RecursionError)"
         )
         assert exports == []
+
+
+# --- A process the agent leaves behind can freeze commands in its container ---
+
+
+def _short_timeouts_after_the_agent(monkeypatch: pytest.MonkeyPatch, seconds: float) -> None:
+    """Shorten the docker timeouts from the moment the agent starts, not for the setup."""
+    from tryout.sandbox.container import AgentSandbox
+
+    real = AgentSandbox.exec_agent
+
+    def exec_agent(self: AgentSandbox, *args: Any, **kwargs: Any) -> Any:
+        monkeypatch.setattr(config, "DOCKER_TIMEOUT_S", seconds)
+        monkeypatch.setattr(config, "COLLECT_TIMEOUT_S", seconds)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(AgentSandbox, "exec_agent", exec_agent)
+
+
+def test_a_leftover_process_freezing_every_helper_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The leftover loops kill(-1, SIGSTOP), which reaches any command run in the container
+    under the agent's user, the cleanup's own kill included. The cleanup runs outside the
+    agent's reach, so the process is gone and all the evidence is collected."""
+    _isolated(tmp_path, monkeypatch)
+    _short_timeouts_after_the_agent(monkeypatch, 30)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="freeze-helpers",
+                       secret_override=_file_auth(monkeypatch))  # fmt: skip
+    meta = json.loads((folder / "meta.json").read_text())
+    assert meta["void_reason"] is None and meta["exit"] == 0
+    assert (folder / "session" / ".fake" / "session" / "session.jsonl").is_file()
+    for name in ("native.ndjson", "proxy.jsonl", "agent.diff"):
+        assert (folder / name).is_file(), name
+
+
+def test_helpers_frozen_in_the_container_never_delete_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the leftover survives the cleanup, every command in the container times out: the run
+    is kept, void, with a reason for each thing that could not be done."""
+    from tryout.sandbox.container import AgentSandbox
+
+    _isolated(tmp_path, monkeypatch)
+    _short_timeouts_after_the_agent(monkeypatch, 10)
+    monkeypatch.setattr(AgentSandbox, "_signal_all", lambda self, signal: False)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="freeze-helpers",
+                       secret_override=_file_auth(monkeypatch))  # fmt: skip
+    assert [p.name for p in folder.iterdir()] == ["meta.json"]
+    reason = json.loads((folder / "meta.json").read_text())["void_reason"]
+    for code in ("agent_cleanup_failed: ", "session_tree_refused: ", "readback_unreadable: "):
+        assert code in reason, code

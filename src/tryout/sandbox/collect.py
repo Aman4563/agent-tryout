@@ -31,7 +31,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, BinaryIO
+from typing import TYPE_CHECKING, BinaryIO, Literal
 
 from tryout import config
 from tryout.sandbox import docker
@@ -60,7 +60,13 @@ class CollectError(RuntimeError):
 
 
 class OutputCapped(CollectError):
-    """Output went over its cap; with ``keep_partial`` the first ``max_bytes`` are kept."""
+    """A child's ``stream`` went over its cap of ``limit`` bytes; the first ``max_bytes`` of its
+    stdout are kept (``keep_partial``)."""
+
+    def __init__(self, message: str, stream: Literal["stdout", "stderr"], limit: int) -> None:
+        super().__init__(message)
+        self.stream = stream
+        self.limit = limit
 
 
 class DiffTooLargeError(CollectError):
@@ -174,7 +180,10 @@ def stream_to_file(
     elif proc.returncode != 0:
         reason = f"exit {proc.returncode}: {detail.decode('utf-8', 'replace').strip()}"
     if keep_partial and not timed_out and (over_cap.is_set() or err_over_cap):
-        raise OutputCapped(f"collecting {argv[0]} output {reason}; kept the first part")
+        message = f"collecting {argv[0]} output {reason}; kept the first part"
+        if over_cap.is_set():
+            raise OutputCapped(message, "stdout", max_bytes)
+        raise OutputCapped(message, "stderr", _MAX_ERR_BYTES)
     if reason is not None:
         dest.unlink(missing_ok=True)
         raise CollectError(f"collecting {argv[0]} output {reason}")
@@ -219,7 +228,9 @@ def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) 
             argv, dest, max_bytes=config.MAX_TAR_BYTES, timeout_s=config.COLLECT_TIMEOUT_S
         )
     except CollectError:
-        docker.run(["rm", "-f", name], check=False)
+        # A cleanup that stalls must not replace the CollectError the caller handles.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            docker.run(["rm", "-f", name], check=False)
         raise
 
 
