@@ -1635,8 +1635,10 @@ def test_a_diff_over_its_cap_voids_the_run_and_keeps_no_diff(
     monkeypatch.setattr(config, "MAX_DIFF_BYTES", 256 * 1024, raising=False)
     staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n'})
     final = {"./README.md": b"hello\n", "./big.py": _honest_text(1)}
+    started = time.monotonic()
     meta = _conclude(staging, BLOB, base_tar=_tar({"./README.md": b"hello\n"}),
                      final_tar=_tar(dict(final)))  # fmt: skip
+    assert time.monotonic() - started < 20
     assert meta["void_reason"] == "diff_too_large: the diff was over 262144 bytes and is not kept"
     assert sorted(p.name for p in staging.iterdir()) == ["meta.json", "native.ndjson", "session"]
     assert list((tmp_path / "staging").glob("diff-*")) == [], "no diff tree is left"
@@ -1823,7 +1825,9 @@ def test_the_watched_git_diff_stops_at_the_deadline(
 
 def test_output_written_past_its_cap_before_the_first_check_is_caught(tmp_path: Path) -> None:
     """A child that writes past the cap and exits within one poll interval was let through."""
+    started = time.monotonic()
     with open(tmp_path / "out", "w+b") as out, pytest.raises(redact.ChildStopped) as caught:
         redact.watch_child(["head", "-c", "65536", "/dev/zero"], out, max_output=1024,
                            max_memory=1 << 40, stop_at=time.monotonic() + 30)  # fmt: skip
     assert caught.value.why == "output"
+    assert time.monotonic() - started < 5

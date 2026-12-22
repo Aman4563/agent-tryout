@@ -69,8 +69,8 @@ MAX_AGENT_STDERR_BYTES = 64 * 1024 * 1024
 MAX_PROXY_LOG_BYTES = 64 * 1024 * 1024
 MAX_EXPORT_BYTES = 256 * 1024 * 1024  # each post-run export command's stdout
 MAX_CREDENTIAL_BYTES = 1024 * 1024  # a credential file read back after the run
-# agent.diff: over it, the run is void and keeps no diff (redacting 128 MiB of honest text
-# took about 115 s of the 300 s budget).
+# agent.diff: over it, the run is void and keeps no diff (an honest 127 MiB diff took 143 s of
+# the 300 s budget to make, redact and scan, with git at 372 MiB, under its 512 MiB cap).
 MAX_DIFF_BYTES = 128 * 1024 * 1024
 
 # Subprocess timeouts, in seconds.
