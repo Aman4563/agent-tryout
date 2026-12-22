@@ -7,9 +7,11 @@ the next opening mark, so that reading stays close to linear on text built to be
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections import deque
 from collections.abc import Iterator, Sequence
 from datetime import datetime
+from functools import cached_property
 from itertools import groupby
 
 from tryout.mine.github import IssueRef
@@ -41,6 +43,7 @@ _QUOTE = re.compile(r"[ \t]*+> ?")
 # What can stand before the first line of a block: indents, quote marks and list marks.
 _PREFIX = re.compile(r"(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])(?=[ \t]))*+")
 _FENCE = re.compile(r"(?:(`{3,})([^`]*+)|(~{3,})(.*+))")
+_CLOSING_FENCE = re.compile(r"[ \t>]*+(`{3,}|~{3,})[ \t]*+")
 _DIFF_INFO = frozenset({"diff", "patch", "udiff", "suggestion"})
 _PRE = re.compile(r"(?<!`)<pre\b([^<>]*+)>(?:\s*+<code\b([^<>]*+)>)?", re.IGNORECASE)
 _PRE_END = re.compile(r"</pre\s*+>", re.IGNORECASE)
@@ -171,17 +174,109 @@ class _Lines:
             at += 1
         return end
 
-    def unclosed_end(self, at: int, mark: str) -> int:
-        """The line after a diff fence that the parser saw no end of: the lines that look like
-        a diff, and a closing fence right after them."""
+    def fence_end(self, at: int, mark: str) -> int | None:
+        """The line after the fence opened on line ``at``, or None when nothing closes it
+        before the quote it stands in ends."""
+        at_lines, lengths, longer = self._fences.closing.get(
+            (mark[0], self._fences.depth[at]), ([], [], [])
+        )
+        # Each step passes a longer mark that is still too short, so a walk is no longer than
+        # the opening mark itself.
+        found = bisect_right(at_lines, at)
+        while found < len(at_lines) and lengths[found] < len(mark):
+            found = longer[found]
+        if found < len(at_lines) and at_lines[found] < self._fences.quote_end[at]:
+            return at_lines[found] + 1
+        return None
+
+    def holds_diff_start(self, start: int, end: int) -> bool:
+        return self._fences.next_diff[start] < end
+
+    def holds_diff_fence(self, start: int, end: int) -> bool:
+        return self._fences.next_diff_fence[start] < end
+
+    @cached_property
+    def _fences(self) -> _Fences:
+        return _Fences(self)
+
+    def diff_fence_end(self, at: int, mark: str) -> int:
+        """The line after a diff fence that the parser did not see as one.
+
+        Its closing fence ends it. That fence can belong to a later block with text in between;
+        only when this is plain is the text kept.
+        """
+        end = self.fence_end(at, mark)
+        marked = self._marked_end(at, len(self.raw) if end is None else end)
+        if end is None:
+            return marked
+        return marked if self._is_text_and_fence(at, marked, end) else end
+
+    def _marked_end(self, at: int, stop: int) -> int:
+        """The line after the lines from ``at`` + 1 on that look like a diff, up to ``stop``."""
         place = self.place(at)
         at += 1
-        while at < len(self.raw):
-            line = self.inside(at, place)[0]
-            if line[:1] not in ("", "+", "-", " ", "@", "\\"):
-                return at + 1 if line.rstrip() == mark else at
+        while at < stop:
+            if self.inside(at, place)[0][:1] not in ("", "+", "-", " ", "@", "\\"):
+                return at
             at += 1
         return at
+
+    def _is_text_and_fence(self, at: int, start: int, end: int) -> bool:
+        """True when the lines from ``start`` on, after the marked ones of the diff fence on
+        ``at``, are text that starts after a blank line or with a tag, hold no line with a diff
+        mark, and lead to a fence that names its language."""
+        place = self.place(at)
+        if (
+            not any(self.inside(line, place)[0][:1] in ("+", "-") for line in range(at + 1, start))
+            or start >= end
+            or not (self.start(start).startswith("<") or not self.start(start - 1).strip())
+        ):
+            return False
+        for line in range(start, end):
+            opening = _FENCE.fullmatch(self.start(line))
+            if opening and (opening[2] or opening[4] or "").strip():
+                return True
+            if opening or self.start(line)[:1] in ("+", "-", "@"):
+                return False
+        return False
+
+
+class _Fences:
+    """For each line of a text: where its quote ends, the closing fences that follow, and the
+    next line that starts a diff or opens a diff fence. Read once, so that no search rereads."""
+
+    def __init__(self, lines: _Lines) -> None:
+        count = len(lines.raw)
+        self.depth = [lines.place(at)[0] for at in range(count)]
+        self.quote_end = [count] * count  # the next line in fewer quotes
+        waiting: list[int] = []
+        for at, depth in enumerate(self.depth):
+            while waiting and self.depth[waiting[-1]] > depth:
+                self.quote_end[waiting.pop()] = at
+            waiting.append(at)
+        # By mark and quotes: the lines, the lengths, and the index of the next longer one.
+        self.closing: dict[tuple[str, int], tuple[list[int], list[int], list[int]]] = {}
+        for at, line in enumerate(lines.raw):
+            if closing := _CLOSING_FENCE.fullmatch(line):
+                key = closing[1][0], self.depth[at]
+                found, lengths, _ = self.closing.setdefault(key, ([], [], []))
+                found.append(at)
+                lengths.append(len(closing[1]))
+        for _, lengths, longer in self.closing.values():
+            longer += [len(lengths)] * len(lengths)
+            open_: list[int] = []
+            for index, length in enumerate(lengths):
+                while open_ and lengths[open_[-1]] < length:
+                    longer[open_.pop()] = index
+                open_.append(index)
+        self.next_diff = [count] * (count + 1)
+        self.next_diff_fence = [count] * (count + 1)
+        for at in range(count - 1, -1, -1):
+            line = lines.start(at)
+            opening = _FENCE.fullmatch(line)
+            is_fence = opening and _is_diff_language(opening[2] or opening[4] or "")
+            self.next_diff[at] = at if _starts_diff(line) else self.next_diff[at + 1]
+            self.next_diff_fence[at] = at if is_fence else self.next_diff_fence[at + 1]
 
 
 def _without_pre_diffs(text: str) -> str:
@@ -223,14 +318,24 @@ def _blocks(text: str) -> Iterator[tuple[str, bool]]:
         stop, info = samples.get(at, (at, None))
         code_until = max(code_until, stop)
         opening = _FENCE.fullmatch(lines.start(at))
+        mark = (opening[1] or opening[3]) if opening else ""
+        whole = stop if info is not None else at + 1  # what is kept or removed at once
         end = None
         if info is not None:
-            if _is_diff_language(info) or any(
-                _starts_diff(lines.start(inner)) for inner in range(at + 1, stop)
-            ):
+            if _is_diff_language(info) or lines.holds_diff_start(at + 1, stop):
                 end = stop
+            elif (len(mark) == 3 or not info.strip()) and lines.holds_diff_fence(at + 1, stop):
+                # This can be the end of a block that the parser did not see: read each line.
+                whole = at + 1
         elif opening and _is_diff_language(opening[2] or opening[4] or ""):
-            end = lines.unclosed_end(at, opening[1] or opening[3])
+            end = lines.diff_fence_end(at, mark)
+        elif mark and (closed := lines.fence_end(at, mark)) is not None:
+            # In an HTML block, for one, where the parser sees no code.
+            if not lines.holds_diff_fence(at + 1, closed):
+                if lines.holds_diff_start(at + 1, closed):
+                    end = closed
+                else:
+                    whole = closed
         elif lines.is_diff_start(at):
             end = lines.diff_end(at)
         if end is not None:
@@ -239,7 +344,7 @@ def _blocks(text: str) -> Iterator[tuple[str, bool]]:
                 end -= 1  # blank lines at the end belong to the text
             yield DIFF_REMOVED, False
         else:
-            end = stop if info is not None else at + 1
+            end = whole
             yield "\n".join(lines.raw[at:end]), at < code_until
         at = end
 
@@ -305,7 +410,7 @@ def _fix_links(repo: str, pr: int) -> re.Pattern[str]:
     issue = rf"issues/{pr}(?!\d)"
     url = (
         r"(?<![\w.-])(?:https?://)?(?:(?:www|redirect|api|patch-diff)\.)?"
-        r"github(?:usercontent)?\.com(?::\d{1,5})?/(?:repos/|raw/)?"
+        r"github(?:(?:usercontent)?\.com|\.dev)(?::\d{1,5})?/++(?:repos/|raw/)?"
         rf"(?:[\w.-]++/{name}/(?:pulls?|commits?|compare)/|{own}/{issue}){tail}"
     )
     # Without a host: from the page of an issue, or from the root of the site.
@@ -319,7 +424,7 @@ def _fix_links(repo: str, pr: int) -> re.Pattern[str]:
         rf"(?<!\\){_BRACKETED}\(\s*+<?(?:{url}|{relative}){_IN_PARENS}\)|<{url}>|{url}|{bare}"
         rf"""|(?:(?<=\]: )|(?<=href=["'])){relative}|{branch}"""
         rf"|(?<![\w&/#.-]){own}#{pr}(?!\w)"
-        rf"|(?<![\w&/#-])(?:(?:PR|pull request)[ -]?#?|GH-|#){pr}(?!\w)",
+        rf"|(?<![^\W_])(?<![&/#-])(?:(?:PR|pull request)[ -]?#?|GH-|#){pr}(?![^\W_])",
         re.IGNORECASE | re.DOTALL,
     )
 

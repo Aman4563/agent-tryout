@@ -99,6 +99,8 @@ def test_statement_strips_images_and_fix_links() -> None:
         "[a](pull/9#issuecomment-1)",
         "[a](../issues/77)",
         "[a](<../pull/9>)",
+        "https://github.com//pallets/click/pull/9",
+        "https://github.dev/pallets/click/pull/9",
         "pallets/click#77",
         "Pallets/Click#77",
     ],
@@ -106,6 +108,10 @@ def test_statement_strips_images_and_fix_links() -> None:
 def test_ways_to_link_the_fix(link: str) -> None:
     assert body(f"a {link} b") == f"a {GONE} b"
     assert body(f"({link})") == f"({GONE})"
+
+
+def test_an_emphasized_number_of_the_fix_is_removed() -> None:
+    assert body("_#77_ **#77** _#770_ a#77") == f"_{GONE}_ **{GONE}** _#770_ a#77"
 
 
 @pytest.mark.parametrize(
@@ -234,6 +240,79 @@ def test_what_is_no_diff_is_kept(text: str) -> None:
 
 def test_an_unclosed_diff_fence_keeps_the_text_after_it() -> None:
     assert body("```diff\n-a\n+b\n\nThe rest.") == "[diff removed]\n\nThe rest."
+
+
+PATCH = "```diff\n-a\nfix without a mark\n\n+b\n```"
+SUGGESTION = "```suggestion\nfix without a mark\n\n+b\n```"
+
+
+def _indented(text: str, indent: str) -> str:
+    return "\n".join(indent + line for line in text.split("\n"))
+
+
+@pytest.mark.parametrize("block", [PATCH, SUGGESTION, PATCH.replace("```", "~~~~")])
+@pytest.mark.parametrize(
+    ("before", "indent", "after"),
+    [
+        ("<details>\n<summary>Patch</summary>\n", "", "\n</details>"),
+        ("<details>\n", "  ", "\n</details>"),
+        ("<!--\n", "", "\n-->"),
+        ("Text\n\n", "    ", ""),
+        ("", "> " * 20, ""),
+        ("- a\n" + "".join("  " * k + "- a\n" for k in range(1, 20)), "  " * 20, ""),
+    ],
+)
+def test_a_diff_fence_that_the_parser_does_not_see(
+    block: str, before: str, indent: str, after: str
+) -> None:
+    end = f"{after}\n\nAfter\n\n```python\ncode\n```"
+    for text in (before + _indented(block, indent) + end, before + _indented(block, indent)):
+        said = body(text)
+        assert said.startswith(before + "[diff removed]")
+        assert "fix" not in said and "+b" not in said
+    assert body(before + _indented(block, indent) + end) == f"{before}[diff removed]{end}"
+
+
+def test_a_hidden_fence_that_holds_a_hunk_is_removed() -> None:
+    block = f"```\n{DIFF}\nfix without a mark\n```"
+    assert body(f"<details>\n{block}\n</details>") == "<details>\n[diff removed]\n</details>"
+    kept = "<details>\n```py\n-a\n\n+b\n```\nText\n```\nlog\n```\n</details>"
+    assert body(kept) == kept
+
+
+def test_a_diff_after_a_hidden_fence_is_removed() -> None:
+    before = "<details>\n```py\nx\n\ny\n```\n</details>\n\nText\n\n"
+    assert body(f"{before}{PATCH}\n\nAfter") == f"{before}[diff removed]\n\nAfter"
+    assert body(before.replace("```", "````") + PATCH) == (
+        before.replace("```", "````") + "[diff removed]"
+    )
+    unclosed = f"Text\n\n    ```\n    {DIFF.replace(chr(10), chr(10) + '    ')}"
+    assert body(unclosed) == "Text\n\n    ```\n[diff removed]"
+    sample = f"````md\n{PATCH}\n````"
+    assert body(sample) == sample
+
+
+def test_which_mark_ends_a_hidden_fence() -> None:
+    later = "\n\nText\n\n> ```\n> code\n> ```"
+    assert body(f"> <b>\n> ```diff\n> +a{later}") == f"> <b>\n[diff removed]{later}"
+    longer = "<b>\n````diff\n-a\n```\nfix\n+b\n````\n</b>"
+    assert body(longer) == "<b>\n[diff removed]\n</b>"
+    inside = "<b>\n```\n```diff\n-a\nfix\n+b\n```\n</b>"
+    assert body(inside) == "<b>\n```\n[diff removed]\n</b>"
+    before, after = "<b>\n````\nx\n\ny\n````\n\n", "\n\n````\nlog\n````"
+    assert body(f"{before}{PATCH}{after}") == f"{before}[diff removed]{after}"
+
+
+def test_the_end_of_a_later_block_does_not_end_an_unclosed_diff() -> None:
+    later = "\n</details>\n\nText\n\n```python\ncode\n```"
+    assert body(f"<details>\n```diff\n-a\n+b{later}") == f"<details>\n[diff removed]{later}"
+    twice = "<details>\n```diff\n+a\n\nText\n\n```diff\n+b\nfix\n```\nAfter"
+    assert body(twice) == "<details>\n[diff removed]\n\nText\n\n[diff removed]\nAfter"
+    # Not to be told apart: too much goes rather than too little.
+    unclear = "<details>\n```diff\n+a\n\nText\n\n```\ncode\n```\nAfter"
+    assert body(unclear) == "<details>\n[diff removed]\ncode\n```\nAfter"
+    marked = "<details>\n```diff\n+a\n\nText\n+b\n\n```python\ncode\n```\nAfter"
+    assert body(marked) == "<details>\n[diff removed]\nAfter"
 
 
 def test_where_a_pasted_diff_ends() -> None:
@@ -392,6 +471,16 @@ STATEMENTS: dict[str, Callable[[int], str]] = {
     "pull request words": lambda n: "pull request " * (n // 13),
     "steps to a reference": lambda n: "[a]: " + "../" * (n // 3),
     "pre ends": lambda n: "<pre>" + "</pre " * (n // 6),
+    "marked fences with deeper ends": lambda n: "<b>\n" + "- ```diff\n    ```\n" * (n // 18),
+    "hidden unclosed diff fences": lambda n: "<b>\n" + "```diff\n" * (n // 8),
+    "hidden fences closed too short": lambda n: "<b>\n" + "````diff\nx\n```\n" * (n // 15),
+    "hidden fences, longer each time": lambda n: "<b>\n" + "".join(
+        "`" * k + "\n" for k in range(3, int((2 * n) ** 0.5))
+    ) + "```````diff\nx\n" * 9,
+    "hidden fences with one end": lambda n: "<b>\n" + "```py\nx\n" * (n // 8) + "```",
+    "hidden diff fences with one end": lambda n: "<b>\n" + "```diff\n+a\n\nx\n" * (n // 14) + "```",
+    "quoted unclosed diff fences": lambda n: "> <b>\n" + "> ```diff\n" * (n // 10) + "\n```",
+    "quotes that end": lambda n: "> <b>\n>> ```diff\n> x\n" * (n // 21) + "\n```",
     "code spans": lambda n: "`a` ``b `" * (n // 9),
     "nested images": lambda n: "![[a]" * (n // 5),
     "open images": lambda n: "![a](" * (n // 5),
