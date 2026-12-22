@@ -23,14 +23,17 @@ install:
   # This is the name and version alone, from the commit's own pyproject.toml: no code, and no
   # list of files as an installed package has.
   - |
-    /opt/venv/bin/python - <<'EOF'
-    import pathlib, sysconfig, tomllib
+    /opt/venv/bin/python -I - <<'EOF'
+    import pathlib, sys, sysconfig, tomllib
+    from packaging.utils import canonicalize_name
     from packaging.version import Version
     project = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]
-    name, version = project["name"], Version(project["version"])
-    info = pathlib.Path(sysconfig.get_path("purelib"), f"{name}-{version}.dist-info")
+    if canonicalize_name(project["name"]) != "click":
+        sys.exit(f"the project {project['name']!r} is not click")
+    version = Version(project["version"])
+    info = pathlib.Path(sysconfig.get_path("purelib"), f"click-{version}.dist-info")
     info.mkdir()
-    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: click\nVersion: {version}\n")
     EOF
 prepare: []
 env:

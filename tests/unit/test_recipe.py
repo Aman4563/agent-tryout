@@ -1,4 +1,6 @@
 import shutil
+import subprocess
+import sys
 from datetime import date
 from pathlib import Path
 
@@ -131,3 +133,20 @@ def test_deps_key_depends_on_the_base_image_and_the_install_commands() -> None:
     assert deps_key(recipe(install=["a", "b"]), DEPS) != deps_key(recipe(install=["a b"]), DEPS)
     moved = {"pyproject.toml": b"[project]\nversion = 1\n", "uv.lock": b""}
     assert deps_key(recipe(), moved) != key, "bytes moved from one file to another"
+
+
+@pytest.mark.parametrize("name", ["other", "../../click", "/tmp/click", "click/x"])
+def test_the_click_version_step_refuses_another_project(tmp_path: Path, name: str) -> None:
+    """It also ignores a module planted next to the file it reads."""
+    command = load_recipe("click").install[-1]
+    head, _, rest = command.partition("<<'EOF'\n")
+    assert head.split() == ["/opt/venv/bin/python", "-I", "-"]
+    script = rest.rpartition("EOF")[0]
+    (tmp_path / "pyproject.toml").write_text(f'[project]\nname = "{name}"\nversion = "1.0"\n')
+    (tmp_path / "pathlib.py").write_text("print('planted')\n")
+    done = subprocess.run(
+        [sys.executable, "-I", "-"], input=script, cwd=tmp_path, capture_output=True, text=True
+    )
+    assert done.returncode == 1 and "is not click" in done.stderr
+    assert "planted" not in done.stdout
+    assert {p.name for p in tmp_path.iterdir()} == {"pyproject.toml", "pathlib.py"}
