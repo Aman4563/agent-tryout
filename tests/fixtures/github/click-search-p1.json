@@ -1,0 +1,575 @@
+{
+ "data": {
+  "search": {
+   "issueCount": 9,
+   "pageInfo": {
+    "hasNextPage": true,
+    "endCursor": "Y3Vyc29yOjUw"
+   },
+   "nodes": [
+    {
+     "number": 3637,
+     "title": "Add built-in PowerShell shell completion support",
+     "createdAt": "2026-06-26T10:33:27Z",
+     "mergedAt": "2026-07-16T23:56:43Z",
+     "body": "\r\n## Summary\r\n\r\nAdds `PowerShellComplete` as a fourth built-in shell completer, alongside the\r\nexisting `BashComplete`, `ZshComplete`, and `FishComplete`. Users of Click-based\r\nCLIs on Windows PowerShell 5.1+ or PowerShell (pwsh) 7+ can now opt into TAB\r\ncompletion the same way they do for the other shells:\r\n\r\n```powershell\r\n# In $PROFILE\r\n$env:_FOO_BAR_COMPLETE = 'powershell_source'\r\nfoo-bar | Out-String | Invoke-Expression\r\nRemove-Item Env:_FOO_BAR_COMPLETE\r\n```\r\n\r\n…or generate the script once and source it:\r\n\r\n```powershell\r\n$env:_FOO_BAR_COMPLETE = 'powershell_source'\r\nfoo-bar | Out-File -Encoding utf8 ~/.foo-bar-complete.ps1\r\nRemove-Item Env:_FOO_BAR_COMPLETE\r\n# then in $PROFILE:\r\n. ~/.foo-bar-complete.ps1\r\n```\r\n\r\nPowerShell support has been a long-standing gap in Click; downstream projects\r\nhave repeatedly worked around it by shipping ad-hoc completer scripts. This PR\r\nmakes it a first-class built-in so every Click-based CLI gets it for free.\r\n",
+     "author": {
+      "__typename": "User",
+      "login": "doctorlai-msrc"
+     },
+     "mergeCommit": {
+      "oid": "7df2f82305f20f1611a9668b38d26933b648d807"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "windows"
+       },
+       {
+        "name": "shell completion"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 4,
+      "nodes": [
+       {
+        "path": "CHANGES.md",
+        "additions": 4,
+        "deletions": 0
+       },
+       {
+        "path": "docs/shell-completion.md",
+        "additions": 27,
+        "deletions": 1
+       },
+       {
+        "path": "src/click/shell_completion.py",
+        "additions": 97,
+        "deletions": 0
+       },
+       {
+        "path": "tests/test_shell_completion.py",
+        "additions": 31,
+        "deletions": 0
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-06-26T10:32:04Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "totalCount": 3,
+      "nodes": [
+       {
+        "commit": {
+         "oid": "27b3ee2633f80aeb04d6e15c2fb3c91542efa32b",
+         "message": "Add built-in PowerShell shell completion support",
+         "authoredDate": "2026-06-26T10:32:04Z"
+        }
+       },
+       {
+        "commit": {
+         "oid": "1ac08db953684e10ed97adbbda81381efd82ce09",
+         "message": "Fix ruff E501 line-too-long in PowerShell template",
+         "authoredDate": "2026-06-26T10:36:56Z"
+        }
+       },
+       {
+        "commit": {
+         "oid": "cbc676549ec50e391c75560a8e560f37aa3ab524",
+         "message": "Merge remote-tracking branch 'origin/main' into zhihua/powershell\n\n# Conflicts:\n#\tsrc/click/shell_completion.py",
+         "authoredDate": "2026-07-01T07:41:59Z"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "number": 2672,
+        "createdAt": "2024-02-07T07:52:49Z",
+        "title": "Add support for powershell/cmd tab completions for windows ",
+        "body": "Any help or docs about how to implement it would be greatly appreciated.\r\n\r\nIt looks like [click-completion](https://github.com/click-contrib/click-completion) package offer support for powershell for click 7.x and below.\r\n\r\nHow to apply it for click v8.x that offer 'native' autocompletions?",
+        "comments": {
+         "totalCount": 4,
+         "nodes": [
+          {
+           "author": {
+            "login": "pwm1234-sri"
+           },
+           "createdAt": "2024-06-07T18:24:18Z",
+           "body": "I am also interested in click v8 completion in powershell v7. I am not familiar with how to do this myself, but if someone has pointers I would be willing to look into it.\r\n",
+           "lastEditedAt": null,
+           "isMinimized": false
+          },
+          {
+           "author": {
+            "login": "StephLin"
+           },
+           "createdAt": "2024-07-22T15:25:35Z",
+           "body": "There is an auxiliary package [StephLin/click-pwsh](https://github.com/StephLin/click-pwsh) to provide **click v8** shell completion for **PowerShell v7**. Remark that it may not work for PowerShell legacy versions.",
+           "lastEditedAt": null,
+           "isMinimized": false
+          },
+          {
+           "author": {
+            "login": "pwm1234-sri"
+           },
+           "createdAt": "2024-07-22T15:56:49Z",
+           "body": "Thank you! I will try that out.",
+           "lastEditedAt": null,
+           "isMinimized": false
+          },
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-07-17T09:27:33Z",
+           "body": "PowerShell support has been merged to the development version of Click with https://github.com/pallets/click/pull/3637 . It will be part of the upcoming 8.5.0 release. Can you test it?",
+           "lastEditedAt": null,
+           "isMinimized": false
+          }
+         ]
+        },
+        "lastEditedAt": null,
+        "timelineItems": {
+         "totalCount": 0,
+         "nodes": []
+        },
+        "closedByPullRequestsReferences": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "number": 3637,
+           "mergedAt": "2026-07-16T23:56:43Z",
+           "repository": {
+            "nameWithOwner": "pallets/click"
+           }
+          }
+         ]
+        },
+        "closings": {
+         "totalCount": 2,
+         "nodes": [
+          {
+           "createdAt": "2025-01-05T06:17:53Z",
+           "closer": null
+          },
+          {
+           "createdAt": "2026-07-17T09:27:33Z",
+           "closer": null
+          }
+         ]
+        },
+        "repository": {
+         "nameWithOwner": "pallets/click"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "number": 3677,
+     "title": "Validate `style()` color arguments",
+     "createdAt": "2026-07-08T11:21:22Z",
+     "mergedAt": "2026-07-08T16:05:23Z",
+     "body": "Also fix an explicit black color argument (`0`) being ignored.",
+     "author": {
+      "__typename": "User",
+      "login": "kdeldycke"
+     },
+     "mergeCommit": {
+      "oid": "8a4ce842564ae94ab050062db8525196ad476c19"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "help output"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 3,
+      "nodes": [
+       {
+        "path": "CHANGES.md",
+        "additions": 2,
+        "deletions": 0
+       },
+       {
+        "path": "src/click/termui.py",
+        "additions": 27,
+        "deletions": 15
+       },
+       {
+        "path": "tests/test_utils/test_style.py",
+        "additions": 59,
+        "deletions": 0
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-07-08T11:20:37Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "commit": {
+         "oid": "07c909f23f0f83b5ca137c167b9a134d66201f67",
+         "message": "Validate style() color arguments, fix explicit black color argument",
+         "authoredDate": "2026-07-08T11:20:37Z"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "totalCount": 0,
+      "nodes": []
+     }
+    },
+    {
+     "number": 3769,
+     "title": "Settles progress bar on its final position",
+     "createdAt": "2026-08-15T07:12:12Z",
+     "mergedAt": "2026-08-15T17:56:58Z",
+     "body": "This fix has been shipped in Click Extra for a couple of weeks and has been tested on a couple of production ready CLIs.\r\n\r\nCloses #3571.\r\n\r\nThis PR unfortunately close the honeypot of lazy LLMs contributions. 😁",
+     "author": {
+      "__typename": "User",
+      "login": "kdeldycke"
+     },
+     "mergeCommit": {
+      "oid": "150d1071d69c5cdad7de78590013ffe56cf9e3bb"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "help output"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 3,
+      "nodes": [
+       {
+        "path": "CHANGES.md",
+        "additions": 4,
+        "deletions": 0
+       },
+       {
+        "path": "src/click/_termui_impl.py",
+        "additions": 8,
+        "deletions": 0
+       },
+       {
+        "path": "tests/test_termui.py",
+        "additions": 31,
+        "deletions": 0
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-08-15T07:01:10Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "commit": {
+         "oid": "f316d5cb3aa89b57c14aee54da6ac9062ac5bec4",
+         "message": "Land the progress bar on its final position\n\nCloses #3571.",
+         "authoredDate": "2026-08-15T07:01:10Z"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "number": 3571,
+        "createdAt": "2026-06-08T12:10:23Z",
+        "title": "`click.progressbar` doesn't show full completion when using `show_pos=True` combined with `update_min_steps`",
+        "body": "Using a `click.progressbar` with:\n- `update_min_steps` which isn't a divisor of `length`\n- `show_pos=True`\n\nwon't show full completion at the end. This can be reproduced as follows:\n\n```python\nimport time\n\nimport click\n\nwith click.progressbar(\n    range(20),\n    show_pos=True,\n    update_min_steps=7,\n) as bar:\n    for i in bar:\n        time.sleep(0.1)\n```\n\nwith (final) output in the terminal\n\n```text\n  [####################################]  14/20          \n```\n\n**Expected behaviour**: I had expected the output to show `20/20` at the end.\nThis would be consistent with the default percentage formatting, as can be seen by commenting the line `show_pos=True` and re-running the reproduction:\n\n```text\n  [####################################]  100%          \n```\n\nEnvironment:\n\n- Python version: tested with 3.12.3 and 3.14.3\n- Click version: 8.4.1\n",
+        "comments": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "author": {
+            "login": "davidism"
+           },
+           "createdAt": "2026-06-19T00:17:14Z",
+           "body": "If anyone wants to work on it, they're welcome to. We are not accepting AI generated PRs though. ",
+           "lastEditedAt": null,
+           "isMinimized": false
+          }
+         ]
+        },
+        "lastEditedAt": null,
+        "timelineItems": {
+         "totalCount": 0,
+         "nodes": []
+        },
+        "closedByPullRequestsReferences": {
+         "totalCount": 2,
+         "nodes": [
+          {
+           "number": 1,
+           "mergedAt": null,
+           "repository": {
+            "nameWithOwner": "sijie-Z/click"
+           }
+          },
+          {
+           "number": 3769,
+           "mergedAt": "2026-08-15T17:56:58Z",
+           "repository": {
+            "nameWithOwner": "pallets/click"
+           }
+          }
+         ]
+        },
+        "closings": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "createdAt": "2026-08-15T17:56:59Z",
+           "closer": {
+            "__typename": "PullRequest",
+            "number": 3769,
+            "mergedAt": "2026-08-15T17:56:58Z",
+            "repository": {
+             "nameWithOwner": "pallets/click"
+            }
+           }
+          }
+         ]
+        },
+        "repository": {
+         "nameWithOwner": "pallets/click"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "number": 3817,
+     "title": "Remove unused bindings and constants from `_winconsole`",
+     "createdAt": "2026-08-31T08:56:37Z",
+     "mergedAt": "2026-08-31T13:24:59Z",
+     "body": "These constants are not used anywhere, so I would classify them as left-over from the previous Python 2 cleanup that was performed by @Rowlando13 in https://github.com/pallets/click/pull/3695 or @davidism in 00883dd3d0a29f68f375cab5e21cef0669941aba.\r\n\r\nThese were introduced 11 years ago in Click 6.x (see https://github.com/pallets/click/commit/bcf8feceb41b3f75f3cd07eb851734fa96cd1991) for Python 2 compatibility and not touched since then.\r\n\r\nAnd because this module is private, I choose not to add a changelog. Just tell me if you think it needs one and I will update this PR.",
+     "author": {
+      "__typename": "User",
+      "login": "kdeldycke"
+     },
+     "mergeCommit": {
+      "oid": "cbb5b2df1ee3492115f8c2ee5cbb09e2271fc714"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "windows"
+       },
+       {
+        "name": "typing"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "path": "src/click/_winconsole.py",
+        "additions": 0,
+        "deletions": 5
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-08-31T08:47:36Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "commit": {
+         "oid": "94f17e276fbdd7348b88b05170923ecacb7b32bf",
+         "message": "Remove unused bindings and constants from `_winconsole`",
+         "authoredDate": "2026-08-31T08:47:36Z"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "totalCount": 0,
+      "nodes": []
+     }
+    },
+    {
+     "number": 3818,
+     "title": "Fix race condition on `KeyboardInterrupt` in `Command.main()`",
+     "createdAt": "2026-08-31T15:12:47Z",
+     "mergedAt": "2026-08-31T23:42:24Z",
+     "body": "This PR address https://github.com/pallets/click/issues/3802 by unifying the policy that was already implemented elsewhere in the code.\r\n\r\nThis applies the policy the pager has had since #351, where a late interrupt must not replace the intended outcome:\r\nhttps://github.com/pallets/click/blob/8b19813f2bfca99f1018a587a8cf54fc959f2e5d/src/click/_termui_impl.py#L618-L632\r\n\r\nSo now in `main()`, every handler takes the same two steps:\r\n- propagate when standalone mode is off, or\r\n- collect the message and the exit code.\r\n\r\nA final step then prints the message and exits, so a late interrupt can only lose the message, not the code.\r\n\r\nThis save one nesting level in the `try...except` cascade of `main()`.\r\n\r\nThis is in accordance with older policy choices from:\r\n- #2380: where we decided that the first interrupt still reaches non-standalone callers as `Abort`, and keeps the interrupt as its `__cause__`\r\n- #2584: where we decided not to change the `Aborted!` message\r\n\r\nWith these changes, we do not crash anymore, and a late interrupt after a successful run now exits 0, instead of printing a traceback.\r\n\r\nThis PR also adds stress tests that introduce random delays in the execution so we can catch regression at different points in time with real SIGINTs.\r\n\r\nOff course we can discuss the policy we rely on and I'm ready to change the code accordingly.",
+     "author": {
+      "__typename": "User",
+      "login": "kdeldycke"
+     },
+     "mergeCommit": {
+      "oid": "00f257bb8e714064bea16425007543bbc0800445"
+     },
+     "labels": {
+      "nodes": [
+       {
+        "name": "prompt"
+       },
+       {
+        "name": "tests"
+       }
+      ]
+     },
+     "files": {
+      "totalCount": 4,
+      "nodes": [
+       {
+        "path": "CHANGES.md",
+        "additions": 3,
+        "deletions": 0
+       },
+       {
+        "path": "docs/exceptions.md",
+        "additions": 39,
+        "deletions": 13
+       },
+       {
+        "path": "src/click/core.py",
+        "additions": 52,
+        "deletions": 24
+       },
+       {
+        "path": "tests/test_abort_interrupt.py",
+        "additions": 179,
+        "deletions": 0
+       }
+      ]
+     },
+     "firstCommit": {
+      "nodes": [
+       {
+        "commit": {
+         "authoredDate": "2026-08-31T13:49:23Z"
+        }
+       }
+      ]
+     },
+     "commits": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "commit": {
+         "oid": "fc518e41218b447e875fe27244ae692c269bcb77",
+         "message": "Fix race condition on `KeyboardInterrupt` arriving in `Command.main()`\n\nCloses #3802",
+         "authoredDate": "2026-08-31T13:49:23Z"
+        }
+       }
+      ]
+     },
+     "closingIssuesReferences": {
+      "totalCount": 1,
+      "nodes": [
+       {
+        "number": 3802,
+        "createdAt": "2026-08-28T16:16:08Z",
+        "title": "`KeyboardInterrupt` during `click.prompt()` can race",
+        "body": "## Bug\n\nWhen a user uses Ctrl-C during `click.prompt()`, this may cause an unhandled exception. Seen during CI on an Ubuntu 22.04 arm github runner. The same test on Ubuntu 22.04 x64, macOS arm, Windows x64/arm succeeded. This is likely to be a race that doesn't pop up every time\n\n```\n    | --- tty: Ctrl+C aborts at a prompt ---\n    | spawn /home/runner/work/ethstaker-deposit-cli/ethstaker-deposit-cli/ethstaker_deposit-cli-c082a10-linux-arm64/deposit --language english --ignore_connectivity generate-mnemonic\n    | Please choose the language of the mnemonic word list [1. 简体中文, 2. 繁體中文, 3. čeština, 4. English, 5. Français, 6. Italiano, 7. 日本語, 8. 한국어, 9. Português, 10. Español]:  [english]: ^CTraceback (most recent call last):\n    |   File \"click/core.py\", line 1490, in main\n    |   File \"click/core.py\", line 1968, in invoke\n    |   File \"click/core.py\", line 1300, in make_context\n    |   File \"click/core.py\", line 1311, in parse_args\n    |   File \"click/core.py\", line 2686, in handle_parse_result\n    |   File \"click/core.py\", line 3508, in consume_value\n    |   File \"ethstaker_deposit/utils/click.py\", line 62, in prompt_for_value\n    |   File \"click/core.py\", line 3372, in prompt_for_value\n    |   File \"click/termui.py\", line 218, in prompt\n    |   File \"click/termui.py\", line 201, in prompt_func\n    | click.exceptions.Abort\n    | \n    | During handling of the above exception, another exception occurred:\n    | \n    | Traceback (most recent call last):\n    |   File \"deposit.py\", line 128, in <module>\n    |   File \"deposit.py\", line 121, in run\n    |   File \"click/core.py\", line 1569, in __call__\n    |   File \"click/core.py\", line 1532, in main\n    |   File \"click/utils.py\", line 337, in echo\n    |   File \"click/_compat.py\", line 509, in should_strip_ansi\n    |   File \"click/_compat.py\", line 578, in isatty\n    | KeyboardInterrupt\n    | [PYI-3853:ERROR] Failed to execute script 'deposit' due to unhandled exception!\n    | \n    | [TEST FAIL] Unexpected EOF while waiting for: Aborted\n```\n\n## Replication\n\nProbably a `click.prompt()` with Ctrl-C on a slower machine, run often enough to eventually trigger this race condition. In our case it was the free github `ubuntu-22.04-arm` runner.\n\n## Expected\n\nclick handles the KeyboardInterrupt exception gracefully, regardless of timing or architecture.\n\nEnvironment:\n\n- Python version: 3.14\n- Click version: 8.4.2\n",
+        "comments": {
+         "totalCount": 2,
+         "nodes": [
+          {
+           "author": {
+            "login": "kdeldycke"
+           },
+           "createdAt": "2026-09-01T06:42:04Z",
+           "body": "This has been fixed upstream in the `stable` branch and will be part of Click 8.5.1. Can you confirm it fix your issue?",
+           "lastEditedAt": null,
+           "isMinimized": false
+          },
+          {
+           "author": {
+            "login": "yorickdowne"
+           },
+           "createdAt": "2026-09-01T07:34:29Z",
+           "body": "@kdeldycke Thank you! I can confirm that fixes it. A second interrupt no longer crashes click. In my testing, a single interrupt gives me \"Aborted!\", but two interrupts don't. I get a clean exit, but no message.",
+           "lastEditedAt": "2026-09-01T07:54:38Z",
+           "isMinimized": false
+          }
+         ]
+        },
+        "lastEditedAt": "2026-08-28T20:39:06Z",
+        "timelineItems": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "createdAt": "2026-08-28T16:36:12Z",
+           "previousTitle": "KeyboardInterrupt during `click.prompt()` can race"
+          }
+         ]
+        },
+        "closedByPullRequestsReferences": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "number": 3818,
+           "mergedAt": "2026-08-31T23:42:24Z",
+           "repository": {
+            "nameWithOwner": "pallets/click"
+           }
+          }
+         ]
+        },
+        "closings": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "createdAt": "2026-08-31T23:42:42Z",
+           "closer": null
+          }
+         ]
+        },
+        "repository": {
+         "nameWithOwner": "pallets/click"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

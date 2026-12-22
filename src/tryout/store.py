@@ -53,10 +53,18 @@ def task_dir(task_id: str) -> Path:
 
 
 def write_task(task: TaskSpec, code_patch: str, test_patch: str) -> Path:
+    """Write the task's files. A validation of other files than these is removed."""
     folder = config.REPO_ROOT / "tasks" / task.slug / task.id
-    write_json_atomic(folder / "task.json", task)
-    write_bytes_atomic(folder / "code.patch", code_patch.encode("utf-8"))
-    write_bytes_atomic(folder / "test.patch", test_patch.encode("utf-8"))
+    files = {
+        "task.json": task.model_dump_json(indent=2).encode("utf-8") + b"\n",
+        "code.patch": code_patch.encode("utf-8"),
+        "test.patch": test_patch.encode("utf-8"),
+    }
+    paths = {folder / name: data for name, data in files.items()}
+    if not all(path.is_file() and path.read_bytes() == data for path, data in paths.items()):
+        (folder / "validation.json").unlink(missing_ok=True)
+    for path, data in paths.items():
+        write_bytes_atomic(path, data)
     return folder
 
 

@@ -37,7 +37,6 @@ def _stub(name: str, summary: str) -> None:
 
 
 for _name, _summary in (
-    ("mine", "Collect merged pull requests and turn them into candidate tasks."),
     ("build", "Build a repo's base and dependency images from its recipe."),
     ("validate", "Check that hidden tests fail before the fix and pass after it."),
     ("freeze", "Freeze a repo's validated tasks and record their hashes."),
@@ -48,6 +47,26 @@ for _name, _summary in (
     ("doctor", "Check the machine and setup before a campaign night."),
 ):
     _stub(_name, _summary)
+
+
+@app.command("mine")
+def mine_command(
+    slug: Annotated[str, typer.Argument(help="Recipe name, e.g. click.")],
+) -> None:
+    """Collect merged pull requests and turn them into candidate tasks."""
+    import httpx
+
+    from tryout.mine import task
+
+    try:
+        report = task.mine(slug)
+    except (OSError, RuntimeError, ValueError, httpx.HTTPError, subprocess.SubprocessError) as e:
+        typer.echo(f"tryout mine: {e}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"kept {report.kept}")
+    typer.echo(f"dropped {sum(report.dropped.values())}")
+    for reason, count in sorted(report.dropped.items(), key=lambda item: (-item[1], item[0])):
+        typer.echo(f"  {reason} {count}")
 
 
 secrets_app = typer.Typer(

@@ -1,0 +1,7 @@
+# When each model's training data ends, as its provider states it. A model that is not listed
+# here reads as "unknown". Entries look like this:
+#   - match: the start of the model id; the longest match is used, so write it long enough
+#     cutoff: "YYYY-MM"
+#     source: https://...
+#     checked: YYYY-MM-DD
+[]

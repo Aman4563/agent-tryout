@@ -20,6 +20,7 @@ class TaskLabels(Strict):
     solution_in_statement: bool
     weak_tests: bool | None
     interface_note: bool
+    hint: str | None = None  # how the statement points close to the fix, as a reviewer put it
 
 
 class TaskSpec(Strict):

@@ -21,6 +21,7 @@ import tarfile
 import time
 import urllib.parse
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -358,9 +359,10 @@ def test_planted_values_cost_linear_time_whatever_their_shape(kind: str, length:
     planted, filler, tails = _worst(kind, length)
     redactor = Redactor(KNOWN, ids=_planted_ids(planted))
     text = filler * (MIB // len(filler)) + " " + " ".join(tails)
-    started = time.monotonic()
+    # CPU time of this thread: a busy machine does not count against the matching.
+    started = time.thread_time()
     out, _ = redactor.redact_text(text)
-    elapsed = time.monotonic() - started
+    elapsed = time.thread_time() - started
     assert elapsed < 4, f"{kind}/{length}: {elapsed:.2f} s per MiB"
     if length <= 128:
         assert all(t not in out for t in tails), "values up to 128 bytes: every form matched"
@@ -1172,8 +1174,12 @@ def test_a_dense_scan_stops_close_to_its_deadline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """e2_scan.py: one window of dense token-shaped hits ran 0.38 s past the deadline, and the
-    line count per hit was O(hits x window)."""
+    line count per hit was O(hits x window).
+
+    The deadline and the overshoot are both read from this thread's CPU clock, so they count the
+    work done past the deadline and not the time a busy machine left the scan waiting."""
     monkeypatch.setattr(redact, "_gitleaks_hits", lambda root, redactor, shown=None: [])
+    monkeypatch.setattr(redact, "time", SimpleNamespace(monotonic=time.thread_time))
     rng = random.Random(1)
     alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
     tokens = " ".join("xai-" + "".join(rng.choice(alphabet) for _ in range(20))
@@ -1181,10 +1187,10 @@ def test_a_dense_scan_stops_close_to_its_deadline(
     (tmp_path / "f").write_text(tokens)
     worst = 0.0
     for budget in (0.15, 0.3, 0.45, 0.6):
-        started = time.monotonic()
+        started = time.thread_time()
         with contextlib.suppress(redact.RedactionBudgetError, redact.ScrubCapError):
             redact._scan_hits(tmp_path, Redactor(KNOWN, deadline=started + budget))
-        worst = max(worst, time.monotonic() - started - budget)
+        worst = max(worst, time.thread_time() - started - budget)
     assert worst < 0.2, f"overshot by {worst:.2f} s"
 
 
