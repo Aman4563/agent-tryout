@@ -27,7 +27,9 @@ _VENV = "/opt/venv"
 _FIND_CACHES = r"""find / -xdev \( -path '*/.cache/uv' -o -path '*/.cache/pip' \
     -o -path '*/.cache/pnpm' -o -name archive-v0 -o -name http-v2 -o -name _cacache \
     -o -name .pnpm-store -o -path '*/pnpm/store' \) -print"""
-_FIND_PYTHON = r"""find / -xdev \( -path "*/$1/__init__.py" -o -iname "$1-*.dist-info" \
+# RECORD lists the files of an installed package. A name and version without one is no
+# installation: a recipe may leave them for tests that ask importlib.metadata.
+_FIND_PYTHON = r"""find / -xdev \( -path "*/$1/__init__.py" -o -ipath "*/$1-*.dist-info/RECORD" \
     -o -iname "$1-*.egg-info" -o -iname "$1-*.whl" \) -print"""
 _FIND_NODE = r"""find /deps/node_modules -path "*/$1/package.json" -print"""
 _PYTHON_SPEC = """

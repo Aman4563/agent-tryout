@@ -63,10 +63,18 @@ def test_an_installed_target_is_found(toy_image: str, derived: Callable[[str], s
     for command in (
         f"echo > {lib}/click.py",  # another Python than the environment's
         "mkdir -p /srv/_vendor/click && echo > /srv/_vendor/click/__init__.py",
-        "mkdir -p /srv/click-8.3.3.dist-info",
+        "mkdir -p /srv/click-8.3.3.dist-info && echo > /srv/click-8.3.3.dist-info/RECORD",
         "echo > /srv/click-8.3.3-py3-none-any.whl",
     ):
         assert _failed(derived(command)) == "target_not_installed", command
+
+
+def test_a_name_and_version_without_files_is_no_installation(
+    derived: Callable[[str], str],
+) -> None:
+    info = "/opt/venv/lib/python3.12/site-packages/click-8.3.3.dist-info"
+    image = derived(f"mkdir -p {info} && echo 'Name: click' > {info}/METADATA")
+    build.check_image(image, recipe(env=ENV))
 
 
 def test_a_python_other_than_the_environments_is_refused(toy_image: str) -> None:
@@ -124,7 +132,7 @@ def test_the_test_container_is_offline_and_read_only(toy_image: str, toy_volume:
         "import os, pathlib, socket",
         "import pytest",
         "def test_net():",
-        "    assert os.listdir('/sys/class/net') == ['lo']",
+        "    assert len(open('/proc/net/route').readlines()) == 1, 'the heading alone'",
         "    with pytest.raises(OSError):",
         "        socket.create_connection(('1.1.1.1', 443), timeout=3)",
         "def test_root():",

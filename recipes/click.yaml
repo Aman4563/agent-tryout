@@ -19,6 +19,19 @@ install:
   - >-
     UV_PROJECT_ENVIRONMENT=/opt/venv uv sync --frozen --no-cache --no-install-project
     --no-default-groups --group tests
+  # click's tests ask importlib.metadata for its version, and one file does so while it loads.
+  # This is the name and version alone, from the commit's own pyproject.toml: no code, and no
+  # list of files as an installed package has.
+  - |
+    /opt/venv/bin/python - <<'EOF'
+    import pathlib, sysconfig, tomllib
+    from packaging.version import Version
+    project = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]
+    name, version = project["name"], Version(project["version"])
+    info = pathlib.Path(sysconfig.get_path("purelib"), f"{name}-{version}.dist-info")
+    info.mkdir()
+    (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+    EOF
 prepare: []
 env:
   PATH: /opt/venv/bin:/usr/local/bin:/usr/bin:/bin

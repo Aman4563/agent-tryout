@@ -96,15 +96,26 @@ def test_target_package_not_in_deps_image(click_mirror: Path) -> None:
     recipe = load_recipe("click")
     image = build.build_deps(recipe, COMMITS[100])
     build.check_image(image, recipe)
+    info = "/opt/venv/lib/python3.12/site-packages/click-9.0.0.dev0.dist-info"
     script = """
         find / -xdev \\( -iname 'click*' -o -name shell_completion.py -o -name uv.lock \\) -print
         ls -A /workspace /deps 2>/dev/null | grep -v :
         python -c 'import pytest, sys; print(sys.prefix)'
         python -c 'import click' 2>&1 | tail -n 1
+        find /opt/venv -path '*/click-*/*'
+        cat /opt/venv/lib/python3.12/site-packages/click-*/*
     """
     flags = ["--rm", "--network", "none", "--user", "0:0"]
     out = docker.run(["run", *flags, image, "bash", "-c", script]).stdout.decode()
-    assert out.splitlines() == ["/opt/venv", "ModuleNotFoundError: No module named 'click'"]
+    assert out.splitlines() == [
+        info,
+        "/opt/venv",
+        "ModuleNotFoundError: No module named 'click'",
+        f"{info}/METADATA",
+        "Metadata-Version: 2.1",
+        "Name: click",
+        "Version: 9.0.0.dev0",
+    ]
 
 
 @pytest.mark.docker
