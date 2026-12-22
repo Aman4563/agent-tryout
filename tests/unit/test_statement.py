@@ -3,12 +3,14 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from tests.unit.hostile import INPUTS, SIZES
 from tests.unit.prs import T0
 from tests.unit.test_split import section
 from tryout.mine.github import Comment, IssueRef, TitleChange
-from tryout.mine.statement import StatementError, build_statement, solution_in_statement
+from tryout.mine.statement import StatementError, _found, build_statement, solution_in_statement
 
 REPO = "pallets/click"
 OPENED = T0
@@ -222,6 +224,16 @@ def test_solution_in_statement_reads_added_lines_only() -> None:
         "removed_line = 1", section("a.py").replace("-old", "-removed_line = 1")
     )
     assert not solution_in_statement("+++ b/a.py", section("a.py", "short"))
+
+
+@given(st.sets(st.text("ab", min_size=8, max_size=12), max_size=8), st.text("ab", max_size=60))
+def test_the_search_finds_what_a_plain_search_finds(needles: set[str], text: str) -> None:
+    assert _found(needles, text) == {needle for needle in needles if needle in text}
+
+
+def test_a_line_inside_another_line_is_found() -> None:
+    patch = section("a.py", "\n+".join(["return abcdefgh(1)", "abcdefgh(1)", "not in there"]))
+    assert solution_in_statement("so return abcdefgh(1) then", patch)
 
 
 STATEMENTS: dict[str, Callable[[int], str]] = {
