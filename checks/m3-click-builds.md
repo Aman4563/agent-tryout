@@ -73,14 +73,34 @@ The 23 commits need 12 images.
 
 ## click is not in the image
 
-- `import click` fails in the image alone, and no file of click's is in it. A test in the workspace
-  imports `/workspace/src/click`, and a change there changes its result.
+- `import click` fails in the image alone, with the recipe's own import path as well. The workspace
+  folder is empty in the image. A test in the workspace imports `/workspace/src/click`, and a change
+  there changes its result.
 - The image does hold click's name and version, in a `click-<version>.dist-info/METADATA` of
   three lines written from the commit's `pyproject.toml`. Since July 2026 `tests/test_deprecations.py`
   reads the installed version while it loads. Without it, pytest stops before the first test at the
   base commits of 6 pull requests: 3769, 3781, 3818, 3858, 3896 and 3929.
-- The check for the target package looks for anything Python can import under that name, for its
-  source in any folder, for wheels and for the file list of an installed package.
+- The check for the target package asks three times whether Python finds `click`: the environment's
+  Python by itself, the same with the recipe's import path, and the base image's Python. It then
+  searches the whole image by name: `click.py`, Python or compiled files in any folder called
+  `click`, click's wheels and source archives, and anything but `METADATA` in its dist-info folder.
+  It goes by names: source kept under another name would not be found.
+
+## What the workspace can and cannot change
+
+The agent and the tests get the same environment, so plain `pytest` and the recipe's
+`python -m pytest` agree.
+
+- A file in the workspace's root, such as `pytest.py` or `token.py`, does not take the place of a
+  module of pytest or Python (`PYTHONSAFEPATH`), and a dist-info folder in `src/` cannot add a pytest
+  plugin (`PYTEST_DISABLE_PLUGIN_AUTOLOAD`). No outcome at the five commits changed with the two.
+- A new file directly in `src/` still can: `src/` has to be on the import path, ahead of the installed
+  packages. The recipe lists everything in `src/` but `src/click/` as tampering, and so the
+  configuration files that would override `pyproject.toml`. None of the 23 fixes touches one of these.
+- **Known limit:** the code under test runs in the tests' own process. It can write a complete JUnit
+  file and end the process with code 0, and that run looks like any other. A run that ends early with
+  code 0 looks usable too, but lacks the tests it did not reach. So a judgment must ask for exact
+  test ids, take a missing one as not passed, and apply the tampering rules.
 
 ## Two faults of the first build
 
