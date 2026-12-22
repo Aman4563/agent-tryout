@@ -55,18 +55,36 @@ class OutputCapped(CollectError):
 
 
 class UnsafeTreeError(ValueError):
-    """A collected tree holds something the host refuses to extract."""
+    """A collected tree holds something the host refuses to extract. The message may quote
+    agent-chosen names; ``code`` is a fixed word, the only part a void reason may carry."""
+
+    def __init__(self, message: str, code: str = "unsafe_tree") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class SecretInTreeError(UnsafeTreeError):
     """A changed file holds a credential (in its bytes, name or link target). The run is
-    void: a binary patch would carry the secret past redaction. Never names the value."""
+    void: a binary patch would carry the secret past redaction. Never names the value; the
+    message names paths, ``kinds`` and ``id_kinds`` count the finding kinds (new secrets and
+    new identifiers), the only part a void reason may carry."""
+
+    def __init__(
+        self, message: str, kinds: Counter[str], id_kinds: Counter[str] | None = None
+    ) -> None:
+        super().__init__(message, "secret_in_diff")
+        self.kinds = kinds
+        self.id_kinds = id_kinds or Counter()
 
 
 class AccountIdInTreeError(UnsafeTreeError):
     """A changed file holds an account identifier the base did not (in its bytes, name or
     link target). The run is void and has no diff: redacting it would break the patch. The
-    message gives kinds and counts only, never a path or the value."""
+    message gives kinds and counts only (``id_kinds``), never a path or the value."""
+
+    def __init__(self, message: str, id_kinds: Counter[str]) -> None:
+        super().__init__(message, ACCOUNT_ID_IN_DIFF)
+        self.id_kinds = id_kinds
 
 
 ACCOUNT_ID_IN_DIFF = "account_id_in_diff"
@@ -192,30 +210,38 @@ def _check_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
     for member in tar:
         members.append(member)
         if len(members) > config.MAX_TREE_MEMBERS:
-            raise UnsafeTreeError(f"tree has more than {config.MAX_TREE_MEMBERS} members")
+            raise UnsafeTreeError(
+                f"tree has more than {config.MAX_TREE_MEMBERS} members", "too_many_members"
+            )
         total += max(member.size, 0)
         if total > config.MAX_TREE_BYTES:
-            raise UnsafeTreeError(f"tree exceeds {config.MAX_TREE_BYTES} bytes")
+            raise UnsafeTreeError(f"tree exceeds {config.MAX_TREE_BYTES} bytes", "tree_too_large")
         path = PurePosixPath(member.name)
         if path.is_absolute() or ".." in path.parts:
-            raise UnsafeTreeError(f"member path escapes the tree: {member.name!r}")
+            raise UnsafeTreeError(f"member path escapes the tree: {member.name!r}", "path_escapes")
         if any(is_git_metadata_name(part) for part in path.parts):
-            raise UnsafeTreeError(f"tree holds git metadata: {member.name!r}")
+            raise UnsafeTreeError(f"tree holds git metadata: {member.name!r}", "git_metadata")
         # A case-insensitive host filesystem (APFS) would merge these and corrupt the diff.
         normal = posixpath.normpath(member.name)
         earlier = seen.setdefault(_collision_key(member.name), normal)
         if earlier != normal:
-            raise UnsafeTreeError(f"paths collide on this host: {earlier!r} and {normal!r}")
+            raise UnsafeTreeError(
+                f"paths collide on this host: {earlier!r} and {normal!r}", "path_collision"
+            )
         if member.issym() or member.islnk():
             target = member.linkname
             base = posixpath.dirname(member.name) if member.issym() else ""
             resolved = posixpath.normpath(posixpath.join(base, target))
             if posixpath.isabs(target) or resolved == ".." or resolved.startswith("../"):
-                raise UnsafeTreeError(f"link points outside the tree: {member.name!r}")
+                raise UnsafeTreeError(
+                    f"link points outside the tree: {member.name!r}", "link_escapes"
+                )
             if any(is_git_metadata_name(part) for part in PurePosixPath(resolved).parts):
-                raise UnsafeTreeError(f"link points at git metadata: {member.name!r}")
+                raise UnsafeTreeError(
+                    f"link points at git metadata: {member.name!r}", "link_to_git_metadata"
+                )
         elif not (member.isfile() or member.isdir()):
-            raise UnsafeTreeError(f"unsupported member type: {member.name!r}")
+            raise UnsafeTreeError(f"unsupported member type: {member.name!r}", "unsupported_member")
     return members
 
 
@@ -238,9 +264,9 @@ def extract_tree(source: Path | bytes, dest: Path) -> None:
             members = _check_members(tar)
             tar.extractall(dest, members=members, filter="data")
     except tarfile.FilterError as exc:
-        raise UnsafeTreeError(f"tar filter refused a member: {exc}") from exc
+        raise UnsafeTreeError(f"tar filter refused a member: {exc}", "filter_refused") from exc
     except tarfile.TarError as exc:
-        raise UnsafeTreeError(f"unreadable tree archive: {exc}") from exc
+        raise UnsafeTreeError(f"unreadable tree archive: {exc}", "unreadable_archive") from exc
 
 
 class HostGit:
@@ -362,6 +388,7 @@ def _scan_changed(
     secrets: Sequence[bytes],
     ids: Sequence[bytes],
     deadline: float | None = None,
+    untrusted: Sequence[bytes] = (),
 ) -> None:
     """Void the diff if an added or modified file holds a secret or a new account identifier.
 
@@ -371,10 +398,12 @@ def _scan_changed(
     (0 for a new file). An existing fixture plus an unrelated edit, or the fixture moved to
     another line, stays a valid run; a replaced or duplicated value voids it. Account
     identifiers (``ids``) compare the same way, case-folded, so one the public base already
-    held is not new: the diff can then carry it only as base content.
+    held is not new: the diff can then carry it only as base content. Secrets read back after
+    the run (``untrusted``) always void, as known forms do.
     """
-    from tryout.secrets.redact import ID_KINDS, scan_tree
+    from tryout.secrets.redact import ID_KINDS, READBACK_KINDS, scan_tree
 
+    secret_kinds = _KNOWN_SECRET_KINDS | READBACK_KINDS
     listed = git.run("diff", "--cached", "--name-only", "-z", "--no-renames", "--diff-filter=d")
     changed = [os.fsdecode(raw) for raw in filter(None, listed.split(b"\0"))]
     if not changed:
@@ -383,16 +412,28 @@ def _scan_changed(
     scan_dir.mkdir()
     base_dir.mkdir()
     _copy_changed(tree, scan_dir, changed)
-    final = scan_tree(scan_dir, list(secrets), ids=list(ids), deadline=deadline)
+
+    def scan(root: Path) -> list[Finding]:
+        return scan_tree(
+            root, list(secrets), ids=list(ids), untrusted=list(untrusted), deadline=deadline
+        )
+
+    final = scan(scan_dir)
     if not final:
         return
     _copy_base(git, base_dir, set(changed))
-    base = scan_tree(base_dir, list(secrets), ids=list(ids), deadline=deadline)
-    always = [f for f in final if f.kind in _KNOWN_SECRET_KINDS]
+    base = scan(base_dir)
+    always = [f for f in final if f.kind in secret_kinds]
     # Pattern hits compare by value (path, kind, hash of the matched text), as multisets and
     # without line numbers: a moved fixture is fine, a replaced or duplicated value is not.
-    added = _new_values(base, final, None, exclude=_KNOWN_SECRET_KINDS | ID_KINDS)
+    added = _new_values(base, final, None, exclude=secret_kinds | ID_KINDS)
     new_ids = _new_values(base, final, ID_KINDS)
+    kinds: Counter[str] = Counter(f.kind for f in always)
+    for (_, kind, _), n in added:
+        kinds[kind] += n
+    counts: Counter[str] = Counter()
+    for (_, kind, _), n in new_ids:
+        counts[kind] += n
     reasons: list[str] = []
     if always or added:
         shown = [f"{f.path}:{f.line}:{f.kind}" for f in always]
@@ -400,14 +441,12 @@ def _scan_changed(
         more = f" (+{len(shown) - 10} more)" if len(shown) > 10 else ""
         reasons.append(f"changed files hold a secret: {', '.join(shown[:10])}{more}")
     if new_ids:
-        counts: Counter[str] = Counter()
-        for (_, kind, _), n in new_ids:
-            counts[kind] += n
         tally = ", ".join(f"{kind} x{n}" for kind, n in sorted(counts.items()))
         reasons.append(f"{ACCOUNT_ID_IN_DIFF}: changed files hold an account identifier ({tally})")
+    if always or added:
+        raise SecretInTreeError("; ".join(reasons), kinds, counts)
     if reasons:
-        error = SecretInTreeError if always or added else AccountIdInTreeError
-        raise error("; ".join(reasons))
+        raise AccountIdInTreeError("; ".join(reasons), counts)
 
 
 def diff_trees(
@@ -416,6 +455,7 @@ def diff_trees(
     *,
     secrets: Sequence[bytes],
     ids: Sequence[bytes],
+    untrusted: Sequence[bytes] = (),
     deadline: float | None = None,
 ) -> str:
     """``git diff --cached --binary`` from the base tree to the final tree, built on the host.
@@ -424,7 +464,8 @@ def diff_trees(
     ``secrets`` (every form the redactor knows), account identifiers (``ids``, the same forms,
     any case) and token patterns: ``git diff --binary`` base85-encodes binaries, so redacting
     the diff text afterwards cannot work. Patterns and identifiers count only where the agent
-    added them (see ``_scan_changed``). Both keywords are required, so no caller can forget.
+    added them (see ``_scan_changed``); secrets read back after the run (``untrusted``) count
+    anywhere. Both required keywords must be given, so no caller can forget.
 
     Raises UnsafeTreeError if either tree fails the member checks, SecretInTreeError if a
     changed file holds a secret (its message also names new identifiers, if any), and
@@ -446,7 +487,7 @@ def diff_trees(
         # reused inode) would look unchanged to the index's stat check.
         git.run("read-tree", "--empty")
         git.run("add", "-A", "-f")
-        _scan_changed(git, tree, Path(tmp), secrets, ids, deadline)
+        _scan_changed(git, tree, Path(tmp), secrets, ids, deadline, untrusted)
         diff = git.run("diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD")
     return diff.decode("utf-8", "surrogateescape")
 

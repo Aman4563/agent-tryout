@@ -13,6 +13,11 @@ with its base the way it compares token patterns.
 
 Every regex here runs over agent-written text, so each is linear in it (no pattern can be
 made to backtrack per start position), and redaction stops past a wall-clock deadline.
+
+Values derived from files the agent can write (the credential file read back after the run,
+the declared session files) are untrusted: allow-listed by field name, capped in number and
+length, never parsed as whitespace tokens, and matched one value at a time with ``str.find``,
+which is linear in the text whatever the value, never with a regex built from them.
 """
 
 from __future__ import annotations
@@ -27,14 +32,17 @@ import os
 import re
 import secrets as secrets_module
 import shutil
+import string
 import subprocess
 import tempfile
 import time
 import urllib.parse
-from collections.abc import Iterator, Sequence
+from bisect import bisect_right
+from collections import Counter
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, BinaryIO, NamedTuple
+from typing import Any, BinaryIO
 
 SECRET = "[REDACTED:secret]"  # noqa: S105 (a placeholder, not a password)
 PATTERN = "[REDACTED:pattern]"
@@ -155,6 +163,94 @@ def _secret_leaves(node: Any, fields: frozenset[str], *, inside: bool) -> Iterat
             yield from _secret_leaves(value, fields, inside=inside)
 
 
+# The credential file read back after the run is agent-writable: its secret values come only
+# from the CLI's listed field names, at most 8 new ones of 16-512 bytes each.
+MAX_READBACK_SECRETS = 8
+MIN_READBACK_SECRET_BYTES = 16
+MAX_READBACK_SECRET_BYTES = 512
+# Values read back are matched as their own kind: one that survives redaction keeps meta.json
+# only (it may be planted), while a surviving injected credential deletes the run.
+READBACK_KINDS = frozenset({"readback_secret", "name:readback_secret", "link:readback_secret"})
+
+
+@dataclass(frozen=True)
+class ReadBack:
+    """Secret values from a credential file read back after the run: the new ones (not already
+    known), the cap the file went over, if any (a description, never a value: then only
+    meta.json is kept), and how many values were ignored, by why (then the run is void)."""
+
+    values: list[bytes]
+    capped: str | None = None
+    rejected: dict[str, int] = field(default_factory=dict)
+
+
+def _unsafe_value(value: str) -> str | None:
+    """Why an agent-writable value cannot be matched safely, or None: whitespace (its exact
+    form could match a line redaction writes), or a piece of a placeholder (a bracket, part of
+    one, or the word "redacted" in any case: it could match text redaction itself writes)."""
+    if _WS.search(value):
+        return "whitespace"
+    if _placeholder_piece(value) or "redacted" in value.lower():
+        return "placeholder"
+    return None
+
+
+def readback_secret_values(
+    blob: bytes, fields: frozenset[str], known: Sequence[bytes] = ()
+) -> ReadBack:
+    """The secret values of a credential file read back after the run, which the agent can
+    write: only string values of the listed ``fields`` (exact names, at any depth), never the
+    whole file and never its whitespace tokens. Values already ``known`` (the injected
+    credentials' values) are not new. A value under 16 bytes or one that cannot be matched
+    safely (``_unsafe_value``) is ignored and counted; more than 8 new values, a value over
+    512 bytes, or a file that is not JSON stops the read (``capped``)."""
+    seen = {value for value in known if value}
+    if not blob.strip() or blob in seen or blob.strip() in seen:
+        return ReadBack([])
+    try:
+        doc: Any = json.loads(blob)
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return ReadBack([], "the file is not a JSON credential file")
+    values: list[bytes] = []
+    rejected: Counter[str] = Counter()
+
+    def take(leaf: str) -> str | None:
+        raw = leaf.encode(_ENC, _ERRORS)
+        if raw in seen:
+            return None
+        seen.add(raw)
+        if len(raw) > MAX_READBACK_SECRET_BYTES:
+            return f"a secret value over {MAX_READBACK_SECRET_BYTES} bytes"
+        why = "length" if len(raw) < MIN_READBACK_SECRET_BYTES else _unsafe_value(leaf)
+        if why is not None:
+            rejected[why] += 1
+            return None
+        if len(values) >= MAX_READBACK_SECRETS:
+            return f"more than {MAX_READBACK_SECRETS} new secret values"
+        values.append(raw)
+        return None
+
+    stack: list[Any] = [doc]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            pairs: list[tuple[object, Any]] = list(node.items())
+        elif isinstance(node, list):
+            pairs = [(None, item) for item in node]
+        else:
+            continue
+        children: list[Any] = []
+        for key, value in pairs:
+            if isinstance(key, str) and key in fields:
+                for leaf in value if isinstance(value, list) else [value]:
+                    if isinstance(leaf, str) and leaf and (cap := take(leaf)) is not None:
+                        return ReadBack(values, cap, dict(rejected))
+            if isinstance(value, (dict, list)):
+                children.append(value)
+        stack.extend(reversed(children))
+    return ReadBack(values, None, dict(rejected))
+
+
 # Field names (lower-cased, without "_", "-", "." or spaces; a plural "s" ignored) whose values
 # are account identifiers: <prefix><suffix>, any name ending in email or emailaddress, and a
 # bare id, uuid or guid under an account-like parent ("oauthAccount": {"uuid": ...}).
@@ -208,12 +304,21 @@ class _Collector:
     """Unique identifiers in the order found (the first spelling of each, compared ignoring
     case), within the caps; ``writable`` marks values from agent-writable files."""
 
-    def __init__(self) -> None:
+    def __init__(self, deadline: float | None = None) -> None:
         self.values: dict[str, str] = {}
         self.size = 0
         self.writable = False
         self.from_writable = 0
         self.rejected: set[str] = set()
+        self.deadline = deadline
+        self.ticks = 0
+
+    def tick(self) -> None:
+        """Called per JSON node and per line read: past the deadline, RedactionBudgetError."""
+        self.ticks += 1
+        due = self.ticks % 256 == 1 and self.deadline is not None
+        if due and time.monotonic() > (self.deadline or 0.0):
+            raise RedactionBudgetError("the account identifier harvest went over the budget")
 
     def add(self, value: str) -> None:
         key = value.lower()
@@ -287,6 +392,7 @@ def _walk_ids(doc: Any, out: _Collector, *, credential: bool, claims: bool = Fal
     every email-shaped value is the account's too, and so are a JWT's identity claims."""
     stack: list[tuple[Any, str]] = [(doc, "")]
     while stack:
+        out.tick()
         node, parent = stack.pop()
         if isinstance(node, dict):
             pairs = [(_norm_key(str(key)), value) for key, value in node.items()]
@@ -309,7 +415,7 @@ def _walk_ids(doc: Any, out: _Collector, *, credential: bool, claims: bool = Fal
                     _walk_ids(_jwt_claims(text), out, credential=True, claims=True)
 
 
-def _json_docs(data: bytes) -> tuple[list[Any], list[bytes]]:
+def _json_docs(data: bytes, tick: Callable[[], None]) -> tuple[list[Any], list[bytes]]:
     """(parsed documents, other non-empty lines): the whole text as one JSON document, else
     each line that parses as one."""
     try:
@@ -319,6 +425,7 @@ def _json_docs(data: bytes) -> tuple[list[Any], list[bytes]]:
     docs: list[Any] = []
     rest: list[bytes] = []
     for line in data.splitlines():
+        tick()
         stripped = line.strip()
         if stripped[:1] in (b"{", b"["):
             try:
@@ -332,12 +439,13 @@ def _json_docs(data: bytes) -> tuple[list[Any], list[bytes]]:
 
 
 def _harvest_blob(blob: bytes, out: _Collector, *, credential: bool) -> None:
-    docs, rest = _json_docs(blob)
+    docs, rest = _json_docs(blob, out.tick)
     for doc in docs:
         _walk_ids(doc, out, credential=credential)
     if not credential:
         return
     for line in rest:
+        out.tick()
         text = line.decode(_ENC, _ERRORS)
         m = _ID_LINE.match(text)
         found = _id_value(m[2]) if m and _id_key(_norm_key(m[1]), "") else None
@@ -373,7 +481,11 @@ class AccountIdHarvest:
 
 
 def harvest_account_ids(
-    credentials: Sequence[bytes], files: Sequence[Path], *, read_back: Sequence[bytes] = ()
+    credentials: Sequence[bytes],
+    files: Sequence[Path],
+    *,
+    read_back: Sequence[bytes] = (),
+    deadline: float | None = None,
 ) -> AccountIdHarvest:
     """Account identifiers from the injected credential blobs and the credentials read back
     after the run (every form ``account_ids`` reads with ``credential``), then from ``files``,
@@ -384,8 +496,10 @@ def harvest_account_ids(
     ``MIN_ACCOUNT_ID_CHARS`` characters to ``MAX_ACCOUNT_ID_BYTES`` bytes, ``ACCOUNT_ID_BUDGET``
     bytes in all, and no file over ``MAX_ACCOUNT_ID_FILE_BYTES``. Past a cap the harvest stops
     and ``capped`` says which; the values taken until then are kept for redaction. A value
-    that could form part of a placeholder is refused and counted (``rejected``)."""
-    out = _Collector()
+    that could form part of a placeholder is refused and counted (``rejected``). The harvest
+    runs inside the redaction budget: past ``deadline``, RedactionBudgetError."""
+    out = _Collector(deadline)
+    out.tick()
     try:
         for blob in credentials:
             if blob:
@@ -425,10 +539,21 @@ def _base64_forms(raw: bytes) -> set[str]:
 _SEP = r"\s{0,4}"  # a tolerated gap between characters: line wraps, CRLF, indentation
 _TOLERANT_MAX = 1024  # longer forms (whole credential files) are matched exactly
 _PREFIX = 24  # a truncated token still leaks: match the first 24 characters of a leaf value
-_STREAM_CHUNK = 4 << 20
+# Text is matched one window at a time, and the deadline is checked before every matcher on
+# every window, so no window can run far past it: at most _WINDOW characters, the held tail
+# included. _STREAM_CHUNK is one read (tests make it small to exercise the cuts).
+_WINDOW = 256 << 10
+_STREAM_CHUNK = 240 << 10
 _HOLD_SLACK = 4096  # extra look-ahead kept unemitted while streaming, for token patterns
-_CUT_SLACK = 16  # keep a lookbehind (``Bearer``) on the same side of a cut as its match
 _WS = re.compile(r"\s+")
+_LONG_WS = re.compile(r"\s{5,}")  # more whitespace than a tolerated gap
+_GAP = "￿"  # stands for a long whitespace run in a squeezed window: no form crosses it
+_FOLD = str.maketrans(string.ascii_uppercase, string.ascii_lowercase)  # keeps every length
+_DIGITS = frozenset(string.digits)
+_DIGIT_RUN = re.compile(r"[0-9]*")
+# An untrusted value (an account identifier, a secret read back after the run) longer than
+# this is matched as given only: no encodings, gaps or prefix.
+_TOLERANT_VALUE_MAX = 128
 
 
 def _leaf_like(text: str) -> bool:
@@ -459,22 +584,156 @@ def _alternation(exact: set[str], tolerant: set[str]) -> re.Pattern[str] | None:
     return re.compile("|".join(rx for _, rx in pieces)) if pieces else None
 
 
-class _IdMatcher(NamedTuple):
-    """One account identifier: a pattern over its own forms only, the needles of a cheap
-    case-insensitive presence test, and how far a streaming cut must look ahead."""
-
-    pattern: re.Pattern[str]
-    needles: tuple[str, ...]
-    hold: int
+Span = tuple[int, int, int]  # (start, end, rank): see Redactor
 
 
-def _id_matchers(ids: Sequence[bytes]) -> list[_IdMatcher]:
+def _merge(found: list[Span]) -> list[Span]:
+    """Overlapping spans merged into one, with the best (lowest) rank of its parts."""
+    merged: list[Span] = []
+    for start, end, rank in sorted(found):
+        if merged and start < merged[-1][1]:
+            first, last, best = merged[-1]
+            merged[-1] = (first, max(last, end), min(best, rank))
+        else:
+            merged.append((start, end, rank))
+    return merged
+
+
+class _View:
+    """One window as the value matchers read it: as given or ASCII case-folded, and squeezed
+    (whitespace runs of up to 4 characters removed, a longer run replaced by one ``_GAP``), so
+    a form with gaps of up to 4 whitespace characters is found by ``str.find`` in the squeezed
+    text and mapped back. ``str.find`` is linear in the text whatever the form, so no planted
+    value can make a window cost more than one pass per form."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self._folded: str | None = None
+        self._squeezed: dict[bool, str] = {}
+        self._gaps: list[int] | None = None
+        self._shifts: list[int] = []
+
+    def plain(self, fold: bool) -> str:
+        if not fold:
+            return self.text
+        if self._folded is None:
+            self._folded = self.text.translate(_FOLD)
+        return self._folded
+
+    def squeezed(self, fold: bool) -> str:
+        if fold not in self._squeezed:
+            self._squeezed[fold] = _WS.sub("", _LONG_WS.sub(_GAP, self.plain(fold)))
+        return self._squeezed[fold]
+
+    def span(self, start: int, end: int) -> tuple[int, int]:
+        """The window's span of the squeezed span [start, end)."""
+        if self._gaps is None:
+            gaps: list[int] = []
+            removed = 0
+            for m in _WS.finditer(self.text):
+                size = m.end() - m.start()
+                kept = 1 if size >= 5 else 0
+                gaps.append(m.start() - removed + kept)
+                removed += size - kept
+                self._shifts.append(removed)
+            self._gaps = gaps
+        return self._at(start), self._at(end - 1) + 1
+
+    def _at(self, index: int) -> int:
+        assert self._gaps is not None
+        run = bisect_right(self._gaps, index) - 1
+        return index + (self._shifts[run] if run >= 0 else 0)
+
+
+def _find_all(text: str, needle: str, digits: bool = False) -> Iterator[tuple[int, int]]:
+    """Non-overlapping occurrences of ``needle``, left to right, in one ``str.find`` pass. With
+    ``digits``, only whole numbers: an occurrence inside a longer run of digits is skipped
+    with the whole run (any other occurrence in it has a digit beside it too)."""
+    at = text.find(needle)
+    while at >= 0:
+        end = at + len(needle)
+        if digits and ((at and text[at - 1] in _DIGITS) or text[end : end + 1] in _DIGITS):
+            run = _DIGIT_RUN.match(text, end)
+            end = run.end() if run else end
+        else:
+            yield at, end
+        at = text.find(needle, end)
+
+
+@dataclass(frozen=True)
+class _ValueMatcher:
+    """One untrusted value (an account identifier, a secret read back after the run, or a
+    value the scrub redacts): its forms, found with ``str.find``, never a regex built from
+    the value, so matching it is linear in the window whatever the value is.
+
+    ``exact`` forms are found in the window as given; ``tolerant`` forms (each with its rank)
+    in the squeezed window, so with gaps; ``probes`` are the shortest of those, one of which
+    is in any match (if none is in the window, nothing is searched). ``fold`` ignores ASCII
+    case; ``digits`` matches whole numbers only. ``hold``: the longest span of a match."""
+
+    kind: str
+    rank: int
+    fold: bool
+    exact: tuple[str, ...]
+    tolerant: tuple[tuple[str, int], ...] = ()
+    probes: tuple[str, ...] = ()
+    digits: bool = False
+    hold: int = 0
+
+    def spans(self, view: _View) -> list[Span]:
+        found: list[Span] = []
+        text = view.plain(self.fold)
+        for needle in self.exact:
+            found += [(*span, self.rank) for span in _find_all(text, needle, self.digits)]
+        if self.tolerant:
+            squeezed = view.squeezed(self.fold)
+            if any(probe in squeezed for probe in self.probes):
+                for needle, rank in self.tolerant:
+                    for start, end in _find_all(squeezed, needle):
+                        found.append((*view.span(start, end), rank))
+        return _merge(found)
+
+
+def _value_matcher(text: str, kind: str, *, literal: bool = False) -> _ValueMatcher:
+    """The matcher of one value: an account identifier (``kind`` "account_id": ASCII case
+    ignored, an all-digit one as a whole number only, a UUID also without its dashes) or a
+    secret. ``literal`` values, and values over ``_TOLERANT_VALUE_MAX`` bytes, are matched as
+    given only; others in every form a known secret is (encodings, gaps, prefix)."""
+    fold = kind == "account_id"
+    rank, prefix_rank = (3, 3) if fold else (0, 2)
+
+    def folded(form: str) -> str:
+        return form.translate(_FOLD) if fold else form
+
+    if fold and text.isdigit():
+        return _ValueMatcher(kind, rank, False, (text,), digits=True, hold=len(text) + 2)
+    if literal or len(text.encode(_ENC, _ERRORS)) > _TOLERANT_VALUE_MAX:
+        return _ValueMatcher(kind, rank, fold, (folded(text),), hold=len(text))
+    variants = [text, text.lower()] if fold else [text]
+    if fold and _UUID.fullmatch(text):
+        variants += [text.replace("-", ""), text.replace("-", "").lower()]
+    exact: set[str] = set()
+    tolerant: dict[str, int] = {}
+    for variant in dict.fromkeys(variants):
+        more_exact, more_tolerant, prefixes = _forms(variant.encode(_ENC, _ERRORS))
+        exact |= {folded(form) for form in more_exact}
+        tolerant.update({folded(form): rank for form in more_tolerant})
+        for form in prefixes:
+            tolerant.setdefault(folded(form), prefix_rank)
+    exact -= set(tolerant)
+    probes: list[str] = []
+    for form in sorted(tolerant, key=lambda f: (len(f), f)):
+        if not any(probe in form for probe in probes):
+            probes.append(form)
+    hold = max([5 * len(f) for f in tolerant] + [len(f) for f in exact])
+    ordered = tuple(sorted(tolerant.items(), key=lambda item: (-len(item[0]), item[0])))
+    return _ValueMatcher(kind, rank, fold, tuple(sorted(exact)), ordered, tuple(probes), hold=hold)
+
+
+def _id_matchers(ids: Sequence[bytes]) -> list[_ValueMatcher]:
     """One matcher per identifier, never one alternation over all of them, so the cost stays
-    linear in the text times the (capped) number of identifiers. Each covers every form of
-    the value as given and lower-cased (a UUID also without its dashes), gaps allowed as for
-    secrets, ASCII case ignored; an all-digit value matches only literally and not inside a
-    longer number. Values under the floor or that could form part of a placeholder are
-    skipped, as the harvest does."""
+    linear in the text times the (capped) number of identifiers. Values under the floor or
+    that could form part of a placeholder are skipped, as the harvest does."""
     unique: dict[str, str] = {}
     for raw in ids:
         text = raw.decode(_ENC, _ERRORS).strip()
@@ -485,48 +744,40 @@ def _id_matchers(ids: Sequence[bytes]) -> list[_IdMatcher]:
         raise ValueError(f"at most {MAX_ACCOUNT_IDS} account identifiers can be matched")
     if any(len(v.encode(_ENC, _ERRORS)) > MAX_ACCOUNT_ID_BYTES for v in values):
         raise ValueError(f"an account identifier over {MAX_ACCOUNT_ID_BYTES} bytes")
-    matchers: list[_IdMatcher] = []
-    for text in sorted(values, key=lambda v: (-len(v), v)):  # a value inside another: later
-        if text.isdigit():
-            rx = re.compile(rf"(?<!\d){re.escape(text)}(?!\d)")
-            matchers.append(_IdMatcher(rx, (text,), len(text) + 2))
-            continue
-        pieces: dict[str, str] = {}
-        variants = [text, text.lower()]
-        if _UUID.fullmatch(text):
-            variants += [text.replace("-", ""), text.replace("-", "").lower()]
-        for variant in dict.fromkeys(variants):
-            exact, tolerant, prefixes = _forms(variant.encode(_ENC, _ERRORS))
-            pieces.update({f: re.escape(f) for f in exact if f not in pieces})
-            pieces.update({f: _SEP.join(map(re.escape, f)) for f in tolerant | prefixes})
-        ordered = sorted(pieces, key=lambda f: (-len(f), f))
-        rx = re.compile("|".join(dict.fromkeys(pieces[f] for f in ordered)), re.I | re.ASCII)
-        needles: list[str] = []
-        for form in sorted({_WS.sub("", f).lower() for f in pieces}, key=len):
-            if not any(needle in form for needle in needles):
-                needles.append(form)
-        matchers.append(_IdMatcher(rx, tuple(needles), 5 * max(map(len, pieces))))
-    return matchers
+    return [_value_matcher(text, "account_id") for text in values]
+
+
+def _untrusted_matchers(values: Sequence[bytes]) -> list[_ValueMatcher]:
+    """One matcher per secret read back after the run (``readback_secret_values`` vetted them;
+    the caps are checked again here, so no caller can pass more)."""
+    unique = list(dict.fromkeys(v for v in values if v))
+    if len(unique) > MAX_READBACK_SECRETS:
+        raise ValueError(f"at most {MAX_READBACK_SECRETS} read-back secrets can be matched")
+    if any(len(v) > MAX_READBACK_SECRET_BYTES for v in unique):
+        raise ValueError(f"a read-back secret over {MAX_READBACK_SECRET_BYTES} bytes")
+    return [_value_matcher(v.decode(_ENC, _ERRORS), "readback_secret") for v in unique]
 
 
 class Redactor:
     """Replaces every known secret form, token patterns and account IDs.
 
-    Redaction and scanning share one matcher. Files are processed in bounded segments,
-    cut only where no match crosses, so a stream is never read whole.
+    Redaction and scanning share one matcher. Files are processed in windows of at most
+    ``_WINDOW`` characters, cut only where no match crosses, so a stream is never read whole.
 
+    ``secrets`` are trusted (the injected credentials): every form, one regex alternation.
     ``patterns=False`` handles the known secret forms only (no token patterns, no IDs);
-    ``literal=True`` takes each value as one exact string, with no encodings, gaps or prefix.
-    ``ids`` are account identifiers (at most ``MAX_ACCOUNT_IDS``, each at most
-    ``MAX_ACCOUNT_ID_BYTES``): matched in every form a secret is, ignoring ASCII case (an
-    all-digit one only as a whole number), one pattern per identifier, and replaced with
-    ``[REDACTED:account_id]``, whatever ``patterns`` is.
+    ``literal=True`` takes each value as one exact string, with no encodings, gaps or prefix,
+    found by ``str.find`` (the scrub's values come from agent-written text). ``ids`` are
+    account identifiers (at most ``MAX_ACCOUNT_IDS``, each at most ``MAX_ACCOUNT_ID_BYTES``),
+    replaced with ``[REDACTED:account_id]`` whatever ``patterns`` is; ``untrusted`` are secrets
+    read back after the run (at most ``MAX_READBACK_SECRETS``), found as kind
+    ``readback_secret``. Both are matched per value with ``str.find`` (``_ValueMatcher``).
 
     Every matcher runs on the original text; overlapping matches are merged and replaced once,
     ranked whole known form, token pattern, known prefix, account identifier (the first gives
     the placeholder). So no match can cut another open and leave a fragment of it, whatever
-    values an agent planted. ``deadline`` (``time.monotonic()``) stops streaming work past it
-    with RedactionBudgetError.
+    values an agent planted. ``deadline`` (``time.monotonic()``) is checked while building
+    and before every matcher on every window: past it, RedactionBudgetError.
     """
 
     def __init__(
@@ -537,16 +788,22 @@ class Redactor:
         placeholder: str = SECRET,
         literal: bool = False,
         ids: Sequence[bytes] = (),
+        untrusted: Sequence[bytes] = (),
         deadline: float | None = None,
     ) -> None:
+        self.deadline = deadline
+        self.check_deadline()
         exact: set[str] = set()
         tolerant: set[str] = set()
         prefixes: set[str] = set()
-        for secret in secrets:
+        values: list[_ValueMatcher] = []
+        for secret in dict.fromkeys(secrets):
             if not secret:
                 continue
             if literal:
-                exact.add(secret.decode(_ENC, _ERRORS))
+                if len(values) % 256 == 255:
+                    self.check_deadline()
+                values.append(_value_matcher(secret.decode(_ENC, _ERRORS), "secret", literal=True))
                 continue
             more_exact, more_tolerant, more_prefixes = _forms(secret)
             exact |= more_exact
@@ -556,7 +813,6 @@ class Redactor:
         prefixes -= exact | tolerant
         self._patterns = patterns
         self._placeholder = placeholder
-        self.deadline = deadline
         # Placeholders by rank: a merged span takes the first. A truncated token that still
         # matches a pattern is replaced whole, never cut after its first 24 characters.
         self._fill = (placeholder, PATTERN, placeholder, ACCOUNT_ID)
@@ -565,58 +821,54 @@ class Redactor:
         self._secrets = _alternation(exact, tolerant | prefixes)
         self._exact = sorted(exact, key=len)
         self._needles = sorted(tolerant | prefixes, key=len)
+        self.check_deadline()
         self._id_matchers = _id_matchers(ids)
+        self._untrusted = _untrusted_matchers(untrusted)
+        self._values = [*values, *self._untrusted, *self._id_matchers]
+        self.check_deadline()
         longest = max(
             [5 * len(f) for f in tolerant | prefixes]
             + [len(f) for f in exact]
-            + [m.hold for m in self._id_matchers]
+            + [m.hold for m in self._values]
             + [0]
         )
         self.hold = longest + _HOLD_SLACK
 
-    def _may_hold_secret(self, text: str) -> bool:
+    def _may_hold_secret(self, view: _View) -> bool:
         """A cheap superset test before the gap-tolerant alternation runs."""
         if self._secrets is None:
             return False
-        if any(form in text for form in self._exact):
+        if any(form in view.text for form in self._exact):
             return True
-        squeezed = _WS.sub("", text)
+        squeezed = view.squeezed(False)
         return any(form in squeezed for form in self._needles)
-
-    def _ids_in(self, text: str) -> list[_IdMatcher]:
-        """The identifiers that may be in ``text``: the same superset test, ignoring case."""
-        if not self._id_matchers:
-            return []
-        squeezed = _WS.sub("", text).lower()
-        return [m for m in self._id_matchers if any(n in squeezed for n in m.needles)]
 
     def check_deadline(self) -> None:
         if self.deadline is not None and time.monotonic() > self.deadline:
             raise RedactionBudgetError("redaction and scanning went over their time budget")
 
-    def _spans(self, s: str) -> list[tuple[int, int, int]]:
+    def _spans(self, s: str) -> list[Span]:
         """(start, end, rank) of every match in ``s``, overlaps merged (rank: see __init__)."""
-        found: list[tuple[int, int, int]] = []
-        held = self._secrets is not None and self._may_hold_secret(s)
+        found: list[Span] = []
+        view = _View(s)
+        self.check_deadline()
+        held = self._secrets is not None and self._may_hold_secret(view)
         if held and self._full is not None:
+            self.check_deadline()
             found += [(m.start(), m.end(), 0) for m in self._full.finditer(s)]
         if self._patterns:
             for pattern in _PATTERNS.values():
+                self.check_deadline()
                 found += [(*_token_span(m), 1) for m in pattern.finditer(s)]
         if held and self._prefix is not None:
+            self.check_deadline()
             found += [(m.start(), m.end(), 2) for m in self._prefix.finditer(s)]
         # A JWT or Bearer value whose payload carries the account's email base64-encoded is
         # one span with it, replaced whole as a token, never cut open at the email.
-        for matcher in self._ids_in(s):
-            found += [(m.start(), m.end(), 3) for m in matcher.pattern.finditer(s)]
-        merged: list[tuple[int, int, int]] = []
-        for start, end, rank in sorted(found):
-            if merged and start < merged[-1][1]:
-                first, last, best = merged[-1]
-                merged[-1] = (first, max(last, end), min(best, rank))
-            else:
-                merged.append((start, end, rank))
-        return merged
+        for matcher in self._values:
+            self.check_deadline()
+            found += matcher.spans(view)
+        return _merge(found)
 
     def redact_text(self, s: str) -> tuple[str, int]:
         spans = self._spans(s)
@@ -630,6 +882,7 @@ class Redactor:
             parts.append(s[last:])
             s = "".join(parts)
         if self._patterns:
+            self.check_deadline()
             s, n = _ID_ESCAPED.subn(lambda m: m.group(1) + '\\"' + ID + '\\"', s)
             total += n
             s, n = _ID_PLAIN.subn(lambda m: m.group(1) + '"' + ID + '"', s)
@@ -637,53 +890,83 @@ class Redactor:
         return s, total
 
     def matches(self, text: str) -> Iterator[tuple[str, int, str]]:
-        """(kind, offset, matched text) of every secret form and token pattern in ``text``.
-        Callers keep only a hash of the matched text (see ``Finding.fingerprint``)."""
-        if self._secrets is not None and self._may_hold_secret(text):
+        """(kind, offset, matched text) of every secret form, read-back secret, account
+        identifier and token pattern in ``text``. Callers keep only a hash of the matched
+        text (see ``Finding.fingerprint``)."""
+        view = _View(text)
+        self.check_deadline()
+        if self._secrets is not None and self._may_hold_secret(view):
+            self.check_deadline()
             for m in self._secrets.finditer(text):
                 yield "secret", m.start(), m.group(0)
-        for matcher in self._ids_in(text):
-            for m in matcher.pattern.finditer(text):
-                yield "account_id", m.start(), m.group(0)
+        for matcher in self._values:
+            self.check_deadline()
+            for start, end, _ in matcher.spans(view):
+                yield matcher.kind, start, text[start:end]
         if self._patterns:
             for name, pattern in _PATTERNS.items():
+                self.check_deadline()
                 for m in pattern.finditer(text):
                     start, end = _token_span(m)
                     yield f"pattern:{name}", start, text[start:end]
 
     def find_secret(self, text: str) -> bool:
-        return any(kind == "secret" for kind, _, _ in self.matches(text))
+        return any(kind in ("secret", "readback_secret") for kind, _, _ in self.matches(text))
 
-    def _regexes(self) -> list[re.Pattern[str]]:
-        found = [*_PATTERNS.values(), _ID_ESCAPED, _ID_PLAIN] if self._patterns else []
-        known = [self._secrets] if self._secrets is not None else []
-        return [*known, *(m.pattern for m in self._id_matchers), *found]
+    def _cut_spans(self, s: str) -> tuple[list[tuple[int, int]], list[tuple[int, int]]]:
+        """(bounded, unbounded) spans in ``s`` a streaming cut must not fall inside. Bounded:
+        known forms and untrusted values (no longer than ``hold``). Unbounded: token patterns
+        with their context (a Bearer value with its "Bearer", a JWT with the word it is glued
+        to) and identifier fields with their key, which a cut would hide from the match."""
+        view = _View(s)
+        self.check_deadline()
+        bounded: list[tuple[int, int]] = []
+        if self._secrets is not None and self._may_hold_secret(view):
+            self.check_deadline()
+            bounded += [m.span() for m in self._secrets.finditer(s)]
+        for matcher in self._values:
+            self.check_deadline()
+            bounded += [(start, end) for start, end, _ in matcher.spans(view)]
+        unbounded: list[tuple[int, int]] = []
+        if self._patterns:
+            for name, pattern in _PATTERNS.items():
+                self.check_deadline()
+                context = len("Bearer") if name == "bearer" else 0
+                unbounded += [(max(m.start() - context, 0), m.end()) for m in pattern.finditer(s)]
+            for rx in (_ID_ESCAPED, _ID_PLAIN):
+                self.check_deadline()
+                unbounded += [m.span() for m in rx.finditer(s)]
+        return bounded, unbounded
 
     def _safe_cut(self, text: str, cut: int) -> int:
-        """Move ``cut`` left until no match (or its lookbehind) crosses it."""
-        floor = max(0, cut - self.hold)
-        for _ in range(64):
-            starts = [
-                m.start() - _CUT_SLACK
-                for rx in self._regexes()
-                for m in rx.finditer(text, floor)
-                if m.start() - _CUT_SLACK < cut < m.end()
-            ]
-            if not starts:
-                return cut
-            moved = max(min(starts), floor)
-            if moved <= floor:
-                return cut  # a single match longer than the window: emit as is
-            cut = moved
-        return cut
+        """The cut point at or before ``cut``, after ``cut - hold``, that no match crosses.
+
+        Matches are taken whole from ``2 * hold`` before ``cut`` and merged where they
+        overlap, so a chain of matches is never cut open: the cut moves to the start of the
+        merged span holding it. A token pattern longer than the window may still be cut, but
+        never inside a known form or an untrusted value. If even that cannot be done (a chain
+        of planted values longer than the window), RedactionWindowError."""
+        floor = cut - self.hold
+        base = max(0, floor - self.hold)
+        bounded, unbounded = self._cut_spans(text[base:])
+        for spans in (bounded + unbounded, bounded):
+            at = cut - base
+            for start, end, _ in _merge([(s, e, 0) for s, e in spans]):
+                if start < at < end:
+                    at = start
+                    break
+            if at + base > floor:
+                return at + base
+        raise RedactionWindowError("a chain of matches is longer than the streaming window")
 
     def segments(self, source: BinaryIO) -> Iterator[str]:
-        """Decode ``source`` in bounded reads and yield pieces no match crosses."""
+        """Decode ``source`` in bounded reads and yield windows no match crosses."""
         decoder = codecs.getincrementaldecoder(_ENC)(errors=_ERRORS)
+        size = min(_STREAM_CHUNK, max(_WINDOW - 2 * self.hold, 4096))
         buf = ""
         while True:
             self.check_deadline()
-            data = source.read(_STREAM_CHUNK)
+            data = source.read(size)
             buf += decoder.decode(data, final=not data)
             if not data:
                 if buf:
@@ -719,8 +1002,29 @@ class Redactor:
         return sum(self.redact_file(path) for path in _files(root) if path not in skip)
 
 
-class RedactionBudgetError(RuntimeError):
+class RedactionLimitError(RuntimeError):
+    """Redaction could not be shown complete within a fixed limit; the caller keeps meta.json
+    only, with ``code`` (a fixed reason code, never agent text)."""
+
+    code = "redaction_limit"
+
+
+class RedactionBudgetError(RedactionLimitError):
     """Redaction and scanning went over their time budget (the caller keeps meta.json only)."""
+
+    code = "redaction_budget_exceeded"
+
+
+class RedactionWindowError(RedactionLimitError):
+    """No streaming cut was safe: a chain of overlapping matches longer than the window."""
+
+    code = "redaction_window_exceeded"
+
+
+class ScrubCapError(RedactionLimitError):
+    """The scrub or a scan went over a cap (values to redact, hits to keep)."""
+
+    code = "scrub_capped"
 
 
 def _token_span(m: re.Match[str]) -> tuple[int, int]:
@@ -767,19 +1071,44 @@ class _Hit:
 
 
 def scan_tree(
-    root: Path, secrets: list[bytes], *, ids: Sequence[bytes] = (), deadline: float | None = None
+    root: Path,
+    secrets: list[bytes],
+    *,
+    ids: Sequence[bytes] = (),
+    untrusted: Sequence[bytes] = (),
+    deadline: float | None = None,
 ) -> list[Finding]:
-    """Secret forms, account identifiers (``ids``) and token patterns in file contents
-    (streamed), names and link targets, merged with ``gitleaks dir``. Fails closed without
-    gitleaks. Every reported path is redacted, so a finding never carries the value.
-    Duplicates are kept (one finding per match), so findings compare as a multiset. Raises
-    RedactionBudgetError past ``deadline``."""
-    redactor = Redactor(secrets, ids=ids, deadline=deadline)
+    """Secret forms, read-back secrets (``untrusted``), account identifiers (``ids``) and
+    token patterns in file contents (streamed), names and link targets, merged with
+    ``gitleaks dir``. Fails closed without gitleaks. Every reported path is redacted, so a
+    finding never carries the value. Duplicates are kept (one finding per match), so findings
+    compare as a multiset. Raises RedactionBudgetError past ``deadline`` and ScrubCapError
+    past ``MAX_SCAN_HITS``."""
+    redactor = Redactor(secrets, ids=ids, untrusted=untrusted, deadline=deadline)
     return sorted(hit.finding for hit in _scan_hits(root, redactor))
+
+
+# One scan keeps at most this many hits in memory (agent-written text can hold one token
+# pattern every few dozen bytes); past it, ScrubCapError and the caller keeps meta.json only.
+MAX_SCAN_HITS = 200_000
+
+
+class _Shown:
+    """Redacted relative paths, each computed once (a file can hold many hits)."""
+
+    def __init__(self, redactor: Redactor) -> None:
+        self.redactor = redactor
+        self.paths: dict[str, str] = {}
+
+    def __call__(self, rel: str) -> str:
+        if rel not in self.paths:
+            self.paths[rel] = self.redactor.redact_text(rel)[0]
+        return self.paths[rel]
 
 
 def _scan_hits(root: Path, redactor: Redactor) -> list[_Hit]:
     hits: list[_Hit] = []
+    shown = _Shown(redactor)
     for path in _files(root):
         rel = path.relative_to(root).as_posix()
         line = 1
@@ -787,11 +1116,15 @@ def _scan_hits(root: Path, redactor: Redactor) -> list[_Hit]:
             for segment in redactor.segments(source):
                 for kind, offset, text in redactor.matches(segment):
                     number = line + segment.count("\n", 0, offset)
-                    finding = _finding(redactor, rel, number, kind, text)
+                    finding = _finding(shown(rel), number, kind, text)
                     hits.append(_Hit(finding, rel, (text,), (number, number)))
+                    if len(hits) > MAX_SCAN_HITS:
+                        raise ScrubCapError(f"a scan found more than {MAX_SCAN_HITS} hits")
                 line += segment.count("\n")
-    hits += _name_hits(root, redactor)
+    hits += _name_hits(root, redactor, shown)
     hits += _gitleaks_hits(root, redactor)
+    if len(hits) > MAX_SCAN_HITS:
+        raise ScrubCapError(f"a scan found more than {MAX_SCAN_HITS} hits")
     return hits
 
 
@@ -799,18 +1132,20 @@ def _fingerprint(value: str) -> str:
     return hashlib.sha256(value.encode(_ENC, _ERRORS)).hexdigest()
 
 
-def _finding(redactor: Redactor, rel: str, line: int, kind: str, matched: str = "") -> Finding:
-    """A finding with a redacted path. Known secret forms always void, so they carry no
-    fingerprint; pattern hits carry the hash of the matched text, and account identifiers the
-    hash of it lower-cased without whitespace (a change of case is the same identifier)."""
+def _finding(shown: str, line: int, kind: str, matched: str = "") -> Finding:
+    """A finding with a redacted path (``shown``). Known secret forms and read-back secrets
+    always void, so they carry no fingerprint; pattern hits carry the hash of the matched
+    text, and account identifiers the hash of it lower-cased without whitespace (a change of
+    case is the same identifier)."""
     if kind in ID_KINDS:
         matched = _WS.sub("", matched).lower()
-    fingerprint = "" if kind in KNOWN_KINDS or not matched else _fingerprint(matched)
-    return Finding(redactor.redact_text(rel)[0], line, kind, fingerprint)
+    bare = kind in KNOWN_KINDS | READBACK_KINDS or not matched
+    return Finding(shown, line, kind, "" if bare else _fingerprint(matched))
 
 
-def _name_hits(root: Path, redactor: Redactor) -> Iterator[_Hit]:
+def _name_hits(root: Path, redactor: Redactor, shown: _Shown | None = None) -> Iterator[_Hit]:
     """Secrets in file or folder names and in symlink targets."""
+    shown = shown or _Shown(redactor)
     for folder, dirs, names in os.walk(root, followlinks=False):
         dirs.sort()
         for name in sorted([*dirs, *names]):
@@ -818,17 +1153,17 @@ def _name_hits(root: Path, redactor: Redactor) -> Iterator[_Hit]:
             path = Path(folder) / name
             rel = path.relative_to(root).as_posix()
             for kind, _, text in redactor.matches(name):
-                yield _Hit(_finding(redactor, rel, 0, f"name:{kind}", text), rel, (text,))
+                yield _Hit(_finding(shown(rel), 0, f"name:{kind}", text), rel, (text,))
             if path.is_symlink():
                 for kind, _, text in redactor.matches(os.readlink(path)):
-                    yield _Hit(_finding(redactor, rel, 0, f"link:{kind}", text), rel, (text,))
+                    yield _Hit(_finding(shown(rel), 0, f"link:{kind}", text), rel, (text,))
 
 
 def _gitleaks(root: Path, redactor: Redactor) -> list[Finding]:
     return [hit.finding for hit in _gitleaks_hits(root, redactor)]
 
 
-def _gitleaks_hits(root: Path, redactor: Redactor) -> list[_Hit]:
+def _gitleaks_hits(root: Path, redactor: Redactor, shown: _Shown | None = None) -> list[_Hit]:
     binary = shutil.which("gitleaks")
     if binary is None:
         raise RuntimeError("gitleaks is not installed; refusing to report a clean scan")
@@ -888,9 +1223,13 @@ def _gitleaks_hits(root: Path, redactor: Redactor) -> list[_Hit]:
     except ValueError:
         raise RuntimeError("gitleaks wrote an unreadable report") from None
     del result
+    if len(entries) > MAX_SCAN_HITS:
+        raise ScrubCapError(f"gitleaks found more than {MAX_SCAN_HITS} hits")
+    shown = shown or _Shown(redactor)
     found: list[_Hit] = []
     resolved = root.resolve()
     for entry in entries:
+        redactor.check_deadline()
         file = Path(entry["File"])
         if file.name == hidden.name:
             file = file.with_name(ignore_file.name)
@@ -903,7 +1242,7 @@ def _gitleaks_hits(root: Path, redactor: Redactor) -> list[_Hit]:
         start = int(entry["StartLine"])
         end = max(start, int(entry.get("EndLine") or start))
         finding = Finding(
-            redactor.redact_text(file.as_posix())[0],
+            shown(file.as_posix()),
             start,
             f"gitleaks:{entry['RuleID']}",
             _fingerprint(secret or match),
@@ -916,6 +1255,11 @@ def _gitleaks_hits(root: Path, redactor: Redactor) -> list[_Hit]:
 
 _SCRUB_ROUNDS = 4  # matched values, gitleaks' whole match, reported lines, a stub file
 _STUB = f"{RESIDUE} withheld: this file held token-shaped text that could not be located\n"
+# Values the scrub redacts come from agent-written text (gitleaks hits): at most this many,
+# each found by ``str.find``; past it, ScrubCapError and the caller keeps meta.json only.
+MAX_RESIDUE_VALUES = 256
+# Kinds the scrub never redacts: if one is found, it reports them and changes nothing.
+_UNTOUCHED_KINDS = KNOWN_KINDS | ID_KINDS | READBACK_KINDS
 
 
 def scrub_tree(
@@ -923,26 +1267,29 @@ def scrub_tree(
     secrets: list[bytes],
     *,
     ids: Sequence[bytes] = (),
+    untrusted: Sequence[bytes] = (),
     exempt: frozenset[str] = frozenset(),
     ids_exempt: frozenset[str] = frozenset(),
+    keep_names: frozenset[str] = frozenset(),
     deadline: float | None = None,
 ) -> tuple[list[Finding], list[Finding]]:
     """Redact in place what a scan still finds under ``root`` after ``Redactor.redact_tree``:
     gitleaks hits and token patterns in names and link targets. Returns (found, left): what
     the first scan found, and what is left at the end (redacted paths only, never values).
 
-    Known secret forms and account identifiers (``ids``) are not touched: if one is found,
-    ``left`` lists them at once and nothing is changed (the caller deletes the output). An
+    Known secret forms, read-back secrets (``untrusted``) and account identifiers (``ids``)
+    are not touched: if one is found, ``left`` lists them at once and nothing is changed. An
     identifier in an exempt file is not reported (``diff_trees`` compared it with the base);
     a known secret form is reported anywhere. Otherwise each round redacts, then
     scans again: (1) the matched values, as exact strings, in every file and name; (2)
     gitleaks' whole match; (3) the reported lines; (4) the reported file is replaced by a stub.
     Files in ``exempt`` (paths relative to ``root``) are neither changed nor reported for
     non-known hits; files in ``ids_exempt`` are not reported for account identifiers (a file
-    the caller redacted value by value, whose fixed keys a planted value could match).
-    Raises RedactionBudgetError past ``deadline``.
+    the caller redacted value by value, whose fixed keys a planted value could match). Entries
+    in ``keep_names`` are never renamed. Raises RedactionBudgetError past ``deadline`` and
+    ScrubCapError past ``MAX_RESIDUE_VALUES`` values or ``MAX_SCAN_HITS`` hits.
     """
-    redactor = Redactor(secrets, ids=ids, deadline=deadline)
+    redactor = Redactor(secrets, ids=ids, untrusted=untrusted, deadline=deadline)
     skip = frozenset(root / rel for rel in exempt)
     quiet = exempt | ids_exempt
     values: set[str] = set()
@@ -956,13 +1303,17 @@ def scrub_tree(
         ]
         if round_ == 0:
             found = sorted(h.finding for h in hits)
-        known = sorted(h.finding for h in hits if h.finding.kind in KNOWN_KINDS | ID_KINDS)
+        known = sorted(h.finding for h in hits if h.finding.kind in _UNTOUCHED_KINDS)
         if known:
             return found, known
         if not hits or round_ == _SCRUB_ROUNDS:
             return found, sorted(h.finding for h in hits)
         if round_ <= 1:
             values |= {h.values[min(round_, len(h.values) - 1)] for h in hits if h.values}
+            if len(values) > MAX_RESIDUE_VALUES:
+                raise ScrubCapError(
+                    f"more than {MAX_RESIDUE_VALUES} token-shaped values were left after redaction"
+                )
         residue = Redactor(
             [v.encode(_ENC, _ERRORS) for v in values], patterns=False, placeholder=RESIDUE,
             literal=True, deadline=deadline,
@@ -975,7 +1326,9 @@ def scrub_tree(
         if round_ == 3:
             for rel in sorted({rel for rel, _ in contents}):
                 _stub(root / rel)
-        _redact_names(root, [redactor, residue], exempt, drop=round_ == 3, fallback=RESIDUE)
+        _redact_names(
+            root, [redactor, residue], exempt | keep_names, drop=round_ == 3, fallback=RESIDUE
+        )
     return found, []  # not reached: the last round returns
 
 
@@ -1023,6 +1376,23 @@ def redact_id_names(
         return 0
     redactor = Redactor([], patterns=False, ids=ids, deadline=deadline)
     return _redact_names(root, [redactor], exempt, drop=False, fallback=ACCOUNT_ID)
+
+
+def redact_secret_names(
+    root: Path,
+    secrets: list[bytes],
+    *,
+    untrusted: Sequence[bytes] = (),
+    exempt: frozenset[str] = frozenset(),
+    deadline: float | None = None,
+) -> int:
+    """Rename entries whose names hold a known secret form or a read-back secret, and
+    re-point links whose targets do (``[REDACTED:secret]``), as ``redact_id_names`` does for
+    identifiers. Returns how many became the bare placeholder."""
+    if not any(secrets) and not any(untrusted):
+        return 0
+    redactor = Redactor(secrets, patterns=False, untrusted=untrusted, deadline=deadline)
+    return _redact_names(root, [redactor], exempt, drop=False, fallback=SECRET)
 
 
 def _free_name(folder: Path, new: str, fallback: str) -> tuple[Path, bool]:

@@ -8,7 +8,16 @@ from tryout.sandbox.collect import UnsafeTreeError
 from tryout.spike import SpikeError
 
 
-def test_redact_and_scan_error_names_no_secret(tmp_path: Path) -> None:
+def _no_secret_renames(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A redactor bug: known secret forms in names are no longer renamed (Task 6b renames
+    them, so a survivor needs a broken redactor, never agent input)."""
+    monkeypatch.setattr(spike, "redact_secret_names", lambda *args, **kwargs: 0)
+
+
+def test_redact_and_scan_error_names_no_secret(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_secret_renames(monkeypatch)
     staging = tmp_path / "spike-run"
     staging.mkdir()
     (staging / f"cred-{FAKE_OAUTH}.txt").write_text(f"token {FAKE_OAUTH}\n")
@@ -16,7 +25,8 @@ def test_redact_and_scan_error_names_no_secret(tmp_path: Path) -> None:
     with pytest.raises(SpikeError) as caught:
         spike._redact_and_scan(staging, [FAKE_OAUTH.encode()])
     message = str(caught.value)
-    assert "name:" in message and FAKE_OAUTH not in message and FAKE_OAUTH[:24] not in message
+    assert "name:secret x1" in message and FAKE_OAUTH not in message
+    assert FAKE_OAUTH[:24] not in message and "cred-" not in message, "kinds and counts only"
     assert not staging.exists(), "the unredacted output is deleted"
 
 
@@ -153,7 +163,9 @@ def test_crafted_proxy_host_is_redacted_and_the_log_kept(tmp_path: Path) -> None
     redacted = log.count("[REDACTED:residue]")
     assert len(log.splitlines()) == 40 and redacted >= 35
     assert sum(value in log for value in hexes) == 40 - redacted
-    assert len(reasons) == 1 and f"proxy.jsonl (gitleaks:generic-api-key x{redacted})" in reasons[0]
+    # Task 6b: the scrub changed proxy.jsonl, so the run is void for it (R6b-3).
+    assert reasons[0] == "redaction_touched_proxy_log: redaction changed the proxy log (the scrub)"
+    assert len(reasons) == 2 and f"proxy.jsonl (gitleaks:generic-api-key x{redacted})" in reasons[1]
     assert scan_tree(staging, []) == []
 
 
@@ -172,7 +184,10 @@ def test_token_shaped_file_name_is_renamed_and_kept(tmp_path: Path) -> None:
     assert len(reasons) == 1 and "session" in reasons[0] and token not in reasons[0]
 
 
-def test_known_token_surviving_redaction_still_deletes(tmp_path: Path) -> None:
+def test_known_token_surviving_redaction_still_deletes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _no_secret_renames(monkeypatch)
     staging = tmp_path / "run"
     staging.mkdir()
     (staging / f"cred-{FAKE_OAUTH}.txt").write_text("x\n")
@@ -181,20 +196,19 @@ def test_known_token_surviving_redaction_still_deletes(tmp_path: Path) -> None:
     assert not staging.exists()
 
 
-def test_void_reasons_are_added_to_the_redacted_meta(tmp_path: Path) -> None:
-    meta = tmp_path / "meta.json"
-    meta.write_text(json.dumps({"exit": 0, "argv_without_prompt": ["[REDACTED:secret]"],
-                                "void_reason": "first"}))  # fmt: skip
-    spike._add_void_reasons(meta, ["second"])
-    assert json.loads(meta.read_text()) == {
-        "exit": 0, "argv_without_prompt": ["[REDACTED:secret]"], "void_reason": "first; second"
-    }  # fmt: skip
-    # A line replaced whole by the scrub can leave meta.json unreadable: the run is kept.
-    meta.write_text('{\n[REDACTED:residue]\n  "exit": 0\n}\n')
-    spike._add_void_reasons(meta, ["second"])
-    assert json.loads(meta.read_text()) == {
-        "void_reason": "second", "meta": "unreadable after redaction"
-    }  # fmt: skip
+def test_meta_json_is_written_last_with_every_void_reason(tmp_path: Path) -> None:
+    """Task 6b (R6b-5): meta.json is written once, after redaction and the scrub, its void
+    reason never passed through a matcher; its other values get the injected credentials
+    only."""
+    staging = tmp_path / "run"
+    staging.mkdir()
+    (staging / "native.ndjson").write_text(f'{{"text": "aws_key = {_akia()}"}}\n')
+    meta: dict[str, object] = {"exit": 0, "argv_without_prompt": ["cli", f"--t={FAKE_OAUTH}"],
+                               "void_reason": "first"}  # fmt: skip
+    spike._finish(staging, meta, [FAKE_OAUTH.encode()], [])
+    kept = json.loads((staging / "meta.json").read_text())
+    assert kept["argv_without_prompt"] == ["cli", "--t=[REDACTED:secret]"]
+    assert kept["void_reason"].startswith("first; token-shaped text left after redaction")
 
 
 # --- Fix round 4: account identifiers (synthetic values only) ---

@@ -1,13 +1,21 @@
 """The spike: run one agent once on the toy repo in the sandbox and record what it did.
 
-Raw output lands in ``STAGING/<run_id>/``. It is redacted (every injected credential,
-read before and after the run, the account identifiers found in those credentials and in the
-session files, plus token patterns) and scanned before anything else reads it. With
-``record``, the redacted copy is written as a CLI fixture.
+Raw output lands in ``STAGING/<run_id>/``. It is redacted (every injected credential, the
+secret fields of the credential file read back after the run, the account identifiers found
+in those credentials and in the session files, plus token patterns) and scanned before
+anything else reads it; meta.json is written last. With ``record``, the redacted copy is
+written as a CLI fixture.
+
+Everything derived from a file the agent can write (the read-back credential file, the
+session files) is untrusted: allow-listed, capped, matched in linear time and processed inside
+the redaction budget. A failure agent input can cause ends as a void run with meta.json kept;
+only a known secret form of the injected credentials left after redaction (a redactor bug)
+deletes the run.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import secrets
 import shutil
@@ -28,12 +36,18 @@ from tryout.secrets import keychain
 from tryout.secrets.redact import (
     ACCOUNT_ID_HARVEST_CAPPED,
     ID_KINDS,
+    KNOWN_KINDS,
+    READBACK_KINDS,
     AccountIdHarvest,
     Finding,
+    ReadBack,
     RedactionBudgetError,
+    RedactionLimitError,
     Redactor,
     harvest_account_ids,
+    readback_secret_values,
     redact_id_names,
+    redact_secret_names,
     scrub_tree,
     secret_values,
 )
@@ -122,6 +136,8 @@ def _read_home_file(box: AgentSandbox, rel: str) -> bytes:
 
 
 def _known(blobs: list[bytes], cli: str) -> list[bytes]:
+    """The trusted secret values: every form of the injected credentials (never a file the
+    agent could write: see ``readback_secret_values``)."""
     known: list[bytes] = []
     for blob in blobs:
         if blob:
@@ -135,12 +151,14 @@ def _harvest_ids(
     declared: Sequence[str] = (),
     *,
     read_back: Sequence[bytes] = (),
+    deadline: float | None = None,
 ) -> AccountIdHarvest:
     """The account's identifiers, read before anything is redacted: from the injected
     credentials, the credential file read back after the run (``read_back``) and the declared
     session files read back from HOME. Only exact declared files are read: a declared folder
     is not walked, and links and paths that leave the session tree are skipped. Capped
-    (``harvest_account_ids``: the read-back file and session files are agent-writable)."""
+    (``harvest_account_ids``: the read-back file and session files are agent-writable) and
+    inside the redaction budget (``deadline``)."""
     files: list[Path] = []
     if session is not None and session.is_dir():
         root = session.resolve()
@@ -152,7 +170,7 @@ def _harvest_ids(
                 continue
             if inside and not path.is_symlink() and path.is_file() and path not in files:
                 files.append(path)
-    return harvest_account_ids(injected, files, read_back=read_back)
+    return harvest_account_ids(injected, files, read_back=read_back, deadline=deadline)
 
 
 def _redacted_failure(
@@ -169,6 +187,18 @@ DIFF = "agent.diff"
 META_ONLY = "the evidence is deleted, only meta.json is kept"
 PROXY = "proxy.jsonl"
 META = "meta.json"
+# The staging folder's top-level entries, all named by the spike: never renamed by redaction
+# (a planted value could otherwise move the proxy log or the trajectory out of the record).
+FIXED_NAMES = frozenset({"native.ndjson", "stderr.log", PROXY, META, DIFF, "session", "exports"})
+
+# Every void reason is a fixed code, then fixed text with kinds, counts and fixed limits only:
+# never a value, a path or other agent-chosen text, so none can be planted or erased.
+
+
+def _tally(counts: Counter[str] | dict[str, int]) -> str:
+    """``kind xN, ...`` (kinds are the redactor's fixed names: secret, pattern:bearer,
+    gitleaks:<rule>, ...), at most 8, sorted."""
+    return ", ".join(f"{kind} x{n}" for kind, n in sorted(counts.items())[:8])
 
 
 def _cap_reason(capped: str) -> str:
@@ -184,6 +214,20 @@ def _budget_reason() -> str:
     )
 
 
+def _limit_reason(exc: RedactionLimitError) -> str:
+    """A redaction limit (budget, streaming window, scrub or scan cap): its fixed code and
+    message (the limit, never agent text)."""
+    if isinstance(exc, RedactionBudgetError):
+        return _budget_reason()
+    return f"{exc.code}: {exc}; {META_ONLY}"
+
+
+def _failure_reason(exc: BaseException) -> str:
+    """Any other failure while redacting or scanning (an unreadable file, a crashed scanner):
+    the exception's class only, since its message may quote agent-chosen names."""
+    return f"redaction_failed: {type(exc).__name__} while redacting or scanning; {META_ONLY}"
+
+
 def _harvest_reasons(harvest: AccountIdHarvest) -> list[str]:
     """Void reasons from the identifier harvest: a cap (then only meta.json is kept) and
     values refused because they could form part of a placeholder (counts only)."""
@@ -197,12 +241,82 @@ def _harvest_reasons(harvest: AccountIdHarvest) -> list[str]:
     return reasons
 
 
+def _readback_reasons(found: ReadBack) -> list[str]:
+    """Void reasons from the credential file read back after the run: a cap (then only
+    meta.json is kept) and values ignored because they could not be matched safely."""
+    reasons: list[str] = []
+    if found.capped is not None:
+        reasons.append(
+            "readback_secret_capped: the credential file read back after the run went over a "
+            f"cap ({found.capped}); {META_ONLY}"
+        )
+    if found.rejected:
+        n = sum(found.rejected.values())
+        reasons.append(
+            f"readback_secret_rejected: {n} value{'s' if n > 1 else ''} of the credential file "
+            f"read back after the run could not be matched safely and "
+            f"{'were' if n > 1 else 'was'} ignored ({_tally(found.rejected)})"
+        )
+    return reasons
+
+
+def _readback_unreadable_reason() -> str:
+    return (
+        "readback_unreadable: the credential file read back after the run could not be read "
+        f"whole; {META_ONLY}"
+    )
+
+
+def _session_reason(code: str) -> str:
+    return (
+        f"session_tree_refused: the session files could not be collected safely ({code}); "
+        f"{META_ONLY}"
+    )
+
+
 class _MetaOnly(Exception):
     """Redaction cannot be shown complete: keep meta.json only, with this fixed reason."""
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+def _read_back(box: AgentSandbox, rel: str) -> bytes | None:
+    """The credential file after the run, or None if it could not be read whole (over
+    ``config.MAX_CREDENTIAL_BYTES``, which the agent can cause: the run keeps meta.json
+    only)."""
+    try:
+        return _read_home_file(box, rel)
+    except collect.CollectError:
+        return None
+
+
+def _empty(folder: Path) -> None:
+    for entry in list(folder.iterdir()):
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+
+
+def _collect_session(container: str, paths: Sequence[str], session: Path) -> str | None:
+    """Extract the declared session files into ``session``. Returns None, or the fixed code
+    of why the agent-made tree was refused (``UnsafeTreeError.code``, or the collect error):
+    then ``session`` is emptied and the run keeps meta.json only."""
+    try:
+        collect.extract_tree(collect.home_tar(container, list(paths)), session)
+        return None
+    except collect.UnsafeTreeError as exc:
+        code = exc.code
+    except collect.OutputCapped:
+        code = "output_capped"
+    except collect.CollectError:
+        code = "collect_failed"
+    except OSError:
+        code = "extract_failed"
+    _empty(session)
+    return code
 
 
 def _record_diff(
@@ -212,27 +326,104 @@ def _record_diff(
     known: list[bytes],
     ids: list[bytes],
     *,
+    untrusted: Sequence[bytes] = (),
     deadline: float | None = None,
 ) -> list[str]:
     """Write agent.diff, or write none and return why the run is void: a changed file holds a
-    known secret form, a token-shaped value or an account identifier the base did not
-    (``account_id_in_diff``: the diff is dropped, since redacting it would break the patch),
-    or the diff failed. Reasons are redacted (they may quote file names). The scan of the
-    changed files raises RedactionBudgetError past ``deadline``."""
-    redact = Redactor(known, ids=ids).redact_text
+    known secret form, a read-back secret, a token-shaped value or an account identifier the
+    base did not (``account_id_in_diff``: the diff is dropped, since redacting it would break
+    the patch), a tree was refused, or the diff failed. Reasons are fixed codes with kinds and
+    counts (the exceptions' messages quote agent-chosen names and are not used). The scan of
+    the changed files raises RedactionLimitError past ``deadline`` or a cap."""
     try:
-        diff = collect.diff_trees(base_tar, final_tar, secrets=known, ids=ids, deadline=deadline)
-    except RedactionBudgetError:
+        diff = collect.diff_trees(
+            base_tar, final_tar, secrets=known, ids=ids, untrusted=untrusted, deadline=deadline
+        )
+    except RedactionLimitError:
         raise
-    except (collect.UnsafeTreeError, collect.CollectError) as exc:
-        return [redact(f"{exc}")[0]]
+    except collect.SecretInTreeError as exc:
+        reasons = [f"secret_in_diff: changed files hold a secret ({_tally(exc.kinds)})"]
+        if exc.id_kinds:
+            reasons.append(
+                f"{collect.ACCOUNT_ID_IN_DIFF}: changed files hold an account identifier "
+                f"({_tally(exc.id_kinds)})"
+            )
+        return reasons
+    except collect.AccountIdInTreeError as exc:
+        return [
+            f"{collect.ACCOUNT_ID_IN_DIFF}: changed files hold an account identifier "
+            f"({_tally(exc.id_kinds)})"
+        ]
+    except collect.UnsafeTreeError as exc:
+        return [f"tree_refused: a collected tree was refused ({exc.code})"]
     except Exception as exc:
         # Any other failure (gitleaks, git) voids the run too: no diff, the redacted evidence
-        # is kept. A broken scanner fails the staging scan as well, and then the run is
-        # deleted (nothing unscanned is kept).
-        return [f"tree diff failed: {redact(f'{type(exc).__name__}: {exc}')[0]}"]
+        # is kept.
+        return [f"tree_diff_failed: the tree diff failed ({type(exc).__name__})"]
     (staging / DIFF).write_bytes(diff.encode("utf-8", "surrogateescape"))
     return []
+
+
+def _conclude(
+    staging: Path,
+    *,
+    cli: str,
+    fields: frozenset[str],
+    before: list[bytes],
+    after: bytes | None,
+    session_paths: Sequence[str],
+    base_tar: Path | bytes | None,
+    final_tar: Path | bytes | None,
+    meta: dict[str, object],
+    reasons: list[str],
+    meta_only: bool,
+) -> None:
+    """Everything after the agent has exited and its output is collected, inside the
+    redaction budget (it starts here): the read-back secrets, the identifier harvest, the
+    diff, then redaction, the scan and meta.json (``_finish``).
+
+    ``before`` are the injected credentials (trusted); ``after`` is the credential file read
+    back after the run (agent-writable: only its ``fields`` are read, within caps; None if it
+    could not be read whole). Every failure here that agent input can cause ends with
+    meta.json kept and a fixed reason; ``meta_only`` keeps nothing else."""
+    deadline = time.monotonic() + REDACTION_BUDGET_S
+    reasons = list(reasons)
+    known = _known(before, cli)
+    untrusted: list[bytes] = []
+    ids: list[bytes] = []
+    try:
+        if after is None:
+            reasons.append(_readback_unreadable_reason())
+            meta_only = True
+        else:
+            found = readback_secret_values(after, fields, known)
+            untrusted = found.values
+            reasons += _readback_reasons(found)
+            meta_only = meta_only or found.capped is not None
+        harvest = _harvest_ids(
+            before, staging / "session", session_paths,
+            read_back=[after] if after else [], deadline=deadline,
+        )  # fmt: skip
+        ids = harvest.ids
+        reasons += _harvest_reasons(harvest)
+        # A capped harvest makes no diff: an identifier past the cap could not be redacted.
+        meta_only = meta_only or harvest.capped is not None
+        if not meta_only and base_tar is not None and final_tar is not None:
+            reasons += _record_diff(
+                staging, base_tar, final_tar, known, ids, untrusted=untrusted, deadline=deadline
+            )
+    except RedactionLimitError as exc:
+        reasons.append(_limit_reason(exc))
+        meta_only = True
+    except Exception as exc:
+        reasons.append(_failure_reason(exc))
+        meta_only = True
+    finally:
+        for tar in (base_tar, final_tar):  # never redacted, scanned or kept
+            if isinstance(tar, Path):
+                tar.unlink(missing_ok=True)
+    meta = {**meta, "void_reason": "; ".join(reasons) or None, "account_ids": len(ids)}
+    _finish(staging, meta, known, ids, untrusted=untrusted, meta_only=meta_only, deadline=deadline)
 
 
 def _finish(
@@ -241,55 +432,51 @@ def _finish(
     known: list[bytes],
     ids: list[bytes],
     *,
+    untrusted: Sequence[bytes] = (),
     meta_only: bool = False,
     deadline: float | None = None,
 ) -> None:
-    """Write meta.json, then redact and scan the staging folder (``_redact_and_scan``) and add
-    its void reasons to meta.json.
+    """Redact and scan the staging folder (``_redact_and_scan``), then write meta.json, last.
 
-    With ``meta_only`` (a capped identifier harvest, or a diff scan past the budget), and when
-    redaction cannot be shown complete (past ``deadline``, an identifier left after
-    redaction, a rename that failed), only meta.json is kept: every other entry is deleted
-    (links unlinked, never followed), then meta.json is written with its fixed reasons and
-    counts and redacted and scanned on its own, with no deadline."""
+    meta.json is written once, after redaction, and is never redacted by the identifiers or
+    read-back values (the agent could plant one to erase a value) and never scanned: its void
+    reason is fixed codes, kinds and counts, added as is, and its other values (argv, model:
+    the spike's own) pass through a redactor of the injected credentials only.
+
+    With ``meta_only``, and when redaction cannot be shown complete (a limit such as the
+    deadline, a value left after redaction, a rename that failed, any other failure while
+    redacting), every entry but meta.json is deleted (links unlinked, never followed). Only a
+    known secret form of the injected credentials left after redaction (a redactor bug, since
+    redaction and the scan share one matcher) deletes the folder and raises SpikeError."""
+    reasons: list[str] = []
     if not meta_only:
-        _write_meta(staging, meta)
         try:
-            _add_void_reasons(
-                staging / META, _redact_and_scan(staging, known, ids=ids, deadline=deadline)
+            reasons = _redact_and_scan(
+                staging, known, ids=ids, untrusted=untrusted, deadline=deadline
             )
-            return
-        except RedactionBudgetError:
-            reason = _budget_reason()
+        except SpikeError:
+            raise
+        except RedactionLimitError as exc:
+            reasons, meta_only = [_limit_reason(exc)], True
         except _MetaOnly as exc:
-            reason = exc.reason
-        earlier = meta.get("void_reason")
-        meta = {**meta, "void_reason": f"{earlier}; {reason}" if earlier else reason}
-    for entry in list(staging.iterdir()):
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry)
-        else:
-            entry.unlink()
-    _write_meta(staging, meta)
-    try:
-        _add_void_reasons(staging / META, _redact_and_scan(staging, known, ids=ids))
-    except _MetaOnly as exc:
-        shutil.rmtree(staging)
-        raise SpikeError(f"meta.json could not be kept: {exc.reason}; output deleted") from None
+            reasons, meta_only = [exc.reason], True
+        except Exception as exc:
+            reasons, meta_only = [_failure_reason(exc)], True
+    if meta_only:
+        _empty(staging)
+    earlier = meta.get("void_reason")
+    void = "; ".join([str(earlier)] * bool(earlier) + reasons) or None
+    _write_meta(staging, {**_trusted_values(meta, known), "void_reason": void})
 
 
 def _write_meta(staging: Path, meta: dict[str, object]) -> None:
     (staging / META).write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
-def _redact_meta(path: Path, redactor: Redactor) -> None:
-    """Redact meta.json value by value (keys are fixed), so a planted value cannot break its
-    JSON or empty its void reason; a file that does not parse is redacted as text."""
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except (ValueError, UnicodeDecodeError):
-        redactor.redact_file(path)
-        return
+def _trusted_values(meta: dict[str, object], known: list[bytes]) -> dict[str, object]:
+    """meta.json's values (the spike's own: argv, model, counts) redacted with the injected
+    credentials only, in case one was passed on the command line."""
+    redactor = Redactor(known)
 
     def clean(node: object) -> object:
         if isinstance(node, str):
@@ -300,11 +487,22 @@ def _redact_meta(path: Path, redactor: Redactor) -> None:
             return {key: clean(value) for key, value in node.items()}
         return node
 
-    path.write_text(json.dumps(clean(doc), indent=2) + "\n", encoding="utf-8")
+    return {key: clean(value) for key, value in meta.items() if key != "void_reason"}
 
 
 def _regular(path: Path) -> bool:
     return path.is_file() and not path.is_symlink()
+
+
+def _digest(path: Path) -> str | None:
+    """SHA-256 of a regular file (streamed), None if there is none."""
+    if not _regular(path):
+        return None
+    sha = hashlib.sha256()
+    with open(path, "rb") as source:
+        while chunk := source.read(1 << 20):
+            sha.update(chunk)
+    return sha.hexdigest()
 
 
 def _redact_and_scan(
@@ -312,22 +510,25 @@ def _redact_and_scan(
     known: list[bytes],
     *,
     ids: list[bytes] | None = None,
+    untrusted: Sequence[bytes] = (),
     deadline: float | None = None,
 ) -> list[str]:
     """Redact the staging folder, scan it, and return void reasons for meta.json.
 
-    A known secret form (an injected credential, its encodings or prefix) that survives
-    redaction deletes the folder and raises SpikeError. Identifiers (``ids``) are redacted in
-    contents and in file names and link targets, like the known forms, which do not void a
-    run either. Other hits (gitleaks rules, token patterns) are redacted in place and
-    reported as a void reason, so the evidence is kept.
+    Known secret forms (``known``, the injected credentials), read-back secrets
+    (``untrusted``) and identifiers (``ids``) are redacted in contents and in file names and
+    link targets; none of that voids a run. Other hits (gitleaks rules, token patterns) are
+    redacted in place by the scrub and reported as a void reason, so the evidence is kept.
 
-    Raises _MetaOnly (the caller keeps meta.json only) when an identifier survives redaction
-    or an entry holding one cannot be renamed, and RedactionBudgetError past ``deadline``.
-    Void reasons: redaction changed proxy.jsonl (a host-written log no real identifier or
-    credential belongs in, so a change means planted values), or a name or link target was
-    too long once redacted and became the bare placeholder. meta.json is redacted value by
-    value.
+    Any pass that changes proxy.jsonl (the main redaction or the scrub) voids the run
+    (``redaction_touched_proxy_log``): the proxy writes it on the host, and no credential or
+    identifier belongs in it, so a change means planted values. A name or link target too
+    long once redacted becomes the bare placeholder (a void reason).
+
+    Raises _MetaOnly (the caller keeps meta.json only) when anything but a known secret form
+    is left after the scrub or an entry cannot be renamed, RedactionLimitError past
+    ``deadline`` or a cap, and SpikeError (after deleting the folder) when a known secret form
+    is left: redaction and the scan share one matcher, so that is a redactor bug.
 
     ``agent.diff`` gets the known secret forms only: ``diff_trees`` already compared every
     token-shaped value and account identifier in the changed files with the base, so a repo
@@ -335,75 +536,85 @@ def _redact_and_scan(
     byte and the diff still applies.
     """
     ids = ids or []
-    diff, proxy, meta = staging / DIFF, staging / PROXY, staging / META
+    diff, proxy = staging / DIFF, staging / PROXY
     exempt = frozenset({DIFF})
-    redactor = Redactor(known, ids=ids, deadline=deadline)
-    redactor.redact_tree(staging, skip=frozenset({diff, proxy, meta}))
+    proxy_before = _digest(proxy)
+    redactor = Redactor(known, ids=ids, untrusted=untrusted, deadline=deadline)
+    redactor.redact_tree(staging, skip=frozenset({diff, proxy}))
+    touched = redactor.redact_file(proxy) if _regular(proxy) else 0
     reasons: list[str] = []
-    if _regular(proxy) and (n := redactor.redact_file(proxy)):
-        reasons.append(f"redaction_touched_proxy_log: redaction changed the proxy log ({n} "
-                       f"replacement{'s' if n > 1 else ''})")  # fmt: skip
-    if _regular(meta):
-        _redact_meta(meta, redactor)
+    keep = exempt | FIXED_NAMES
     try:
-        shortened = redact_id_names(staging, ids, exempt=exempt, deadline=deadline)
-    except OSError:
-        raise _MetaOnly(
-            "account_id_rename_failed: an entry holding an account identifier could not be "
-            f"renamed; {META_ONLY}"
-        ) from None
-    if shortened:
-        many = shortened > 1
-        reasons.append(
-            f"account_id_name_shortened: {shortened} name{'s' if many else ''} or link "
-            f"target{'s' if many else ''} too long once redacted {'were' if many else 'was'} "
-            "replaced by the bare placeholder"
+        secret_names = redact_secret_names(
+            staging, known, untrusted=untrusted, exempt=keep, deadline=deadline
         )
-    if _regular(diff) and Redactor(known, patterns=False, deadline=deadline).redact_file(diff):
+    except OSError:
+        raise _MetaOnly(_rename_failed("secret", "a secret")) from None
+    try:
+        id_names = redact_id_names(staging, ids, exempt=keep, deadline=deadline)
+    except OSError:
+        raise _MetaOnly(_rename_failed("account_id", "an account identifier")) from None
+    reasons += _shortened("secret", secret_names) + _shortened("account_id", id_names)
+    patch = Redactor(known, patterns=False, untrusted=untrusted, deadline=deadline)
+    if _regular(diff) and patch.redact_file(diff):
         reasons.append(f"{DIFF} held a known secret form, redacted (it may no longer apply)")
     found, left = scrub_tree(
-        staging, known, ids=ids, exempt=exempt, ids_exempt=frozenset({META}), deadline=deadline
-    )
-    if left and all(f.kind in ID_KINDS for f in left):
-        counts = Counter(f.kind for f in left)
-        tally = ", ".join(f"{kind} x{n}" for kind, n in sorted(counts.items()))
-        raise _MetaOnly(
-            f"account_id_survived_redaction: an account identifier was left after redaction "
-            f"({tally}); {META_ONLY}"
-        )
-    if left:
+        staging, known, ids=ids, untrusted=untrusted, exempt=exempt, keep_names=FIXED_NAMES,
+        deadline=deadline,
+    )  # fmt: skip
+    if any(f.kind in KNOWN_KINDS for f in left):
         shutil.rmtree(staging)
-        where = ", ".join(f"{f.path}:{f.line}:{f.kind}" for f in left[:5])
-        raise SpikeError(f"secret scan failed after redaction ({where}); output deleted")
+        counts = Counter(f.kind for f in left if f.kind in KNOWN_KINDS)
+        raise SpikeError(f"secret scan failed after redaction ({_tally(counts)}); output deleted")
+    if left:
+        raise _MetaOnly(_left_reason(left))
+    if _digest(proxy) != proxy_before:
+        what = f"{touched} replacement{'s' if touched > 1 else ''}" if touched else "the scrub"
+        reasons.insert(0, f"redaction_touched_proxy_log: redaction changed the proxy log ({what})")
     if found:
         reasons.append(_residue_reason(found))
     return reasons
 
 
+def _rename_failed(what: str, noun: str) -> str:
+    return f"{what}_rename_failed: an entry holding {noun} could not be renamed; {META_ONLY}"
+
+
+def _shortened(what: str, n: int) -> list[str]:
+    if not n:
+        return []
+    many = n > 1
+    return [
+        f"{what}_name_shortened: {n} name{'s' if many else ''} or link "
+        f"target{'s' if many else ''} too long once redacted {'were' if many else 'was'} "
+        "replaced by the bare placeholder"
+    ]
+
+
+def _left_reason(left: list[Finding]) -> str:
+    """Why the run keeps meta.json only: what was left after the scrub, kinds and counts."""
+    counts = Counter(f.kind for f in left)
+    if any(kind in READBACK_KINDS for kind in counts):
+        code, what = "readback_secret_survived_redaction", "a read-back secret was left"
+    elif any(kind in ID_KINDS for kind in counts):
+        code, what = "account_id_survived_redaction", "an account identifier was left"
+    else:
+        code, what = "scrub_incomplete", "token-shaped text could not be redacted"
+    if code != "scrub_incomplete":
+        what += " after redaction"
+    return f"{code}: {what} ({_tally(counts)}); {META_ONLY}"
+
+
 def _residue_reason(found: list[Finding]) -> str:
     """One reason for every hit redacted in place: per top-level entry of the staging folder
-    (names the spike chose), each kind and its count. Never a value or an agent-chosen name."""
+    (names the spike chose; anything else is "other"), each kind and its count. Never a value
+    or an agent-chosen name."""
     per: dict[str, Counter[str]] = {}
     for f in found:
-        per.setdefault(f.path.split("/", 1)[0], Counter())[f.kind] += 1
-    parts = [
-        f"{top} ({', '.join(f'{kind} x{n}' for kind, n in sorted(kinds.items())[:5])})"
-        for top, kinds in sorted(per.items())
-    ]
+        top = f.path.split("/", 1)[0]
+        per.setdefault(top if top in FIXED_NAMES else "other", Counter())[f.kind] += 1
+    parts = [f"{top} ({_tally(kinds)})" for top, kinds in sorted(per.items())]
     return f"token-shaped text left after redaction was redacted in place: {'; '.join(parts)}"
-
-
-def _add_void_reasons(meta_path: Path, extra: list[str]) -> None:
-    """Append reasons to the redacted meta.json (rewritten from disk, not from memory)."""
-    if not extra or not meta_path.is_file():
-        return
-    try:
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
-    except ValueError:
-        # A line the scrub replaced whole: keep the run, say so, keep these reasons.
-        meta = {"void_reason": None, "meta": "unreadable after redaction"}
-    meta["void_reason"] = "; ".join([r for r in [meta.get("void_reason")] if r] + extra)
-    meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
 
 def _run_exports(box: AgentSandbox, commands: list[list[str]], exports: Path) -> None:
@@ -435,6 +646,10 @@ def run_spike(
     d = adapter.decision()
     if d.mode == "excluded":
         raise SpikeError(f"{cli} is excluded: {d.reason}")
+    if d.auth.kind == "file" and not adapter.secret_fields:
+        # The credential file is read back after the run, agent-writable: without the list of
+        # its secret fields no value of it could be taken safely.
+        raise SpikeError(f"{cli} reads a credential file back but declares no secret fields")
     cfg = _config(cli, model)
     prompt_text = (config.REPO_ROOT / PROMPTS_DIR / f"{prompt}.md").read_text(encoding="utf-8")
     secret_env, cred_file = _credentials(d, secret_override)
@@ -459,7 +674,6 @@ def run_spike(
         env=dict(d.env),
         secret_env=secret_env,
     )
-    after: list[bytes] = []
     try:
         docker.volume_create(volume, labels={"tryout.run": run_id})
         populate(volume, toy.TOY_REPO, toy.toy_mirror(), [], image, {})
@@ -483,14 +697,10 @@ def run_spike(
         _run_exports(box, adapter.export_cmds(staging / "native.ndjson"), exports)
         session = staging / "session"
         session.mkdir()
-        collect.extract_tree(collect.home_tar(box.agent, d.session_paths), session)
-        if d.auth.file_rel is not None:
-            after.append(_read_home_file(box, d.auth.file_rel))
+        refused = _collect_session(box.agent, d.session_paths, session)
+        after = _read_back(box, d.auth.file_rel) if d.auth.file_rel is not None else b""
         proxy_capped = box.save_proxy_log(staging / "proxy.jsonl")
         box.stop()
-        known = _known([*before, *after], cli)
-        harvest = _harvest_ids(before, session, d.session_paths, read_back=after)
-        ids = harvest.ids
         # Every reason a run is void, in the order found: a later one never hides an earlier.
         reasons: list[str] = []
         if result.capped:
@@ -498,29 +708,18 @@ def run_spike(
         if proxy_capped:
             limit = config.MAX_PROXY_LOG_BYTES
             reasons.append(f"proxy log went over its cap of {limit} bytes, first part kept")
-        reasons += _harvest_reasons(harvest)
-        # A capped harvest makes no diff and reads no final tree: the reasons stay fixed text,
-        # since an identifier past the cap could not be redacted from them.
-        meta_only = harvest.capped is not None
-        deadline = time.monotonic() + REDACTION_BUDGET_S
-        try:
-            if not meta_only:
+        if refused is not None:
+            reasons.append(_session_reason(refused))
+        final_tar: Path | None = None
+        if refused is None:
+            try:
                 final_tar = collect.tar_workspace(volume, image, [], staging / "final.tar")
-                reasons += _record_diff(staging, base_tar, final_tar, known, ids, deadline=deadline)
-        except RedactionBudgetError:
-            reasons.append(_budget_reason())
-            meta_only = True
-        except (collect.UnsafeTreeError, collect.CollectError) as exc:
-            # The reason is kept, redacted (it may quote file names).
-            reasons.append(Redactor(known, ids=ids).redact_text(f"{exc}")[0])
-        except Exception as exc:
-            # Collecting the final tree or writing the diff failed: void, no partial diff.
-            (staging / DIFF).unlink(missing_ok=True)
-            text = Redactor(known, ids=ids).redact_text(f"{type(exc).__name__}: {exc}")[0]
-            reasons.append(f"tree diff failed: {text}")
-        finally:
-            base_tar.unlink(missing_ok=True)
-            (staging / "final.tar").unlink(missing_ok=True)
+            except collect.CollectError as exc:
+                # The agent can make its workspace too large to collect: void, no diff.
+                reasons.append(
+                    "tree_unreadable: the final workspace could not be collected "
+                    f"({type(exc).__name__})"
+                )
         shown = [a for a in argv if not (adapter.prompt_via == "arg" and a == prompt_text)]
         meta: dict[str, object] = {
             "argv_without_prompt": shown,
@@ -530,19 +729,26 @@ def run_spike(
             "oom": result.oom,
             "capped": result.capped,
             "proxy_log_capped": proxy_capped,
-            "void_reason": "; ".join(reasons) or None,
             "model": cfg.model,
-            "account_ids": len(ids),  # how many were known (a count only, never a value)
         }
-        # Inside the try: a crash while redacting or scanning purges staging too.
-        _finish(staging, meta, known, ids, meta_only=meta_only, deadline=deadline)
+        # Inside the try: a harness failure while concluding purges staging too. Failures that
+        # agent input can cause end inside _conclude, with meta.json kept.
+        try:
+            _conclude(
+                staging, cli=cli, fields=adapter.secret_fields, before=before, after=after,
+                session_paths=d.session_paths, base_tar=base_tar, final_tar=final_tar,
+                meta=meta, reasons=reasons, meta_only=refused is not None,
+            )  # fmt: skip
+        finally:
+            base_tar.unlink(missing_ok=True)
+            (staging / "final.tar").unlink(missing_ok=True)
     except SpikeError:
         shutil.rmtree(staging, ignore_errors=True)
         raise
     except Exception as exc:
         # Unredacted output never outlives a failed run, and the error text is redacted.
         shutil.rmtree(staging, ignore_errors=True)
-        raise _redacted_failure(exc, _known([*before, *after], cli), ids=ids) from None
+        raise _redacted_failure(exc, _known(before, cli), ids=ids) from None
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise

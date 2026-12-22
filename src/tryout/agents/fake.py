@@ -19,6 +19,9 @@ class FakeAdapter:
     synthetic = True
     prompt_via: Literal["stdin", "file", "arg"] = "stdin"
     cli_mount = "/opt/cli"
+    # The fake's credential file (``rotate-cred`` writes ``{"token": ...}``) and the field
+    # names of the synthetic Claude-style blob tests inject.
+    secret_fields = frozenset({"token", "accessToken", "refreshToken"})
 
     def decision(self) -> AgentDecision:
         script = FAKE_DIR / "fake_agent.py"

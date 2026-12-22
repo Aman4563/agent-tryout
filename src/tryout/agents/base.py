@@ -120,6 +120,9 @@ class AgentAdapter(Protocol):
     synthetic: bool  # True only for fake
     prompt_via: Literal["stdin", "file", "arg"]
     cli_mount: str  # where the pinned CLI is mounted read-only
+    # Field names of the CLI's credential file whose values are secrets. The file is read
+    # back after the run, when the agent could have written it: only these fields are taken.
+    secret_fields: frozenset[str]
 
     def decision(self) -> AgentDecision: ...
     def cli_path(self) -> Path: ...
@@ -144,6 +147,12 @@ class AdapterBase:
     @property
     def cli_mount(self) -> str:
         return f"/opt/cli/{self.binary}"
+
+    @property
+    def secret_fields(self) -> frozenset[str]:
+        from tryout.secrets.redact import SECRET_FIELDS
+
+        return SECRET_FIELDS.get(self.name, frozenset())
 
     def decision(self) -> AgentDecision:
         if self._decision is None:
