@@ -58,6 +58,8 @@ INPUTS: dict[str, Callable[[int], str]] = {
         "> " * depth + "a\n" for depth in range(1, int(size**0.5))
     )[:size],
     "deep lists": _repeat("- "),
+    "nested lists in a line": _repeat("+ "),
+    "quotes and lists": _repeat("> - "),
     "deep list lines": lambda size: "".join(
         "  " * depth + "- a\n" for depth in range(int(size**0.5))
     )[:size],

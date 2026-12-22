@@ -13,4 +13,9 @@ issues of pallets/click (https://github.com/pallets/click), which is licensed BS
 Copyright Pallets. The pull request and issue text in them remains its authors'. Whole results were removed, and
 each page's `issueCount` was set to the number of records kept.
 
+`src/tryout/mine/markdown.py` depends on markdown-it-py, and its search for a closing fence
+follows that library's fence rule. markdown-it-py is MIT licensed: Copyright (c) 2020
+ExecutableBookProject; markdown-it, which it ports, Copyright (c) 2014 Vitaly Puzrin, Alex
+Kocharin. The MIT license text is the one in LICENSE.
+
 Product names mentioned in this repository are trademarks of their respective owners.

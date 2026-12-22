@@ -16,6 +16,7 @@ from tests.unit.prs import pr
 from tryout.mine import authorship, markdown
 
 LIMIT_S = 10.0
+FLOOR_S = 0.5  # keeps the growth check quiet where both times are tiny
 
 STEPS: dict[str, Callable[[str], object]] = {
     "reading": lambda text: markdown.read(text, authorship.is_tool_name),
@@ -32,13 +33,18 @@ def _timed(call: Callable[[], object]) -> float:
     return time.thread_time() - start
 
 
-@pytest.mark.parametrize("size", SIZES)
 @pytest.mark.parametrize("name", INPUTS)
-def test_marking_hostile_text_is_fast(name: str, size: int) -> None:
-    text = INPUTS[name](size)
-    assert len(text) <= size
-    hostile = pr(body=text, commit_messages=[text])
-    assert _timed(lambda: authorship.ai_markers(hostile)) < LIMIT_S
+def test_marking_hostile_text_is_fast_and_grows_linearly(name: str) -> None:
+    took = []
+    for size in SIZES:
+        text = INPUTS[name](size)
+        assert len(text) <= size
+        hostile = pr(body=text, commit_messages=[text])
+        took.append(_timed(partial(authorship.ai_markers, hostile)))
+    small, large = took
+    assert large < LIMIT_S
+    # Twice the text: about twice the time if linear, four times if quadratic.
+    assert large < 3 * small + FLOOR_S, f"{small:.2f} s, then {large:.2f} s"
 
 
 @pytest.mark.parametrize("name", INPUTS)

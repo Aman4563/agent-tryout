@@ -113,7 +113,8 @@ def _fence(state: StateBlock, start: int, end: int, silent: bool) -> bool:
 
 
 def _too_deep(state: StateBlock, start: int, end: int, silent: bool) -> bool:
-    if silent or state.level < MAX_DEPTH or state.is_code_block(start):
+    # Indented lines too: under a flattened list they would otherwise read as code.
+    if silent or state.level < MAX_DEPTH:
         return False
     _paragraph(state, start, state.src[state.bMarks[start] : state.eMarks[start]].strip())
     state.line = start + 1
