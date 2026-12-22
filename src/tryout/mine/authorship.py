@@ -15,11 +15,18 @@ _TRAILER_KEY = re.compile("co-authored-by:", re.IGNORECASE)
 _AGENT = re.compile(rf"(?<![A-Za-z])(?:{_AGENTS}|cursoragent)(?![A-Za-z])", re.IGNORECASE)
 # A person who shares a name with a tool: "Claude Martin <claude.martin@example.org>".
 _PERSON = re.compile(
-    r"\s*(?:claude|devin)\s+(?!(?:code|opus|sonnet|haiku|fable|ai|agent|bot|max|instant)\b)"
+    r"\s*(?:claude|devin)\s+(?!(?:code|opus|sonnet|haiku|fable|ai|agent|assistant|bot|max|instant)\b)"
     r"(?-i:[A-Z])[\w'\u2019-]+\s*<(?P<local>[^<>@]*)@(?P<domain>[^<>@]*)>",
     re.IGNORECASE,
 )
-_VENDOR_DOMAINS = ("anthropic.com", "cognition.ai", "cognition-labs.com", "devin.ai")
+_VENDOR_DOMAINS = (
+    "anthropic.com",
+    "cognition.ai",
+    "cognition-labs.com",
+    "devin.ai",
+    "claude.ai",
+    "claude.com",
+)
 # An agent credited as the generator: the whole word, and Cursor only with its capital.
 _GENERATED = re.compile(
     rf"generated (?:with|by) [\[*_`]*{_VENDOR}?((?-i:Cursor)|(?!cursor)(?:{_AGENTS}))"
@@ -73,6 +80,25 @@ _TASK = (
     r"(?:write|draft|generate|create|implement|fix|debug|review|refactor|find|help|add"
     r"|investigate|analy[sz]e|produce|reproduce)"
 )
+# What an admission has to be about, so that a product's own output is not one.
+_WORK = (
+    r"(?:code|tests?|docs?|documentation|changes?|fix|patch|pr|pull\s+request)\b"
+    r"(?![\s-]+(?:blocks?|snippets?|samples?|points?|fences?|spans?)\b)"
+)
+_DETERMINER = r"(?:the|this|these|those|its|my|our|some|all|most)\s+"
+_DESCRIBED = r"(?:(?:of|the|a|an|new|unit|regression|initial|actual|whole)\s+){0,3}"
+_THE_WORK = rf"(?:{_DETERMINER})?{_DESCRIBED}{_WORK}"
+# What may follow the tools on a disclosure line; "were not used" and a placeholder may not.
+_ENDS = (
+    r"(?=[*_]{0,2}[ \t]*(?:\Z|\n|[.;:,(\u2013\u2014]|-\s"
+    r"|(?:for|to|with|was\s+used|used|helped|assisted)\b))"
+)
+
+# A template line still offering choices, looked for a little way along the line only.
+_UNFILLED = (
+    r"(?![^\n]{0,80}?(?:\bor\s+none\b|,\s*(?:other|none)\b|\betc\b|\bdelete\b"
+    r"|\bif\s+(?:not\s+used|applicable|none)\b))"
+)
 
 _STATEMENTS = tuple(
     re.compile(pattern, re.IGNORECASE)
@@ -93,6 +119,19 @@ _STATEMENTS = tuple(
         rf"{_START}(?:(?:this|the)\s+(?:(?:pr|patch|change|commit|code|tests?|docs?"
         rf"|description)\s+)?(?:(?:was|were|is|has\s+been)\s+)?)?{_HOW}{_MADE}\s+"
         rf"(?:with|using|by|{_HELP})\s+{_TOOLS}(?!\s+(?-i:[A-Z][a-z]))",
+        # "X was used to write the tests".
+        rf"{_START}(?:yes,\s+)?{_TOOLS}\s+(?:was|were|has\s+been|have\s+been)\s+{_HOW}used\s+"
+        rf"(?:to\s+(?:help\s+(?:me\s+)?)?{_TASK}|for)\s+{_THE_WORK}",
+        # "X wrote the tests".
+        rf"{_START}{_TOOLS}\s+(?:also\s+)?(?P<alone>wrote)\s+{_THE_WORK}",
+        # "X generated the patch"; without "the", "AI generated tests" describes tests.
+        rf"{_START}{_TOOLS}\s+(?:also\s+)?"
+        r"(?P<alone>drafted|implemented|created|generated|refactored|fixed|developed|authored|coded"
+        rf"|made|prepared|updated|added)\s+{_DETERMINER}{_DESCRIBED}{_WORK}",
+        # "AI disclosure: X".
+        r"\bAI\s+(?:disclosure|assistance)[*_]{0,3}[ \t]*:"
+        rf"{_UNFILLED}[ \t*_]{{0,8}}"
+        rf"(?:yes\b[,.:]?[ \t]+)?(?:used[ \t]+)?(?>{_TOOLS}){_ENDS}",
         # "with help from X".
         rf"\b{_HELP}\s+{_TOOLS}",
         # "X helped me write this".
@@ -101,6 +140,16 @@ _STATEMENTS = tuple(
 )
 # A statement led by one of these is a condition or a denial.
 _LED_BY = re.compile(r"\b(?:if|when|whenever|unless|whether|no|not|without)\s+\Z", re.IGNORECASE)
+
+
+# A ticked box is a statement like any other; an unticked one, with its wrapped lines, is not.
+_TICKED = re.compile(r"^([ \t>*+-]{0,8})\[[xX]\][ \t]*", re.MULTILINE)
+_UNTICKED_ITEM = re.compile(
+    r"^[ \t>]*(?:[-*+]|\d{1,9}[.)])[ \t]+\[[ \t]*\](?!\S).*(?:\n(?:> )*[ \t]+.*)*", re.MULTILINE
+)
+
+
+_BLANK_LINE = re.compile(r"\n[ \t]*\n")
 
 
 def is_tool_name(text: str) -> bool:
@@ -139,20 +188,41 @@ def _trailer_names(text: str) -> list[str]:
 
 def _statements(prose: str) -> Iterator[str]:
     """The tools named by each admission in ``prose``."""
+    prose = _TICKED.sub(r"\1", prose)
     # Brackets left by a reference link with no definition: "[Claude Code][1]".
     prose = _REFERENCE.sub(r"\1", prose)
     for pattern in _STATEMENTS:
         for match in pattern.finditer(prose):
             if _LED_BY.search(prose, max(match.start() - 12, 0), match.start()):
                 continue
-            asked = (match.groupdict().get("verb") or "").lower() == "asked"
+            said = match.groupdict()
+            # Devin is also a person: "asked Devin" and "Devin wrote" may mean one.
+            person = (said.get("verb") or "").lower() == "asked" or said.get("alone") is not None
             for tool in _TOOL_WORD.findall(match["tools"]):
                 name = _tool_name(tool)
-                if not (asked and name == "devin"):
+                if not (person and name == "devin"):
                     yield name
 
 
 _REFERENCE = re.compile(r"\[([^\[\]]*)\](?:\[[^\[\]]*\])?")
+
+
+def _line_names(line: str) -> list[str]:
+    """The tools credited by trailers and "Generated with" marks on one line."""
+    names = _trailer_names(line) + [m[1].lower() for m in _GENERATED.finditer(line)]
+    if not names and _ROBOT.search(line):
+        names = ["generated"]
+    return names
+
+
+def _passages(pr: PRRecord) -> Iterator[markdown.Passage]:
+    """The description as Markdown; each commit message so too, then as the plain text it is."""
+    yield from markdown.read(pr.body, is_tool_name)
+    for message in pr.commit_messages:
+        yield from markdown.read(message, is_tool_name)
+        plain = _UNTICKED_ITEM.sub("", message.replace("\r\n", "\n"))
+        for paragraph in _BLANK_LINE.split(plain):
+            yield markdown.Passage(paragraph, paragraph)
 
 
 def ai_markers(pr: PRRecord) -> list[str]:
@@ -162,13 +232,9 @@ def ai_markers(pr: PRRecord) -> list[str]:
     ``🤖 Generated`` mark that names no known agent is reported as ``generated``.
     """
     found: dict[str, None] = {}
-    for text in (pr.body, *pr.commit_messages):
-        for passage in markdown.read(text, is_tool_name):
-            for line in passage.shown.split("\n"):
-                names = _trailer_names(line) + [m[1].lower() for m in _GENERATED.finditer(line)]
-                if not names and _ROBOT.search(line):
-                    names = ["generated"]
-                found.update(dict.fromkeys(names))
-            if passage.prose is not None:
-                found.update(dict.fromkeys(_statements(passage.prose)))
+    for passage in _passages(pr):
+        for line in passage.shown.split("\n"):
+            found.update(dict.fromkeys(_line_names(line)))
+        if passage.prose is not None:
+            found.update(dict.fromkeys(_statements(passage.prose)))
     return list(found)

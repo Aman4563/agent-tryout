@@ -3,6 +3,23 @@ import pytest
 from tests.unit.prs import pr, recorded
 from tryout.mine.authorship import ai_markers
 
+# Markdown hides these in a description; a commit message is plain text and shows them.
+PLAIN = {
+    text: ["claude"]
+    for text in (
+        "Run `I used Claude` to see it.",
+        "```\nI used Claude\n```",
+        "> ~~~text\n> I used Claude\n> ~~~",
+        "```\nI used Claude\n```\nand then\n```\nstray",
+        "````\n```\nI used Claude\n````",
+        "<!-- I used Claude -->",
+        "- a\n\n  ```\n  I used Claude.\n  ```",
+        "    I used Claude.",
+        "<!--\nI used Claude.\n-->",
+        "text <!-- I used Claude. --> text",
+    )
+} | {"<!-- Say if this was Generated with Copilot. -->\nA fix.": ["copilot"]}
+
 
 @pytest.mark.parametrize(
     ("text", "markers"),
@@ -30,7 +47,7 @@ from tryout.mine.authorship import ai_markers
 )
 def test_ai_trailer_detected(text: str, markers: list[str]) -> None:
     assert ai_markers(pr(body=text, commit_messages=[])) == markers
-    assert ai_markers(pr(body="", commit_messages=[text])) == markers
+    assert ai_markers(pr(body="", commit_messages=[text])) == PLAIN.get(text, markers)
 
 
 @pytest.mark.parametrize(
@@ -137,7 +154,7 @@ def test_ai_trailer_detected(text: str, markers: list[str]) -> None:
 )
 def test_first_person_statement(text: str, markers: list[str]) -> None:
     assert ai_markers(pr(body=text, commit_messages=[])) == markers
-    assert ai_markers(pr(body="", commit_messages=[text])) == markers
+    assert ai_markers(pr(body="", commit_messages=[text])) == PLAIN.get(text, markers)
 
 
 HIDDEN = "I used Claude."
@@ -245,7 +262,7 @@ HIDDEN = "I used Claude."
 )
 def test_as_github_shows_it(text: str, markers: list[str]) -> None:
     assert ai_markers(pr(body=text, commit_messages=[])) == markers
-    assert ai_markers(pr(body="", commit_messages=[text])) == markers
+    assert ai_markers(pr(body="", commit_messages=[text])) == PLAIN.get(text, markers)
 
 
 def test_markers_from_body_and_commits_are_listed_once() -> None:
@@ -266,3 +283,85 @@ def test_comment_opened_in_one_message_does_not_hide_the_next() -> None:
 
 def test_recorded_pull_requests_carry_no_marker() -> None:
     assert [ai_markers(p) for p in recorded().values()] == [[]] * 9
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- [x] Written with Claude",
+        "- [x] This PR was written with Claude.",
+        "- [X] Used Claude Code to write the tests.",
+        "- [x] Used Claude Code to write the tests.",
+        "AI disclosure: Claude Code used for the tests",
+        "AI assistance: Copilot helped with tests",
+        "AI disclosure: Claude, Copilot",
+        "Co-authored-by: Claude Assistant <claude@claude.ai>",
+        "Co-authored-by: Claude Assistant <someone@example.org>",
+        "Co-authored-by: Claude Smith <claude@claude.com>",
+        "```\n\n    I used Claude.",
+        "- ```\n\n      I used Claude.",
+        "> ~~~\n>\n>     I used Claude.",
+        "<div>\na < b. I used Claude. c > d\n</div>",
+        "AI was used to write the tests",
+        "An LLM was used for the docs.",
+        "Claude wrote the tests",
+        "Claude also wrote unit tests for this.",
+        "Claude generated the patch.",
+        "AI disclosure: Claude Code",
+        "AI assistance: Claude Code (for the tests).",
+        "**AI disclosure:** Claude",
+        "AI assistance: yes, Claude",
+    ],
+)
+def test_wider_admissions(text: str) -> None:
+    for marked in (pr(body=text, commit_messages=[]), pr(body="", commit_messages=[text])):
+        assert ai_markers(marked) != []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "- [ ] Written with Claude",
+        "- [ ] AI was used to write the tests",
+        "AI disclosure: none",
+        "AI disclosure: No AI was used",
+        "AI assistance: AI tools were not used.",
+        "AI disclosure:",
+        "AI assistance: <!-- name the tool -->",
+        "AI disclosure: [e.g. Claude, Copilot]",
+        "AI disclosure: Claude/Copilot/other",
+        "No AI was used",
+        "AI disclosure: Claude, Copilot, other",
+        "AI disclosure: Claude, Copilot, or none",
+        "AI disclosure: Claude, Copilot or none",
+        "AI assistance: Claude (delete if not used)",
+        "AI disclosure: Claude, Copilot, etc.",
+        "Devin wrote the tests",
+        "Devin added the tests.",
+        "No AI was used to write the tests.",
+        "AI was not used to write the tests.",
+        "Describe how AI was used to write the code.",
+        "Claude wrote an invalid response",
+        "Claude generated a response the parser rejects.",
+        "Claude wrote the code block without a closing fence.",
+        "AI generated tests are often flaky.",
+        "Fix the crash when Claude wrote the tests",
+        "An LLM was used to generate the reply shown to users.",
+    ],
+)
+def test_look_alikes_are_not_admissions(text: str) -> None:
+    for unmarked in (pr(body=text, commit_messages=[]), pr(body="", commit_messages=[text])):
+        assert ai_markers(unmarked) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```\nCo-authored-by: x\n```\n```\nI used Claude.\n```",
+        "Fix\n\n    I used Claude.",
+        "Fix <!-- I used Claude. --> it",
+    ],
+)
+def test_commit_messages_are_plain_text(text: str) -> None:
+    assert ai_markers(pr(body="", commit_messages=[text])) == ["claude"]
+    assert ai_markers(pr(body=text, commit_messages=[])) == []

@@ -94,5 +94,12 @@ INPUTS: dict[str, Callable[[int], str]] = {
     "quote marks": _repeat("> "),
     "list digits": _repeat("9"),
     "space in a list item": _repeat(" ", "- "),
+    "disclosure lines": _repeat("AI disclosure: "),
+    "tool wrote": _repeat("Claude wrote the "),
+    "tool was used": _repeat(". AI was used to "),
+    "ticked boxes": _repeat("- [x] "),
+    "ticked box lines": _repeat("> [x]\n"),
+    "indented after an unclosed fence": _repeat("    a\n\n", "```\n\n"),
+    "open tags": _repeat("<a ", "<div>\n"),
 }
 SIZES = (65_000, 130_000)

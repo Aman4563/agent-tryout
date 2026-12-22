@@ -3,7 +3,8 @@
 The text is untrusted, so the parse has to stay close to linear and must not drop anything a
 reader would see. Three rules are changed for that, or to follow what GitHub shows:
 
-- a fence with no closing fence is not a code block: its mark goes and the text is read;
+- a fence with no closing fence is not a code block: its mark goes and the text is read,
+  indented lines too;
 - past ``MAX_DEPTH`` quote and list marks are plain text, where the parser would skip the rest;
 - ``<!--`` with no ``-->`` after it opens nothing.
 """
@@ -25,7 +26,7 @@ MAX_DEPTH = 16  # nested quote and list levels
 _FENCE = re.compile(r"`{3,}|~{3,}")
 _QUOTE = re.compile(r"(?: {0,3}> ?)*")
 _UNTICKED = re.compile(r"\[\s*\](?=\s|\Z)")
-_TAG = re.compile(r"<[^<>]*>")
+_TAG = re.compile(r"<(?=[A-Za-z/!?])[^<>]*>")
 _HTML_MARKS = re.compile(r"(?<![A-Za-z0-9])[*_`]+|[*_`]+(?![A-Za-z0-9])")
 
 
@@ -57,8 +58,9 @@ def _paragraph(state: StateBlock, start: int, text: str) -> None:
     state.push("paragraph_close", "p", -1)
 
 
-def _closed(state: StateBlock, start: int, end: int, mark: str) -> bool:
-    """Whether the fence opened on line ``start`` is closed inside its container.
+def _unclosed_until(state: StateBlock, start: int, end: int, mark: str) -> int | None:
+    """``None`` if the fence opened on line ``start`` is closed inside its container, else
+    the line where the container stops.
 
     A search that fails has read the whole container, so the closing fences it passed are
     remembered and no later opener there reads those lines again.
@@ -69,7 +71,8 @@ def _closed(state: StateBlock, start: int, end: int, mark: str) -> bool:
     known = searched.get(key)
     if known and known.start <= start < known.stop:
         after = bisect_right(known.lines, start)
-        return after < len(known.lines) and known.longest[after] >= len(mark)
+        closed = after < len(known.lines) and known.longest[after] >= len(mark)
+        return None if closed else known.stop
     closers: list[tuple[int, int]] = []
     line = start
     while (line := line + 1) < end:
@@ -82,14 +85,14 @@ def _closed(state: StateBlock, start: int, end: int, mark: str) -> bool:
         stop = state.skipCharsStr(position, mark[0])
         if state.skipSpaces(stop) >= maximum:
             if stop - position >= len(mark):
-                return True
+                return None
             closers.append((line, stop - position))
     longest, best = [], 0
     for _, length in reversed(closers):
         best = max(best, length)
         longest.append(best)
     searched[key] = _Searched(start, line, [at for at, _ in closers], longest[::-1])
-    return False
+    return line
 
 
 def _fence(state: StateBlock, start: int, end: int, silent: bool) -> bool:
@@ -103,12 +106,29 @@ def _fence(state: StateBlock, start: int, end: int, silent: bool) -> bool:
     rest = state.src[opening.end() : maximum]
     if opening[0][0] == "`" and "`" in rest:
         return False
-    if _closed(state, start, end, opening[0]):
+    stop = _unclosed_until(state, start, end, opening[0])
+    if stop is None:
         return fence(state, start, end, silent)
     if not silent:
+        state.env["unclosed_until"] = max(stop, state.env.get("unclosed_until", 0))
         if rest.strip():
             _paragraph(state, start, rest.strip())
         state.line = start + 1
+    return True
+
+
+def _after_unclosed(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    """Indented lines that an unclosed fence holds are text, not an indented code block."""
+    stop = min(end, state.env.get("unclosed_until", 0))
+    if silent or start >= stop or not state.is_code_block(start):
+        return False
+    lines = []
+    line = start
+    while line < stop and not state.isEmpty(line) and state.is_code_block(line):
+        lines.append(state.src[state.bMarks[line] + state.tShift[line] : state.eMarks[line]])
+        line += 1
+    _paragraph(state, start, "\n".join(lines))
+    state.line = line
     return True
 
 
@@ -126,6 +146,7 @@ def _parser() -> MarkdownIt:
     ends: RuleOptionsType = {"alt": ["paragraph", "reference", "blockquote", "list"]}
     parser.block.ruler.at("fence", _fence, ends)
     parser.block.ruler.before("table", "too_deep", _too_deep)
+    parser.block.ruler.before("code", "after_unclosed", _after_unclosed)
     return parser
 
 
