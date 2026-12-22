@@ -68,6 +68,8 @@ MAX_AGENT_STDOUT_BYTES = 512 * 1024 * 1024
 MAX_AGENT_STDERR_BYTES = 64 * 1024 * 1024
 MAX_PROXY_LOG_BYTES = 64 * 1024 * 1024
 MAX_EXPORT_BYTES = 256 * 1024 * 1024  # each post-run export command's stdout
+# A test run's JUnit file: 4 MB when 1,300 tests of click fail; at the cap, parsing takes 380 MB.
+MAX_JUNIT_BYTES = 16 * 1024 * 1024
 MAX_CREDENTIAL_BYTES = 1024 * 1024  # a credential file read back after the run
 # agent.diff: over it, the run is void and keeps no diff (an honest 127 MiB diff took 143 s of
 # the 300 s budget to make, redact and scan, with git at 372 MiB, under its 512 MiB cap).

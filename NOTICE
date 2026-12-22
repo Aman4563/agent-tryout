@@ -13,6 +13,9 @@ issues of pallets/click (https://github.com/pallets/click), which is licensed BS
 Copyright Pallets. The pull request and issue text in them remains its authors'. Whole results were removed, and
 each page's `issueCount` was set to the number of records kept.
 
+`tests/fixtures/junit/pytest-click.xml` is the record of one run of click's own tests, with their
+names and messages. click is licensed BSD-3-Clause, Copyright 2014 Pallets.
+
 Task data: the task files that `tryout mine` writes under `tasks/` hold code, tests and issue
 text taken from the mined repository. The code and tests keep that repository's license; the
 issue text remains its authors'. The repositories are:

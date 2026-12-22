@@ -5,7 +5,7 @@ FROM ${BASE}
 USER root
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends git bash ripgrep curl ca-certificates procps; \
+    apt-get install -y --no-install-recommends git bash ripgrep curl ca-certificates procps less; \
     rm -rf /var/lib/apt/lists/*; \
     if getent passwd 1000 >/dev/null; then \
         old="$(getent passwd 1000 | cut -d: -f1)"; \

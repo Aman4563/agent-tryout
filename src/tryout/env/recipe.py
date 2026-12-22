@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import date
 from typing import Annotated, Literal
@@ -27,7 +29,7 @@ class Recipe(Strict):
     deps_files: list[str]
     install: list[str]
     prepare: list[str]
-    env: dict[str, str]
+    env: dict[str, str]  # of every container of the repo: the agent's as well as the tests'
     test_cmd: str
     test_cmd_human: str
     typecheck_cmd: str | None
@@ -84,6 +86,14 @@ def load_recipe(slug: str) -> Recipe:
     return recipe
 
 
+def deps_key(recipe: Recipe, files: dict[str, bytes]) -> str:
+    """Names a dependency image: 12 hex digits over the base image, the install commands and
+    the dependency files (path to content). Nothing else of the repo or the recipe counts."""
+    hashes = {path: hashlib.sha256(files[path]).hexdigest() for path in sorted(files)}
+    inputs = json.dumps([recipe.base_image, recipe.install, hashes])
+    return hashlib.sha256(inputs.encode()).hexdigest()[:12]
+
+
 def _glob_regex(glob: str) -> str:
     parts = re.split(r"(\*\*/|\*\*|\*|\?)", glob)
     wildcards = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
@@ -94,6 +104,10 @@ def matches_any(path: str, globs: list[str]) -> bool:
     """True when the whole repo-relative ``path`` matches one of ``globs``.
 
     ``*`` and ``?`` stay within one path segment, ``**`` crosses them, and ``**/`` also
-    matches no directory at all.
+    matches no directory at all. A glob that starts with ``!`` takes the paths it matches out
+    again, wherever it stands in the list.
     """
+    taken_out = [glob[1:] for glob in globs if glob.startswith("!")]
+    if any(re.fullmatch(_glob_regex(glob), path) for glob in taken_out):
+        return False
     return any(re.fullmatch(_glob_regex(glob), path) for glob in globs)
