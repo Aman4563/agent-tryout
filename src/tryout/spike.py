@@ -32,7 +32,7 @@ from typing import Literal
 from tryout import config
 from tryout.agents.base import AgentAdapter, AgentDecision, SessionIdRejected, get_adapter
 from tryout.sandbox import collect, docker, toy
-from tryout.sandbox.container import AgentSandbox
+from tryout.sandbox.container import WORKSPACE, AgentSandbox
 from tryout.sandbox.workspace import populate
 from tryout.schema import AgentConfig
 from tryout.secrets import keychain
@@ -301,8 +301,8 @@ def _readback_unreadable_reason() -> str:
 
 def _readback_missing_reason() -> str:
     """The spike wrote the file, so the agent removed or emptied it, and what it held last (a
-    rotated credential) is not known. An agent that rotates the credential and then restores
-    the original bytes leaves no trace here (a known limit)."""
+    rotated credential) is not known. An agent that rotates the credential and then writes
+    other content (the original bytes, or anything not empty) is not noticed (a known limit)."""
     return (
         "readback_missing: the credential file written before the run was absent or empty "
         f"after it; {META_ONLY}"
@@ -750,7 +750,7 @@ def _run_exports(box: AgentSandbox, commands: list[list[str]], exports: Path) ->
     for index, command in enumerate(commands):
         try:
             collect.stream_to_file(
-                ["docker", *docker.EXEC_AS_AGENT, box.agent, *command],
+                ["docker", *docker.EXEC_AS_AGENT, "-w", WORKSPACE, box.agent, *command],
                 exports / f"{index}.out",
                 max_bytes=config.MAX_EXPORT_BYTES,
                 timeout_s=EXPORT_TIMEOUT_S,
@@ -783,14 +783,20 @@ class _Collected:
 
 
 def _collect(
-    box: AgentSandbox, adapter: AgentAdapter, d: AgentDecision, staging: Path
+    box: AgentSandbox,
+    adapter: AgentAdapter,
+    d: AgentDecision,
+    staging: Path,
+    *,
+    credential_written: bool,
 ) -> _Collected:
     """Collect everything the run left, once the agent has exited, and remove the sandbox.
+    ``credential_written``: the harness put the credential file there, so it must still be.
     Never raises: the agent can make any step here fail or stall, so a failure is a void
     reason and the run is kept."""
     got = _Collected()
     try:
-        _collect_into(got, box, adapter, d, staging)
+        _collect_into(got, box, adapter, d, staging, credential_written)
     except Exception as exc:
         # Defence in depth: each step handles the failures it is known to have.
         got.reasons.append(
@@ -801,7 +807,12 @@ def _collect(
 
 
 def _collect_into(
-    got: _Collected, box: AgentSandbox, adapter: AgentAdapter, d: AgentDecision, staging: Path
+    got: _Collected,
+    box: AgentSandbox,
+    adapter: AgentAdapter,
+    d: AgentDecision,
+    staging: Path,
+    credential_written: bool,
 ) -> None:
     exports = staging / "exports"
     exports.mkdir()
@@ -815,14 +826,20 @@ def _collect_into(
     refused = _collect_session(box.agent, d.session_paths, session)
     if d.auth.file_rel is not None:
         got.after = _read_back(box, d.auth.file_rel)
-        if got.after is not None and not got.after.strip():
+        if credential_written and got.after is not None and not got.after.strip():
             got.reasons.append(_readback_missing_reason())
             got.meta_only = True
-    # The agent container goes first: then nothing can add to the proxy log while it is read.
+    # The agent container goes first, so that nothing can reach the proxy any more. Then the
+    # proxy is stopped: it logs a connection when it closes, which the far end may never do.
     if not box.remove_agent():
         got.reasons.append(
             "sandbox_not_removed: the agent container could not be removed, so the workspace and "
             "the proxy log may have changed while they were collected"
+        )
+    if not box.stop_proxy():
+        got.reasons.append(
+            "proxy_not_stopped: the proxy did not stop cleanly, so connections may be missing "
+            "from its log"
         )
     try:
         capped = box.save_proxy_log(staging / PROXY)
@@ -853,8 +870,8 @@ def _collect_into(
 
 def _remove(box: AgentSandbox) -> None:
     """Remove everything the run started. A failure is printed, not raised: it would hide a run
-    already kept, or the error that ended it. Containers still there are named: they may hold
-    the run's credentials in their environment."""
+    already kept, or the error that ended it. What is still there is named: a container may hold
+    the run's credentials in its environment, the workspace volume unredacted output."""
     problems: list[str] = []
     try:
         box.stop()
@@ -868,9 +885,10 @@ def _remove(box: AgentSandbox) -> None:
         problems.append(f"removal by label failed ({type(exc).__name__})")
     if problems:
         print(
-            f"warning: could not remove the containers of {box.run_id}: {'; '.join(problems)}. "
-            "They may still hold its credentials. Remove them with: docker rm -f "
-            f"$(docker ps -aq --filter label=tryout.run={box.run_id})",
+            f"warning: could not remove everything of {box.run_id}: {'; '.join(problems)}. "
+            "A container may hold its credentials, a volume unredacted output. Find them with "
+            f"docker ps -a, docker network ls and docker volume ls, each with "
+            f"--filter label=tryout.run={box.run_id}, and remove them.",
             file=sys.stderr,
         )
 
@@ -964,7 +982,8 @@ def run_spike(
         # Inside the try: a harness failure while concluding purges staging too. Failures that
         # agent input can cause end inside _conclude, with meta.json kept.
         try:
-            got = _collect(box, adapter, d, staging)
+            written = cred_file is not None and d.auth.file_rel is not None
+            got = _collect(box, adapter, d, staging, credential_written=written)
             meta["proxy_log_capped"] = got.proxy_log_capped
             meta["exports_skipped"] = got.exports_skipped
             reasons = got.reasons

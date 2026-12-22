@@ -1,6 +1,11 @@
 import asyncio
+import contextlib
 import io
 import json
+import signal
+import socket
+import subprocess
+import sys
 from collections.abc import Awaitable, Callable
 
 import pytest
@@ -499,3 +504,79 @@ def test_read_proxy_log_defaults_host_len_for_older_lines() -> None:
         '"bytes_up":1,"bytes_down":2,"ms":3}'
     )
     assert read_proxy_log(line)[0].host_len == len("a.example.com")
+
+
+# --- A connection still open when the proxy stops is logged ---
+
+_SERVE = """
+import asyncio, sys
+from tryout.sandbox.egress import serve_connect
+port, upstream = int(sys.argv[1]), int(sys.argv[2])
+allow = frozenset({"127.0.0.1"})
+asyncio.run(serve_connect("127.0.0.1", port, allow, frozenset({upstream}), "enforce", sys.stdout))
+"""
+
+
+@pytest.mark.parametrize("client", ["open", "gone", "sending more than is read"])
+def test_a_tunnel_open_at_sigterm_is_logged(client: str) -> None:
+    """The far end decides when a tunnel closes, so one that never does would keep its
+    connection out of the log. SIGTERM logs it, with the bytes so far, and the proxy exits."""
+    with socket.create_server(("127.0.0.1", 0)) as upstream, socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        port, target = spare.getsockname()[1], upstream.getsockname()[1]
+        spare.close()
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _SERVE, str(port), str(target)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )  # fmt: skip
+        try:
+            assert proc.stderr is not None and "listening" in proc.stderr.readline()
+            conn = socket.create_connection(("127.0.0.1", port), timeout=10)
+            conn.sendall(f"CONNECT 127.0.0.1:{target} HTTP/1.1\r\n\r\n".encode())
+            assert b"200" in conn.recv(256)
+            far, _ = upstream.accept()
+            conn.sendall(b"hello")
+            assert far.recv(5) == b"hello"
+            if client == "gone":
+                conn.close()
+                assert far.recv(1) == b""
+            elif client != "open":
+                conn.settimeout(1)
+                with contextlib.suppress(TimeoutError):
+                    while True:
+                        conn.sendall(b"x" * 65536)
+            proc.send_signal(signal.SIGTERM)
+            out, _ = proc.communicate(timeout=20)
+            conn.close()
+            far.close()
+        finally:
+            proc.kill()
+    assert proc.returncode == 0
+    (entry,) = read_proxy_log(out)
+    assert (entry.host, entry.port, entry.decision) == ("127.0.0.1", target, "allow")
+    assert entry.reason.endswith(";open-at-stop")
+    assert entry.bytes_up > 65536 if client.startswith("sending") else entry.bytes_up == 5
+
+
+def test_bytes_are_counted_when_forwarded_not_when_the_far_end_reads_them() -> None:
+    """A tunnel cut off while the far end is not reading still logs what was handed to it."""
+
+    class Unread:
+        def write(self, data: bytes) -> None:
+            pass
+
+        async def drain(self) -> None:
+            await asyncio.sleep(3600)
+
+        def can_write_eof(self) -> bool:
+            return False
+
+    async def scenario() -> int:
+        reader = asyncio.StreamReader()
+        reader.feed_data(b"hello")
+        count = egress._Count()
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(egress._pipe(reader, Unread(), count), 0.2)  # type: ignore[arg-type]
+        return count.total
+
+    assert asyncio.run(scenario()) == 5

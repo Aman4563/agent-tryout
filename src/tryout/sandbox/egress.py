@@ -4,7 +4,7 @@ This file is copied alone into the egress image, so module-level imports are sta
 library only. Run it as ``python -m tryout.sandbox.egress`` or ``python egress.py``; it reads
 ``TRYOUT_ALLOW`` (comma list), ``TRYOUT_EGRESS_MODE`` (``enforce`` or ``log-only``) and
 ``TRYOUT_EGRESS_PORTS`` (default ``443``), listens on 0.0.0.0:3128 and writes one JSON line
-per connection to stdout.
+per connection to stdout: when it closes, or on SIGTERM for those still open.
 
 An allowed name is resolved once by the proxy; if any of its addresses is loopback, private,
 link-local, reserved, multicast, unspecified or otherwise non-global (and not listed
@@ -22,6 +22,7 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import socket
 import sys
 import tempfile
@@ -49,7 +50,8 @@ _LOG_HOST_MAX = 253  # escaped characters of the client's host kept in a log lin
 
 @dataclass(frozen=True)
 class ProxyEntry:
-    """One connection, as logged when it closed."""
+    """One connection, as logged when it closed (or was still open when the proxy stopped:
+    ``reason`` then ends in ``;open-at-stop``)."""
 
     ts: str
     host: str
@@ -229,20 +231,25 @@ def _log_host(host: str) -> str:
     return "".join(kept)
 
 
-async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> int:
-    total = 0
+@dataclass
+class _Count:
+    """The bytes one direction forwarded so far, readable while the tunnel is open."""
+
+    total: int = 0
+
+
+async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, count: _Count) -> None:
     try:
         while data := await reader.read(_CHUNK):
             writer.write(data)
+            count.total += len(data)
             await writer.drain()
-            total += len(data)
     except (ConnectionError, OSError):
         pass
     finally:
         with contextlib.suppress(OSError, RuntimeError):
             if writer.can_write_eof():
                 writer.write_eof()
-    return total
 
 
 async def _respond(writer: asyncio.StreamWriter, status: str, extra: str = "") -> None:
@@ -281,7 +288,7 @@ async def _handle(
     started = time.monotonic()
     ts = datetime.now(UTC).isoformat()
     host, port, decision, reason = "", 0, "deny", "bad-request"
-    up = down = 0
+    up, down = _Count(), _Count()
     upstream: asyncio.StreamWriter | None = None
     try:
         try:
@@ -338,19 +345,18 @@ async def _handle(
             return
         writer.write(b"HTTP/1.1 200 Connection established\r\n\r\n")
         await writer.drain()
-        up, down = await asyncio.gather(_pipe(reader, upstream), _pipe(up_reader, writer))
+        await asyncio.gather(_pipe(reader, upstream, up), _pipe(up_reader, writer, down))
     except (ConnectionError, OSError):
         pass
+    except asyncio.CancelledError:
+        reason = f"{reason};open-at-stop"
+        raise
     except Exception as exc:
         # Never log an unexpected failure as an allowed connection.
         decision, reason = "deny", f"{reason};internal-error:{type(exc).__name__}"
         await _respond(writer, "502 Bad Gateway")
     finally:
-        for stream in (upstream, writer):
-            if stream is not None:
-                stream.close()
-                with contextlib.suppress(ConnectionError, OSError):
-                    await stream.wait_closed()
+        # Logged before anything is awaited: closing waits for a far end that may not read.
         record = {
             "ts": ts,
             "host": _log_host(host),
@@ -358,12 +364,17 @@ async def _handle(
             "port": port,
             "decision": decision,
             "reason": reason,
-            "bytes_up": up,
-            "bytes_down": down,
+            "bytes_up": up.total,
+            "bytes_down": down.total,
             "ms": int((time.monotonic() - started) * 1000),
         }
         log.write(json.dumps(record, separators=(",", ":")) + "\n")
         log.flush()
+        for stream in (upstream, writer):
+            if stream is not None:
+                stream.close()
+                with contextlib.suppress(ConnectionError, OSError):
+                    await stream.wait_closed()
 
 
 async def start_connect_server(
@@ -376,8 +387,10 @@ async def start_connect_server(
     *,
     resolver: Resolver = resolve,
     connector: Connector = _open,
+    connections: set[asyncio.Task[None]] | None = None,
 ) -> asyncio.Server:
-    """Start listening and return the server (port 0 picks a free port).
+    """Start listening and return the server (port 0 picks a free port). The task of each
+    open connection is kept in ``connections``, if given.
 
     ``resolver`` and ``connector`` are seams for tests; production uses DNS and TCP.
     """
@@ -385,6 +398,10 @@ async def start_connect_server(
         raise ValueError(f"unknown egress mode: {mode!r}")
 
     async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        task = asyncio.current_task()
+        if connections is not None and task is not None:
+            connections.add(task)
+            task.add_done_callback(connections.discard)
         await _handle(reader, writer, allow, ports, mode, log, resolver, connector)
 
     return await asyncio.start_server(handler, bind, port, limit=_HEADER_LIMIT)
@@ -398,10 +415,21 @@ async def serve_connect(
     mode: Mode,
     log: TextIO,
 ) -> None:
-    server = await start_connect_server(bind, port, allow, ports, mode, log)
+    """Serve until SIGTERM, then log every connection still open and return."""
+    stop = asyncio.Event()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+    connections: set[asyncio.Task[None]] = set()
+    server = await start_connect_server(
+        bind, port, allow, ports, mode, log, connections=connections
+    )
     print(f"egress listening on {bind}:{port} mode={mode}", file=sys.stderr, flush=True)
-    async with server:
-        await server.serve_forever()
+    await stop.wait()
+    server.close()  # not awaited: that would wait for the connections to close
+    still_open = list(connections)
+    for task in still_open:
+        task.cancel()
+    if still_open:
+        await asyncio.wait(still_open, timeout=1)
 
 
 def _env_set(name: str) -> frozenset[str]:

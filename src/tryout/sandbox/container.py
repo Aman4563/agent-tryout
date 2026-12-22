@@ -428,6 +428,17 @@ class AgentSandbox:
         except (subprocess.SubprocessError, OSError):
             return False
 
+    def stop_proxy(self) -> bool:
+        """Stop the egress container, which makes it log the connections still open; its log
+        stays readable. False if it did not exit by itself (killed, or out of memory earlier),
+        so its log may lack some; a docker call that fails or stalls is not raised."""
+        try:
+            stopped = docker.run(["stop", "-t", "10", self.proxy], check=False)
+            code = docker.run(["wait", self.proxy], check=False)
+            return stopped.returncode == code.returncode == 0 and code.stdout.strip() == b"0"
+        except (subprocess.SubprocessError, OSError):
+            return False
+
     def stop(self) -> None:
         """Remove the agent and egress containers and the network; keep the volume. A docker
         call that fails or stalls is not raised."""

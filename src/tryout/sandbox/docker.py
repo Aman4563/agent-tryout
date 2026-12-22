@@ -57,19 +57,29 @@ def _lines(args: list[str]) -> list[str]:
 
 def rm_by_label(run_id: str) -> list[str]:
     """Remove every container, network and volume labelled ``tryout.run=<run_id>``. Returns
-    the names of the containers still there afterwards. A step that fails or stalls does not
-    stop the others; that last listing raises if it fails."""
+    what is still there afterwards ("volume NAME"), or what could not be listed. A step that
+    fails or stalls does not stop the others and is not raised."""
     selector = f"label=tryout.run={run_id}"
     for listing, removal in (
         (["ps", "-aq"], ["rm", "-f"]),
         (["network", "ls", "-q"], ["network", "rm"]),
         (["volume", "ls", "-q"], ["volume", "rm", "-f"]),
     ):
-        with contextlib.suppress(subprocess.SubprocessError):
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
             found = _lines([*listing, "--filter", selector])
             if found:
                 run([*removal, *found], check=False)
-    return _lines(["ps", "-a", "--filter", selector, "--format", "{{.Names}}"])
+    left: list[str] = []
+    for kind, listing in (
+        ("container", ["ps", "-a", "--format", "{{.Names}}"]),
+        ("network", ["network", "ls", "--format", "{{.Name}}"]),
+        ("volume", ["volume", "ls", "--format", "{{.Name}}"]),
+    ):
+        try:
+            left += [f"{kind} {name}" for name in _lines([*listing, "--filter", selector])]
+        except (subprocess.SubprocessError, OSError) as exc:
+            left.append(f"{kind}s that could not be listed ({type(exc).__name__})")
+    return left
 
 
 def network_create_internal(name: str, *, labels: dict[str, str] | None = None) -> None:

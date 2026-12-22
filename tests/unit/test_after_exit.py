@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from tests.unit.tokens import fake_account_blob
+from tests.unit.tokens import FAKE_OAUTH, fake_account_blob
 from tryout import config, spike
 from tryout.agents import fake
 from tryout.sandbox import collect, container, docker, toy
@@ -58,7 +58,9 @@ class FakeDocker:
         self.interrupts: Callable[[list[str]], bool] = lambda args: False
         self.look = b"file\n"
         self.credential = fake_account_blob()
-        self.remaining = b""  # container names still listed after the final removal
+        # Names still listed after the final removal, by the first word of the listing call.
+        self.remaining = {"ps": b"", "network": b"", "volume": b""}
+        self.proxy_exit = b"0\n"
         self.stderr = b"Error response from daemon: container is not running"
 
     def run(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
@@ -74,8 +76,10 @@ class FakeDocker:
             out = b"stopped\n"
         elif _is_look(args):
             out = self.look
-        elif args[0] == "ps" and "{{.Names}}" in args:
-            out = self.remaining
+        elif args[0] == "wait":
+            out = self.proxy_exit
+        elif "--format" in args:
+            out = self.remaining[args[0]]
         return subprocess.CompletedProcess(args, 0, out, b"")
 
     def stream(
@@ -162,6 +166,9 @@ REMOVED = (
     "sandbox_not_removed: the agent container could not be removed, so the workspace and the "
     "proxy log may have changed while they were collected"
 )
+NOT_STOPPED = (
+    "proxy_not_stopped: the proxy did not stop cleanly, so connections may be missing from its log"
+)
 TREE = "tree_unreadable: the final workspace could not be collected (CollectError)"
 
 
@@ -173,6 +180,8 @@ TREE = "tree_unreadable: the final workspace could not be collected (CollectErro
         (_is_look, UNREADABLE, False),
         (lambda args: "cat" in args, UNREADABLE, False),
         (_is_logs, PROXY, False),
+        (lambda args: args[0] == "stop", NOT_STOPPED, True),
+        (lambda args: args[0] == "wait", NOT_STOPPED, True),
         (lambda args: args[0] == "exec" and "tar" in args, SESSION, False),
         (lambda args: args[:2] == ["rm", "-f"], REMOVED, True),
         (lambda args: args[:2] == ["network", "rm"], None, True),
@@ -180,7 +189,19 @@ TREE = "tree_unreadable: the final workspace could not be collected (CollectErro
         # The collector that failed is then removed: a stall there must not replace its error.
         (lambda args: _is_final_tar(args) or "collect-" in args[-1], TREE, True),
     ],
-    ids=["kill", "look", "cat", "logs", "session", "rm", "network-rm", "tree", "tree-and-rm"],
+    ids=[
+        "kill",
+        "look",
+        "cat",
+        "logs",
+        "stop",
+        "wait",
+        "session",
+        "rm",
+        "network-rm",
+        "tree",
+        "tree-and-rm",
+    ],
 )
 def test_a_docker_call_that_stalls_or_fails_keeps_the_run(
     engine: FakeDocker,
@@ -201,9 +222,11 @@ def test_everything_stalling_at_once_keeps_the_run_with_every_reason(
     engine.stalls = lambda args: True
     folder, meta = _run()
     assert [p.name for p in folder.iterdir()] == ["meta.json"]
-    assert meta["void_reason"] == "; ".join([CLEANUP, REMOVED, PROXY, SESSION, UNREADABLE])
+    assert meta["void_reason"] == "; ".join(
+        [CLEANUP, REMOVED, NOT_STOPPED, PROXY, SESSION, UNREADABLE]
+    )
     warning = capsys.readouterr().err
-    assert "could not remove the containers" in warning and folder.name in warning
+    assert "could not remove everything" in warning and folder.name in warning
 
 
 def test_a_final_cleanup_that_fails_does_not_hide_the_run(
@@ -350,6 +373,10 @@ def test_every_command_in_the_agent_container_runs_as_the_agent(
     assert len(execs) == 7, "credential, prompt, export, session, look, cat and the agent"
     for args in execs:
         assert args[:3] == ["exec", "--user", "1000:1000"], args
+        # The container's own directory is PID 1's (/): a command that is not given only
+        # absolute paths must name the workspace.
+        if "cli" in args or "--mode" in args:
+            assert args[args.index("-w") + 1] == "/workspace", args
 
 
 @pytest.mark.parametrize("how", ["absent", "empty", "blank"])
@@ -369,13 +396,20 @@ def test_a_written_credential_file_that_is_gone_keeps_only_meta(
     )
 
 
-def test_the_proxy_log_is_read_once_the_agent_container_is_gone(engine: FakeDocker) -> None:
-    """Nothing can reach the proxy while its log is read, so the log is complete."""
+def test_the_proxy_log_is_read_once_the_agent_is_gone_and_the_proxy_stopped(
+    engine: FakeDocker,
+) -> None:
+    """Nothing can reach the proxy any more, and stopping it makes it log the connections
+    still open, so its log is read last."""
     _run()
-    steps = [args for args in engine.calls if args[:2] == ["rm", "-f"] or _is_logs(args)]
+    steps = [
+        args
+        for args in engine.calls
+        if args[:2] == ["rm", "-f"] or args[0] in ("stop", "wait", "logs")
+    ]
     assert steps[0][2:] == [a for a in steps[0] if a.startswith("agent-")]
-    assert _is_logs(steps[1])
-    assert any(name.startswith("egress-") for name in steps[2])
+    assert [args[0] for args in steps[1:4]] == ["stop", "wait", "logs"]
+    assert any(name.startswith("egress-") for name in steps[4])
 
 
 @pytest.mark.parametrize("error", [OSError("no docker"), RuntimeError("anything")])
@@ -414,12 +448,12 @@ def test_containers_left_after_the_final_cleanup_are_named(
     engine: FakeDocker, capsys: pytest.CaptureFixture[str], removal: str
 ) -> None:
     """docker rm can fail with no error raised; a container left holds the run's credentials."""
-    engine.remaining = b"agent-x\negress-x\n"
+    engine.remaining["ps"] = b"agent-x\negress-x\n"
     if removal == "stalls":
         engine.stalls = lambda args: args[0] in ("rm", "network", "volume")
     folder, _ = _run()
     warning = capsys.readouterr().err
-    assert "agent-x, egress-x" in warning and folder.name in warning
+    assert "container agent-x, container egress-x" in warning and folder.name in warning
     assert "credentials" in warning
 
 
@@ -475,3 +509,58 @@ def test_ctrl_c_while_collecting_leaves_a_void_record(
     )
     assert meta["exit"] == 0
     assert any(args[0] == "ps" for args in engine.calls), "the sandbox is still removed"
+
+
+@pytest.mark.parametrize("how", ["stalls", "fails"])
+@pytest.mark.parametrize(("kind", "name"), [("network", "tryout-int-x"), ("volume", "tryout-ws-x")])
+def test_a_network_or_volume_left_after_the_final_cleanup_is_named(
+    engine: FakeDocker, capsys: pytest.CaptureFixture[str], kind: str, name: str, how: str
+) -> None:
+    """A workspace volume left behind may hold output that was never redacted."""
+    engine.remaining[kind] = name.encode() + b"\n"
+    setattr(engine, how, lambda args: args[:2] == [kind, "rm"])
+    folder, _ = _run()
+    warning = capsys.readouterr().err
+    assert f"{kind} {name}" in warning and folder.name in warning
+    assert "unredacted" in warning
+
+
+@pytest.mark.parametrize("kind", ["ps", "network", "volume"])
+def test_a_final_listing_that_stalls_is_a_warning_and_does_not_hide_the_others(
+    engine: FakeDocker, capsys: pytest.CaptureFixture[str], kind: str
+) -> None:
+    engine.remaining = {key: f"{key}-left\n".encode() for key in engine.remaining}
+    engine.stalls = lambda args: args[0] == kind and "--format" in args
+    _run()
+    warning = capsys.readouterr().err
+    assert "could not be listed (TimeoutExpired)" in warning
+    assert [f"{key}-left" in warning for key in engine.remaining] == [
+        key != kind for key in engine.remaining
+    ]
+
+
+@pytest.mark.parametrize("code", [b"137\n", b"1\n", b""])
+def test_a_proxy_that_did_not_stop_cleanly_voids_the_run(engine: FakeDocker, code: bytes) -> None:
+    """Killed (docker stop's last resort, or out of memory), it logged no open connection."""
+    engine.proxy_exit = code
+    folder, meta = _run()
+    assert meta["void_reason"] == NOT_STOPPED and (folder / "proxy.jsonl").is_file()
+
+
+def test_a_credential_file_the_harness_did_not_write_may_be_absent(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CLI that takes its token from the environment may still name a file it could write."""
+    decision = fake.FakeAdapter.decision
+
+    def env_auth(self: fake.FakeAdapter) -> Any:
+        d = decision(self)
+        update = {"kind": "env", "env_name": fake.TOKEN_ENV}
+        return d.model_copy(update={"auth": d.auth.model_copy(update=update)})
+
+    monkeypatch.setattr(fake.FakeAdapter, "decision", env_auth)
+    engine.look = b"absent\n"
+    folder = spike.run_spike("fake", "trivial", "enforce", record=False, model="noop",
+                             secret_override={fake.TOKEN_ENV: FAKE_OAUTH})  # fmt: skip
+    assert json.loads((folder / "meta.json").read_text())["void_reason"] is None
+    assert any(_is_look(args) for args in engine.calls), "still read back"

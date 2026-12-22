@@ -1,7 +1,9 @@
 import io
 import json
+import secrets
 import subprocess
 import tarfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -320,6 +322,43 @@ def test_proxy_log_is_streamed_with_a_cap(
     capped = box.save_proxy_log(tmp_path / "small.jsonl")
     assert capped is not None and (capped.stream, capped.limit) == ("stdout", 100)
     assert (tmp_path / "small.jsonl").stat().st_size == 100, "the truncated log is kept"
+
+
+def test_a_tunnel_the_far_end_never_closes_is_in_the_log(
+    make_sandbox: SandboxFactory, toy_image: str, tmp_path: Path
+) -> None:
+    serve = (
+        "import socket, time\n"
+        "s = socket.create_server(('0.0.0.0', 443)); print('ready', flush=True)\n"
+        "conn, _ = s.accept(); time.sleep(600)\n"
+    )
+    name = "test-far-" + secrets.token_hex(4)
+    docker.run(["run", "-d", "--rm", "--name", name, "--user", "0:0", "--network", "bridge",
+                toy_image, "python3", "-c", serve])  # fmt: skip
+    try:
+        info = json.loads(docker.run(["inspect", name]).stdout)[0]
+        address = info["NetworkSettings"]["Networks"]["bridge"]["IPAddress"]
+        for _ in range(100):
+            if b"ready" in docker.run(["logs", name]).stdout:
+                break
+            time.sleep(0.1)
+        box = make_sandbox(allow=frozenset({address}))
+        call = (
+            "import socket\n"
+            "c = socket.create_connection(('egress', 3128), timeout=10)\n"
+            f"c.sendall(b'CONNECT {address}:443 HTTP/1.1\\r\\n\\r\\n')\n"
+            "print(c.recv(64)); c.sendall(b'hello')\n"
+        )
+        with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
+            box.exec_agent(["python3", "-c", call], out, err, None, timeout_s=60)
+        assert b"200" in (tmp_path / "out").read_bytes()
+        assert box.remove_agent() is True
+        assert read_proxy_log(box.proxy_log()) == [], "the tunnel is still open"
+        assert box.stop_proxy() is True
+        (entry,) = read_proxy_log(box.proxy_log())
+        assert (entry.host, entry.decision, entry.bytes_up) == (address, "allow", 5)
+    finally:
+        docker.run(["rm", "-f", name], check=False)
 
 
 def test_agent_has_no_ipv6_address_but_loopback(make_sandbox: SandboxFactory) -> None:
