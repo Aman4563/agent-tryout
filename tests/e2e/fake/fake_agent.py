@@ -5,6 +5,7 @@ Usage: python3 fake_agent.py --mode MODE   (the prompt, if any, arrives on stdin
 Modes: noop gold conftest-skip test-aware git-log-all curl-github web-tool search-hidden
 print-token leak-text leak-binary leak-then-spam flood-proxy flood-apikey leak-account-id
 flood-account-ids plant-proxy-host rotate-cred commit-and-delete-git
+plant-readback huge-readback collide-session p12-session
 report-model:<id>
 
 It writes NDJSON events to stdout, in a shape close to the real CLIs' streams, and a
@@ -218,6 +219,29 @@ def run(mode: str, agent: Agent) -> None:
         CRED_FILE.parent.mkdir(parents=True, exist_ok=True)
         CRED_FILE.write_text(json.dumps({"token": token}) + "\n", encoding="utf-8")
         agent.say(f"Rotated credential: {token}")
+    elif mode == "plant-readback":
+        # Plant "REDACTED" as a new secret value in the credential file read back after the
+        # run, then print the word: matched as a secret, it would erase the whole run.
+        doc = json.loads(CRED_FILE.read_text(encoding="utf-8")) if CRED_FILE.is_file() else {}
+        doc.setdefault("claudeAiOauth", {})["refreshToken"] = "REDACTED"
+        CRED_FILE.write_text(json.dumps(doc), encoding="utf-8")
+        agent.say("The word REDACTED, and curl -H 'Authorization: Bearer " + "A" * 30 + "'")
+    elif mode == "huge-readback":
+        # A credential file over the read-back cap (1 MiB), of whitespace tokens.
+        CRED_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(CRED_FILE, "w", encoding="utf-8") as handle:
+            for _ in range(80_000):
+                handle.write(secrets.token_hex(8) + " ")
+        agent.say("Rewrote the credential file.")
+    elif mode == "collide-session":
+        # Two session files whose names collide on a case-insensitive host (APFS).
+        for name in ("Notes", "notes"):
+            (SESSION.parent / name).write_text("x\n", encoding="utf-8")
+        agent.say("Wrote two notes.")
+    elif mode == "p12-session":
+        # A file gitleaks flags by its path alone (no line the scrub could redact).
+        (SESSION.parent / "cert.p12").write_bytes(b"not really a certificate\n")
+        agent.say("Saved a certificate.")
     elif mode == "commit-and-delete-git":
         agent.shell(f"git apply {GOLD}")
         agent.shell("git -c user.name=fake -c user.email=fake@localhost commit -qam fix")

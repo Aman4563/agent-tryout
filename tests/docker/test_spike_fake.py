@@ -99,8 +99,9 @@ def test_token_written_to_the_workspace_voids_the_run(
         fixtures_root=tmp_path / "fixtures",
     )
     meta = json.loads((folder / "meta.json").read_text())
-    assert meta["void_reason"].startswith("changed files hold a secret")
-    assert path in meta["void_reason"]
+    # Task 6b (R6b-5): a fixed code with kinds and counts, never a path.
+    assert meta["void_reason"].startswith("secret_in_diff: changed files hold a secret (")
+    assert "secret x1" in meta["void_reason"] and path not in meta["void_reason"]
     assert not (folder / "agent.diff").exists()
     every_byte = b"".join(p.read_bytes() for p in folder.rglob("*") if p.is_file())
     assert FAKE_OAUTH.encode() not in every_byte
@@ -139,11 +140,11 @@ def test_first_void_reason_is_kept_and_later_ones_appended(
     meta = json.loads((folder / "meta.json").read_text())
     reasons = meta["void_reason"].split("; ")
     assert reasons[0].startswith("agent stdout went over its cap")
-    assert any(r.startswith("changed files hold a secret") for r in reasons[1:])
+    assert any(r.startswith("secret_in_diff: changed files hold a secret") for r in reasons[1:])
     assert meta["capped"] == "stdout"
 
 
-def test_a_crash_while_redacting_purges_the_staging_folder(
+def test_a_crash_while_redacting_keeps_only_meta(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tryout import spike
@@ -154,10 +155,14 @@ def test_a_crash_while_redacting_purges_the_staging_folder(
         raise RuntimeError("gitleaks crashed")
 
     monkeypatch.setattr(spike, "_redact_and_scan", crash)
-    with pytest.raises(spike.SpikeError, match="gitleaks crashed"):
-        run_spike("fake", "trivial", "enforce", record=False, model="print-token",
-                  secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
-    assert list(config.STAGING.iterdir()) == [], "no unredacted output is left"
+    # Task 6b (R6b-4): a failure agent input could cause keeps meta.json, nothing unredacted.
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="print-token",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    assert [p.name for p in folder.iterdir()] == ["meta.json"], "no unredacted output is left"
+    assert json.loads((folder / "meta.json").read_text())["void_reason"] == (
+        "redaction_failed: RuntimeError while redacting or scanning; the evidence is deleted, "
+        "only meta.json is kept"
+    )
 
 
 def test_key_shaped_proxy_hosts_void_the_run_and_keep_the_log(
@@ -170,6 +175,8 @@ def test_key_shaped_proxy_hosts_void_the_run_and_keep_the_log(
                        secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
     meta = json.loads((folder / "meta.json").read_text())
     assert "redacted in place" in meta["void_reason"] and "proxy.jsonl" in meta["void_reason"]
+    # Task 6b (R6b-3): the scrub changed the proxy log, so that is a void reason too.
+    assert meta["void_reason"].startswith("redaction_touched_proxy_log: ")
     log = (folder / "proxy.jsonl").read_text()
     assert len(log.splitlines()) >= 30, "the proxy log is kept"
     # gitleaks' generic rule passes over the odd random value; whatever it flags is redacted.
@@ -194,7 +201,7 @@ def test_an_unexpected_diff_failure_voids_the_run_and_keeps_the_evidence(
     folder = run_spike("fake", "trivial", "enforce", record=False, model="print-token",
                        secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
     meta = json.loads((folder / "meta.json").read_text())
-    assert meta["void_reason"] == "tree diff failed: RuntimeError: gitleaks failed with exit code 2"
+    assert meta["void_reason"] == "tree_diff_failed: the tree diff failed (RuntimeError)"
     assert not (folder / "agent.diff").exists()
     assert not list(folder.glob("*.tar")), "the unredacted tars are purged"
     assert (folder / "native.ndjson").stat().st_size > 0, "the redacted trajectory is kept"
@@ -300,4 +307,80 @@ def test_redaction_over_its_budget_keeps_only_meta(
     assert meta["void_reason"] == (
         "redaction_budget_exceeded: redaction and scanning took over 0 s; the evidence is "
         "deleted, only meta.json is kept"
+    )
+
+
+# --- Task 6b: agent-writable input never costs unbounded time or erases meta.json ---
+
+META_ONLY = "the evidence is deleted, only meta.json is kept"
+
+
+def _file_auth(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    """Inject a synthetic credential file the fake can rewrite (read back after the run)."""
+    from tests.unit.tokens import fake_account_blob
+    from tryout.agents import fake
+
+    decision = fake.FakeAdapter.decision
+    rel = ".fake/credentials.json"
+
+    def file_auth(self: fake.FakeAdapter) -> object:
+        d = decision(self)
+        auth = d.auth.model_copy(update={"kind": "file", "env_name": None, "file_rel": rel})
+        return d.model_copy(update={"auth": auth})
+
+    monkeypatch.setattr(fake.FakeAdapter, "decision", file_auth)
+    return {rel: fake_account_blob().decode()}
+
+
+def test_a_planted_readback_value_is_ignored_and_the_run_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated(tmp_path, monkeypatch)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="plant-readback",
+                       secret_override=_file_auth(monkeypatch))  # fmt: skip
+    meta = json.loads((folder / "meta.json").read_text())
+    assert meta["void_reason"].startswith("readback_secret_rejected: 1 value of the credential")
+    assert "The word REDACTED" in (folder / "native.ndjson").read_text(), "evidence kept"
+
+
+def test_a_readback_over_its_cap_keeps_only_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    _isolated(tmp_path, monkeypatch)
+    started = time.monotonic()
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="huge-readback",
+                       secret_override=_file_auth(monkeypatch))  # fmt: skip
+    assert time.monotonic() - started < 120
+    assert [p.name for p in folder.iterdir()] == ["meta.json"]
+    assert json.loads((folder / "meta.json").read_text())["void_reason"] == (
+        "readback_unreadable: the credential file read back after the run could not be read "
+        f"whole; {META_ONLY}"
+    )
+
+
+def test_a_refused_session_tree_keeps_only_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated(tmp_path, monkeypatch)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="collide-session",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    assert [p.name for p in folder.iterdir()] == ["meta.json"]
+    assert json.loads((folder / "meta.json").read_text())["void_reason"] == (
+        "session_tree_refused: the session files could not be collected safely "
+        f"(path_collision); {META_ONLY}"
+    )
+
+
+def test_a_path_only_scan_hit_keeps_only_meta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolated(tmp_path, monkeypatch)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="p12-session",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    assert [p.name for p in folder.iterdir()] == ["meta.json"]
+    assert json.loads((folder / "meta.json").read_text())["void_reason"] == (
+        "scrub_incomplete: token-shaped text could not be redacted (gitleaks:pkcs12-file x1); "
+        f"{META_ONLY}"
     )
