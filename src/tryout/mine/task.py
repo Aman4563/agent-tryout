@@ -123,6 +123,7 @@ def _build(pr: PRRecord, recipe: Recipe) -> tuple[TaskSpec, SplitResult]:
             solution_in_statement=_solution_is_told(statement, split, set(paths)),
             weak_tests=None,
             interface_note=False,
+            hint=recipe.hinted_prs.get(pr.number),
         ),
     )
     return spec, split

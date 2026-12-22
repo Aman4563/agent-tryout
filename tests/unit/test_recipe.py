@@ -103,9 +103,12 @@ def test_a_reviewed_exclusion_needs_a_written_reason() -> None:
     for text in ("", "  "):
         with pytest.raises(ValidationError):
             recipe(excluded_prs={7: text})
+        with pytest.raises(ValidationError):
+            recipe(hinted_prs={7: text})
 
 
 def test_the_click_recipe_settles_its_paths() -> None:
     click = load_recipe("click")
     assert click.split_overrides == {"src/click/testing.py": "code", "docs/testing.md": "code"}
-    assert click.excluded_prs[3466]
+    assert set(click.excluded_prs) == {3211, 3466}
+    assert set(click.hinted_prs) == {3235, 3482}

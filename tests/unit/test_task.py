@@ -212,6 +212,15 @@ def test_a_reviewed_exclusion_is_logged_with_its_reason(src: Path, run: Any) -> 
     assert not store.task_dir("click-7").exists()
 
 
+def test_a_reviewed_hint_is_kept_with_the_task(src: Path, run: Any) -> None:
+    record = merged(src, 7, FIX)
+    run(record, hinted_prs={7: "A comment names the cause.", 8: "Another."})
+    assert store.read_task("click-7")[0].labels.hint == "A comment names the cause."
+    assert log() == [{"pr": 7, "keep": True, "reason": "ok"}]
+    run(record, hinted_prs={8: "Another."})
+    assert store.read_task("click-7")[0].labels.hint is None
+
+
 def test_the_log_shows_that_a_diff_was_removed(src: Path, run: Any) -> None:
     told = issue().model_copy(update={"body": "```diff\n-a\n+b\n```"})
     run(merged(src, 7, FIX, closing_issues=[told]))

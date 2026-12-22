@@ -65,18 +65,18 @@ part of what the author saw, but an agent may read it as a reason to stop.
 
 ## The whole window
 
-191 merged, 24 kept, 167 dropped: `no_tests` 88, `no_closing_issue` 31, `no_source` 15,
+191 merged, 23 kept, 168 dropped: `no_tests` 88, `no_closing_issue` 31, `no_source` 15,
 `several_issues` 12, `size` 8, `lockfile_or_manifest` 5, `issue_already_used` 3, `ai_coauthored` 2,
-`statement_edited` 2, `excluded_by_review` 1.
+`statement_edited` 2, `excluded_by_review` 2.
 
-For all 24, the code patch and the test patch each apply to the base commit alone, and together
-they give exactly the merge commit's tree. Compared with the text GitHub's API returns, the 24
+For all 23, the code patch and the test patch each apply to the base commit alone, and together
+they give exactly the merge commit's tree. Compared with the text GitHub's API returns, the 23
 statements differ only by earlier titles, removed links and one removed diff.
 
 3235, 3704, 3896 and 3929 are kept since the recipe settles `src/click/testing.py` and
 `docs/testing.md` as code: the first is the test runner that click gives its users, the second its
-documentation. 3466 is excluded: a comment on its issue explains the cause and says to write the
-script as bytes, which is the fix.
+documentation. Two are excluded because the issue tells the fix: in 3466 a comment explains the
+cause and says to write the script as bytes; in 3211 the issue holds the new method as plain code.
 
 The three used issues:
 
@@ -86,20 +86,22 @@ The three used issues:
 | 3533 | 3449 | 3482, merged 12 days before and itself kept |
 | 3578 | 1272 | 1273, merged in 2020 |
 
-Three kept tasks use the title the issue had when the pull request was opened: 3211, 3235 and 3484.
+Two kept tasks use the title the issue had when the pull request was opened: 3235 and 3484.
 The log marks them with `earlier_title`, and 3493, whose issue held a diff, with `diff_removed`.
 
 ## Fixes told in words
 
-The miner removes pasted diffs and links, not explanations. The first reader read all 24 kept
-statements against their code patches for this; nobody has repeated it.
+The miner removes pasted diffs and links, not explanations. The first reader read the statements
+of the 23 kept and of 3211 against their code patches for this; nobody has repeated it.
 
-- **Tells the fix, still kept:** 3211. The issue's body holds the new method as plain code, and a
+- **Tells the fix, excluded:** 3211. The issue's body holds the new method as plain code, and a
   comment holds it again as a patch at run time.
 - **Points close to it:** 3235 (comments replace the streams that `pdb` reads, the idea of the fix),
   3482 (a comment names the exact cause), 3493 (the diff is gone, but the line to change is still
   linked), 3642 (names the line and suggests converting the type), 3678 (a comment proposes a warning,
   one half of the fix), 3404 (a comment names the cause), 3126 (the issue names the cause).
+- **Recorded as hinted:** 3235 and 3482, the closest of these. The recipe lists them under
+  `hinted_prs` and the reason is in the task's `labels.hint`, so results can be told without them.
 - **Tells the decision, not the code:** 3704 (comments agree to deprecate the function, which is what
   was done; the title asks for something else).
 - **Nothing told:** 3225, 3239, 3328, 3364, 3434, 3484, 3507, 3637, 3653, 3769, 3781, 3818, 3858,

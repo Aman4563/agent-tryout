@@ -42,4 +42,8 @@ split_overrides:
   src/click/testing.py: code
   docs/testing.md: code
 excluded_prs:
+  3211: The issue holds the new method as plain code, and a comment holds it again as a patch at run time.
   3466: A comment on the issue explains the cause and says to write the script as bytes, which is the fix.
+hinted_prs:
+  3235: Comments name the replaced streams as the cause and pass the real ones to pdb as a workaround.
+  3482: A comment names the exact cause, a context manager that closes sys.stdout, but not the remedy.

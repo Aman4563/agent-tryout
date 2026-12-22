@@ -41,6 +41,8 @@ class Recipe(Strict):
     split_overrides: dict[str, Literal["code", "test"]] = Field(default_factory=dict)
     # Pull requests that a person read and left out, each with the reason in words.
     excluded_prs: dict[int, Annotated[str, Field(pattern=r"\S")]] = Field(default_factory=dict)
+    # Kept ones whose issue points close to the fix, so that results can be told without them.
+    hinted_prs: dict[int, Annotated[str, Field(pattern=r"\S")]] = Field(default_factory=dict)
 
     @field_validator("repo")
     @classmethod
