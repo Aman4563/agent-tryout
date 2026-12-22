@@ -2,10 +2,13 @@
 
 Checked on 2026-12-22: the 10 most recently merged pull requests in the recipe's window
 (2026-01-01 to 2026-12-21), kept or not. The expected reasons were written down from the pull
-request data before the miner ran, then compared with its log. For each one, the changed files and
+request data before the task writer's first run, then compared with its log. An earlier run of the
+filters alone had already shown that 3929 and 3902 pass them, so those two were not blind. For
+each one, the changed files and
 line counts were also compared with the public `.diff` on github.com; all 10 agree.
 
-Second opinion: pending. A separate reader fills in the last column with
+Result: all 10 reasons and both splits match; the one statement written is only partly
+faithful (see below). Second opinion: pending. A separate reader fills in the last column with
 [miner-check.md](templates/miner-check.md).
 
 | PR | Expected | Miner | Why | Second opinion |

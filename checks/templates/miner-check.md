@@ -22,10 +22,14 @@ Name the first reason that applies, in this order:
 | `no_closing_issue` | It closes no issue |
 | `issue_after_first_commit` | Every issue it closes was opened after its first commit |
 | `ai_coauthored` | A commit or the description says that an AI tool helped |
-| `statement_cut_off` | It closes over 10 issues, or a list of comments or title changes was cut off before the pull request was opened |
+| `statement_cut_off` | It closes over 10 issues |
 | `ambiguous_split` | See part 2 |
+| `statement_cut_off` | The issue's comments up to the opening of the pull request, or its title changes, were not all read |
 | `statement_edited` | The issue's body, or a comment used in the statement, was edited after the pull request was opened |
 | `ok` | None of these |
+
+The miner has five more reasons that need the repository itself and cannot be judged from the
+JSON: `unreadable_diff`, `unsafe_path`, `diff_too_large`, `diff_mismatch` and `colliding_paths`.
 
 ## 2. Split
 
