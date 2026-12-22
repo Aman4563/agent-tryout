@@ -58,7 +58,11 @@ def test_query_asks_for_what_the_filters_need() -> None:
         "first: 50, after: $cursor",
         "files(first: 100)",
         "commits(last: 100) { totalCount",
-        "message authoredDate",
+        "oid message authoredDate",
+        "number createdAt title body lastEditedAt",
+        "createdAt lastEditedAt body",
+        "timelineItems(itemTypes: [RENAMED_TITLE_EVENT], first: 20) { totalCount",
+        "createdAt previousTitle",
         "firstCommit: commits(first: 1)",
         "closingIssuesReferences(first: 10) { totalCount",
         "comments(first: 100) { totalCount",
@@ -87,6 +91,11 @@ def test_recorded_pull_request_is_parsed() -> None:
     assert issue.title
     assert len(issue.comments) == 2
     assert all(c.author for c in issue.comments)
+    assert issue.body_edited_at == datetime(2026, 8, 28, 20, 39, 6, tzinfo=UTC)
+    assert [c.at for c in issue.title_changes] == [datetime(2026, 8, 28, 16, 36, 12, tzinfo=UTC)]
+    assert issue.title_changes[0].previous != issue.title
+    assert len(pr.commit_shas) == len(pr.commit_messages)
+    assert all(len(sha) == 40 for sha in pr.commit_shas)
 
 
 def test_bot_deleted_author_and_truncated_files() -> None:
@@ -122,7 +131,7 @@ def test_first_commit_is_the_earliest_authored(
     listed_first: str, fetched: list[str], expected: str
 ) -> None:
     def commit(day: str) -> dict[str, Any]:
-        return {"commit": {"message": "m", "authoredDate": f"{day}T00:00:00Z"}}
+        return {"commit": {"oid": "a" * 40, "message": "m", "authoredDate": f"{day}T00:00:00Z"}}
 
     node = page(2)["data"]["search"]["nodes"][0]
     changed = {
@@ -170,7 +179,11 @@ def test_cut_off_closing_issues_and_comments_are_recorded() -> None:
     node = next(n for n in node if n["number"] == 3818)
     references = node["closingIssuesReferences"]
     issue = references["nodes"][0]
-    long = {**issue, "comments": {**issue["comments"], "totalCount": 101}}
+    long = {
+        **issue,
+        "comments": {**issue["comments"], "totalCount": 101},
+        "timelineItems": {**issue["timelineItems"], "totalCount": 21},
+    }
     cut = {**node, "closingIssuesReferences": {"totalCount": 11, "nodes": [long]}}
     (short_pr,), _ = _fetch(_search([node]))
     (long_pr,), _ = _fetch(_search([cut]))
@@ -178,6 +191,18 @@ def test_cut_off_closing_issues_and_comments_are_recorded() -> None:
     assert not short_pr.closing_issues[0].comments_truncated
     assert long_pr.closing_issues_truncated
     assert long_pr.closing_issues[0].comments_truncated
+    assert not short_pr.closing_issues[0].title_changes_truncated
+    assert long_pr.closing_issues[0].title_changes_truncated
+
+
+def test_a_comment_edit_is_recorded() -> None:
+    node = next(n for n in page(1)["data"]["search"]["nodes"] if n["number"] == 3818)
+    issue = node["closingIssuesReferences"]["nodes"][0]
+    comment = {**issue["comments"]["nodes"][0], "lastEditedAt": "2026-09-01T00:00:00Z"}
+    edited = {**issue, "comments": {"totalCount": 1, "nodes": [comment]}}
+    changed = {**node, "closingIssuesReferences": {"totalCount": 1, "nodes": [edited]}}
+    (pr,), _ = _fetch(_search([changed]))
+    assert pr.closing_issues[0].comments[0].last_edited_at == datetime(2026, 9, 1, tzinfo=UTC)
 
 
 def test_graphql_errors_raise_with_type_and_path() -> None:

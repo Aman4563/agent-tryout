@@ -3,6 +3,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from tests.unit.prs import recipe
 from tryout import config
@@ -82,3 +83,15 @@ def test_recipe_rejects_unknown_keys() -> None:
 )
 def test_glob_matching(path: str, glob: str, matched: bool) -> None:
     assert matches_any(path, [glob]) is matched
+
+
+@pytest.mark.parametrize("slug", ["../click", "/etc/x", "-x", "a/b", "", "A", "a\n"])
+def test_a_slug_is_a_plain_name(slug: str) -> None:
+    with pytest.raises(ValueError, match="slug"):
+        load_recipe(slug)
+
+
+@pytest.mark.parametrize("repo", ["click", "a/b/c", "../x", "-a/b", "a/..", "a/b\n", "a b/c"])
+def test_a_repo_is_an_owner_and_a_name(repo: str) -> None:
+    with pytest.raises(ValidationError):
+        recipe(repo=repo)

@@ -12,6 +12,9 @@ from pydantic import Field, field_validator
 from tryout import config
 from tryout.schema import Strict
 
+SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]*")
+_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]*/(?!\.{1,2}$)[A-Za-z0-9._][A-Za-z0-9._-]*")
+
 
 class Recipe(Strict):
     repo: str
@@ -37,6 +40,20 @@ class Recipe(Strict):
     suite_timeout_s: int = 300
     split_overrides: dict[str, Literal["code", "test"]] = Field(default_factory=dict)
 
+    @field_validator("repo")
+    @classmethod
+    def _owner_and_name(cls, value: str) -> str:
+        if not _REPO_RE.fullmatch(value):
+            raise ValueError("repo must be owner/name")
+        return value
+
+    @field_validator("slug")
+    @classmethod
+    def _plain_slug(cls, value: str) -> str:
+        if not SLUG_RE.fullmatch(value):
+            raise ValueError("slug must be lower-case letters, digits and dashes")
+        return value
+
     @field_validator("base_image")
     @classmethod
     def _pinned(cls, value: str) -> str:
@@ -54,6 +71,8 @@ class Recipe(Strict):
 
 def load_recipe(slug: str) -> Recipe:
     """Read and check ``recipes/<slug>.yaml``."""
+    if not SLUG_RE.fullmatch(slug):
+        raise ValueError(f"not a recipe slug: {slug!r}")
     text = (config.REPO_ROOT / "recipes" / f"{slug}.yaml").read_text(encoding="utf-8")
     recipe = Recipe.model_validate(yaml.safe_load(text))
     if recipe.slug != slug:

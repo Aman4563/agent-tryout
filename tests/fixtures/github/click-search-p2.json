@@ -89,12 +89,14 @@
       "nodes": [
        {
         "commit": {
+         "oid": "a59f7c624fb7272e37d97921047dab8bf3ff0675",
          "message": "Start 8.6.0.",
          "authoredDate": "2026-09-22T06:39:50Z"
         }
        },
        {
         "commit": {
+         "oid": "b90faad1788bc030bb3320938f07c9189f42d7d0",
          "message": "Deprecate a parameter name that Click 9.0 will refuse or lower case\n\nPrepares the ground for #3827",
          "authoredDate": "2026-09-11T07:44:03Z"
         }
@@ -160,6 +162,7 @@
       "nodes": [
        {
         "commit": {
+         "oid": "c53d3732b98c764932e146c007146ad402acb229",
          "message": "Fix `show_envvar` output for a sequence or an empty `envvar`",
          "authoredDate": "2026-10-06T13:20:26Z"
         }
@@ -230,6 +233,7 @@
       "nodes": [
        {
         "commit": {
+         "oid": "c683b4a504146b97a3ade86214976d5510e54d54",
          "message": "Run the `stress` tox env in the nightly Stress jobs",
          "authoredDate": "2026-11-06T06:33:55Z"
         }
@@ -346,18 +350,21 @@
       "nodes": [
        {
         "commit": {
+         "oid": "4b302e62fd7b8bb3904209876d4ad3938172c87e",
          "message": "Remove BaseCommand, MultiCommand, get_binary_stream, get_text_stream.",
          "authoredDate": "2026-12-10T00:13:46Z"
         }
        },
        {
         "commit": {
+         "oid": "b55b5e23b195bd63c63610333f8fe16fa5b71791",
          "message": "Remove more deprecated functionality\n\n- click.utils.LazyFile\n- click.utils.KeepOpenFile\n- click.utils.make_default_short_help\n- click.utils.PacifyFlushWrapper\n- click.utils.safecall\n- Parameter.human_readable_name\n- CliRunner.isolated_filesystem",
          "authoredDate": "2026-12-10T00:29:29Z"
         }
        },
        {
         "commit": {
+         "oid": "e283178caea06b0cd36c3b57a6f5387c07d43ad3",
          "message": "Add pr to changelog.",
          "authoredDate": "2026-12-10T00:34:46Z"
         }
@@ -380,49 +387,70 @@
             "login": "Rowlando13"
            },
            "createdAt": "2026-05-18T23:13:21Z",
-           "body": "Should do this for next feature release"
+           "body": "Should do this for next feature release",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "kdeldycke"
            },
            "createdAt": "2026-05-22T13:46:02Z",
-           "body": "Superseeded by https://github.com/pallets/click/issues/3481"
+           "body": "Superseeded by https://github.com/pallets/click/issues/3481",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "davidism"
            },
            "createdAt": "2026-05-22T15:02:07Z",
-           "body": "Deprecated code, such as `BaseCommand`, the parser module, etc, different than remaining compat stuff in that issue."
+           "body": "Deprecated code, such as `BaseCommand`, the parser module, etc, different than remaining compat stuff in that issue.",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "kdeldycke"
            },
            "createdAt": "2026-05-22T15:03:34Z",
-           "body": "> Deprecated code, such as `BaseCommand`, the parser module, etc, different than remaining compat stuff in that issue.\n\nMake sense, these are still lingering in the code base. Targeting 9.0 then."
+           "body": "> Deprecated code, such as `BaseCommand`, the parser module, etc, different than remaining compat stuff in that issue.\n\nMake sense, these are still lingering in the code base. Targeting 9.0 then.",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "Rowlando13"
            },
            "createdAt": "2026-07-17T19:29:30Z",
-           "body": "This is vague and redundant. Going to close see #3154 as 9.0 gets closer. "
+           "body": "This is vague and redundant. Going to close see #3154 as 9.0 gets closer. ",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "kdeldycke"
            },
            "createdAt": "2026-07-17T19:58:50Z",
-           "body": "> This is vague and redundant. Going to close see [#3154](https://github.com/pallets/click/issues/3154) as 9.0 gets closer.\n\nI guess you created this issue as a reminder of the first task to do as soon as we prepare 9.0.0, which is removing all deprecated code right? So why not keep this open an keep an inventory of stuff to delete in the body of that issue?"
+           "body": "> This is vague and redundant. Going to close see [#3154](https://github.com/pallets/click/issues/3154) as 9.0 gets closer.\n\nI guess you created this issue as a reminder of the first task to do as soon as we prepare 9.0.0, which is removing all deprecated code right? So why not keep this open an keep an inventory of stuff to delete in the body of that issue?",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "kdeldycke"
            },
            "createdAt": "2026-12-01T10:29:38Z",
-           "body": "Some of the deprecated code is being removed by https://github.com/pallets/click/pull/3924"
+           "body": "Some of the deprecated code is being removed by https://github.com/pallets/click/pull/3924",
+           "lastEditedAt": "2026-12-06T12:31:01Z"
+          }
+         ]
+        },
+        "lastEditedAt": null,
+        "timelineItems": {
+         "totalCount": 2,
+         "nodes": [
+          {
+           "createdAt": "2026-05-22T15:03:56Z",
+           "previousTitle": "Remove previously deprecated code"
+          },
+          {
+           "createdAt": "2026-07-18T18:28:00Z",
+           "previousTitle": "Remove deprecated code"
           }
          ]
         }
@@ -440,72 +468,87 @@
             "login": "Rowlando13"
            },
            "createdAt": "2026-12-10T00:45:56Z",
-           "body": "@kdeldycke If you could do your normal once over that would be great!"
+           "body": "@kdeldycke If you could do your normal once over that would be great!",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "tom--pollard"
            },
            "createdAt": "2026-12-10T10:22:05Z",
-           "body": "Please could flit4+ be supported in this upcoming release? "
+           "body": "Please could flit4+ be supported in this upcoming release? ",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "Rowlando13"
            },
            "createdAt": "2026-12-10T16:07:56Z",
-           "body": "@tom--pollard what do you mean?"
+           "body": "@tom--pollard what do you mean?",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "tom--pollard"
            },
            "createdAt": "2026-12-10T16:16:49Z",
-           "body": "> [@tom--pollard](https://github.com/tom--pollard) what do you mean?\n\nclick uses flit to build itself, currently it is pinned at <4, however flit4.x has been around for ~4 months now.\n\nFor downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build"
+           "body": "> [@tom--pollard](https://github.com/tom--pollard) what do you mean?\n\nclick uses flit to build itself, currently it is pinned at <4, however flit4.x has been around for ~4 months now.\n\nFor downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "tom--pollard"
            },
            "createdAt": "2026-12-10T16:18:43Z",
-           "body": "Note supporting flit 4.x does not mean that 3.x is no longer supported"
+           "body": "Note supporting flit 4.x does not mean that 3.x is no longer supported",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "tom--pollard"
            },
            "createdAt": "2026-12-10T16:20:17Z",
-           "body": "A similar request has been made to jinja, including from Fedora:\n\nhttps://github.com/pallets/jinja/issues/2232"
+           "body": "A similar request has been made to jinja, including from Fedora:\n\nhttps://github.com/pallets/jinja/issues/2232",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "kdeldycke"
            },
            "createdAt": "2026-12-20T07:23:00Z",
-           "body": "> For downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build\n\nAh yes, good point @tom--pollard ! I also witnessed some frustrating issues from distribution packagers downstream because of this. The upcoming 9.x release is a good timing to address that. I will try to make a PR."
+           "body": "> For downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build\n\nAh yes, good point @tom--pollard ! I also witnessed some frustrating issues from distribution packagers downstream because of this. The upcoming 9.x release is a good timing to address that. I will try to make a PR.",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "kdeldycke"
            },
            "createdAt": "2026-12-20T07:25:11Z",
-           "body": "> [@kdeldycke](https://github.com/kdeldycke) If you could do your normal once over that would be great!\n\nAhah lol. OK no worries. I'll check the left-overs of https://github.com/pallets/click/pull/3924#discussion_r4991850084 and propose a PR on top of `main` now that the messy stuff have been merged."
+           "body": "> [@kdeldycke](https://github.com/kdeldycke) If you could do your normal once over that would be great!\n\nAhah lol. OK no worries. I'll check the left-overs of https://github.com/pallets/click/pull/3924#discussion_r4991850084 and propose a PR on top of `main` now that the messy stuff have been merged.",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "kdeldycke"
            },
            "createdAt": "2026-12-20T07:27:22Z",
-           "body": "BTW @davidism , we can now delete the ancient `parser-rewrite-1` branch now that https://github.com/pallets/click/pull/3924 has been merged. OK with that? :)"
+           "body": "BTW @davidism , we can now delete the ancient `parser-rewrite-1` branch now that https://github.com/pallets/click/pull/3924 has been merged. OK with that? :)",
+           "lastEditedAt": null
           },
           {
            "author": {
             "login": "kdeldycke"
            },
            "createdAt": "2026-12-20T08:18:25Z",
-           "body": "> > For downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build\n> \n> Ah yes, good point [@tom--pollard](https://github.com/tom--pollard) ! I also witnessed some frustrating issues from distribution packagers downstream because of this. The upcoming 9.x release is a good timing to address that. I will try to make a PR.\n\nJust proposed a `flit_core` uncap at: https://github.com/pallets/click/pull/3936"
+           "body": "> > For downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build\n> \n> Ah yes, good point [@tom--pollard](https://github.com/tom--pollard) ! I also witnessed some frustrating issues from distribution packagers downstream because of this. The upcoming 9.x release is a good timing to address that. I will try to make a PR.\n\nJust proposed a `flit_core` uncap at: https://github.com/pallets/click/pull/3936",
+           "lastEditedAt": null
           }
          ]
+        },
+        "lastEditedAt": "2026-12-20T08:18:50Z",
+        "timelineItems": {
+         "totalCount": 0,
+         "nodes": []
         }
        }
       ]

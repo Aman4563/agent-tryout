@@ -11,6 +11,7 @@ from datetime import date, datetime
 from typing import Any
 
 import httpx
+from pydantic import Field
 
 from tryout.schema import Strict
 
@@ -33,11 +34,16 @@ query($q: String!, $cursor: String) {
         labels(first: 20) { nodes { name } }
         files(first: 100) { totalCount nodes { path additions deletions } }
         firstCommit: commits(first: 1) { nodes { commit { authoredDate } } }
-        commits(last: 100) { totalCount nodes { commit { message authoredDate } } }
+        commits(last: 100) { totalCount nodes { commit { oid message authoredDate } } }
         closingIssuesReferences(first: 10) { totalCount
           nodes {
-            number createdAt title body
-            comments(first: 100) { totalCount nodes { author { login } createdAt body } }
+            number createdAt title body lastEditedAt
+            comments(first: 100) { totalCount
+              nodes { author { login } createdAt lastEditedAt body }
+            }
+            timelineItems(itemTypes: [RENAMED_TITLE_EVENT], first: 20) { totalCount
+              nodes { ... on RenamedTitleEvent { createdAt previousTitle } }
+            }
           }
         }
       }
@@ -57,6 +63,12 @@ class Comment(Strict):
     author: str
     created_at: datetime
     body: str
+    last_edited_at: datetime | None = None
+
+
+class TitleChange(Strict):
+    at: datetime
+    previous: str  # the title until then
 
 
 class IssueRef(Strict):
@@ -66,6 +78,9 @@ class IssueRef(Strict):
     body: str
     comments: list[Comment]
     comments_truncated: bool = False  # the issue has more comments than were fetched
+    body_edited_at: datetime | None = None  # the last time
+    title_changes: list[TitleChange] = Field(default_factory=list)
+    title_changes_truncated: bool = False
 
 
 class PRRecord(Strict):
@@ -81,6 +96,7 @@ class PRRecord(Strict):
     files: list[FileChange]
     files_truncated: bool = False  # the pull request changes more files than were fetched
     commit_messages: list[str]  # the last 100 commits
+    commit_shas: list[str] = Field(default_factory=list)  # of the same commits
     commits_truncated: bool = False  # the pull request has more commits than were fetched
     first_commit_at: datetime  # the earliest authoring time among the commits fetched
     closing_issues: list[IssueRef]
@@ -116,10 +132,17 @@ def _issue(node: dict[str, Any]) -> IssueRef:
                 author=_login(c["author"]) or "ghost",  # GitHub's name for a deleted account
                 created_at=c["createdAt"],
                 body=c["body"] or "",
+                last_edited_at=c["lastEditedAt"],
             )
             for c in _nodes(node["comments"])
         ],
         comments_truncated=_cut_off(node["comments"]),
+        body_edited_at=node["lastEditedAt"],
+        title_changes=[
+            TitleChange(at=t["createdAt"], previous=t["previousTitle"])
+            for t in _nodes(node["timelineItems"])
+        ],
+        title_changes_truncated=_cut_off(node["timelineItems"]),
     )
 
 
@@ -151,6 +174,7 @@ def _record(node: dict[str, Any]) -> PRRecord:
         ],
         files_truncated=_cut_off(node["files"]),
         commit_messages=[c["message"] for c in commits],
+        commit_shas=[c["oid"] for c in commits],
         commits_truncated=_cut_off(node["commits"]),
         # A pull request with no commits left has no files either, so no filter relies on this.
         first_commit_at=min(authored, default=node["createdAt"]),
