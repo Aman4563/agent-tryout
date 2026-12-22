@@ -10,7 +10,13 @@ from tests.unit.hostile import INPUTS, SIZES
 from tests.unit.prs import T0
 from tests.unit.test_split import section
 from tryout.mine.github import Comment, IssueRef, TitleChange
-from tryout.mine.statement import StatementError, _found, build_statement, solution_in_statement
+from tryout.mine.statement import (
+    StatementError,
+    _found,
+    build_statement,
+    solution_in_statement,
+    title_was_changed,
+)
 
 REPO = "pallets/click"
 OPENED = T0
@@ -26,7 +32,9 @@ def issue(
 
 
 def said(body: str, at: datetime = BEFORE, **more: object) -> Comment:
-    return Comment.model_validate({"author": "ann", "created_at": at, "body": body, **more})
+    return Comment.model_validate(
+        {"author": "ann", "created_at": at, "body": body, "hidden": False, **more}
+    )
 
 
 def body(text: str, fix_shas: tuple[str, ...] = ()) -> str:
@@ -187,6 +195,29 @@ def test_text_edited_after_the_pr_opened_is_flagged() -> None:
     build_statement(issue(body_edited_at=BEFORE), OPENED, REPO, 77)
     unused = said("x", OPENED, last_edited_at=late)
     build_statement(issue(comments=(unused,)), OPENED, REPO, 77)
+
+
+def test_hidden_comments_are_left_out() -> None:
+    late = OPENED + timedelta(1)
+    comments = (said("one"), said("secret", hidden=True, last_edited_at=late), said("two"))
+    statement = build_statement(issue(comments=comments), OPENED, REPO, 77)
+    assert "one" in statement and "two" in statement and "secret" not in statement
+    # It still shows how far the list was read.
+    read = issue(comments=(said("x"), said("y", OPENED, hidden=True)), comments_truncated=True)
+    assert "x" in build_statement(read, OPENED, REPO, 77)
+
+
+def test_a_comment_that_may_be_hidden_is_not_used() -> None:
+    assert reason(issue(comments=(said("x", hidden=None),))) == "comment_visibility_unknown"
+    build_statement(issue(comments=(said("x", OPENED, hidden=None),)), OPENED, REPO, 77)
+    assert Comment(author="a", created_at=BEFORE, body="b").hidden is None
+
+
+def test_an_earlier_title_is_told() -> None:
+    changes = [TitleChange(at=OPENED + timedelta(1), previous="before")]
+    assert title_was_changed(issue(title="now", title_changes=changes), OPENED)
+    assert not title_was_changed(issue(title="before", title_changes=changes), OPENED)
+    assert not title_was_changed(issue(), OPENED)
 
 
 def test_a_cut_off_list_is_never_used_silently() -> None:

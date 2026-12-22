@@ -3,7 +3,8 @@ from typing import Any
 
 import pytest
 
-from tests.unit.prs import T0, change, issue, pr, recipe, recorded
+from tests.unit.prs import T0, change, fix, issue, pr, recipe, recorded
+from tryout.mine.github import Fix
 from tryout.mine.select import filter_pr, qualifying_issue
 
 TEST = change("tests/test_core.py")
@@ -75,6 +76,7 @@ def test_first_matching_reason_wins() -> None:
     """Start with every rule broken and mend them one at a time, in order."""
     source = change("src/click/core.py")
     late = [issue(T0 + timedelta(days=1))]
+    used = issue().model_copy(update={"fixes": [fix(9, T0)]})
     steps: list[tuple[str, dict[str, Any]]] = [
         ("bot_author", {"author_is_bot": False}),
         ("no_tests", {"files": [TEST]}),
@@ -83,8 +85,14 @@ def test_first_matching_reason_wins() -> None:
         ("lockfile_or_manifest", {"files": [TEST, source]}),
         ("revert_or_release", {"title": "Fix it"}),
         ("no_closing_issue", {"closing_issues": late}),
-        ("issue_after_first_commit", {"closing_issues": [issue()]}),
+        (
+            "issue_after_first_commit",
+            {"closing_issues": [used, issue(number=2)], "closing_issues_truncated": True},
+        ),
         ("ai_coauthored", {"body": ""}),
+        ("statement_cut_off", {"closing_issues_truncated": False}),
+        ("several_issues", {"closing_issues": [used]}),
+        ("issue_already_used", {"closing_issues": [issue()]}),
     ]
     broken: dict[str, Any] = {
         "author_is_bot": True,
@@ -111,11 +119,60 @@ def test_a_cut_off_issue_list_never_says_the_issue_came_late() -> None:
     cut = pr(closing_issues=late, closing_issues_truncated=True)
     assert filter_pr(cut, recipe()).reason == "size"
     early = pr(closing_issues=[issue()], closing_issues_truncated=True)
-    assert filter_pr(early, recipe()).keep
+    assert filter_pr(early, recipe()).reason == "statement_cut_off"
+    several = pr(closing_issues=[issue(), issue(number=2)], closing_issues_truncated=True)
+    assert filter_pr(several, recipe()).reason == "statement_cut_off"
+
+
+def test_several_earlier_issues_are_too_many_for_one_statement() -> None:
+    assert filter_pr(pr(closing_issues=[issue(), issue(number=2)]), recipe()).reason == (
+        "several_issues"
+    )
+
+
+def _used(*fixes: Fix, **more: Any) -> str:
+    known = issue().model_copy(update={"fixes": list(fixes), **more})
+    return filter_pr(pr(number=5, closing_issues=[known]), recipe()).reason
+
+
+def test_an_issue_with_an_earlier_fix_is_used() -> None:
+    merged = pr().merged_at
+    second = timedelta(seconds=1)
+    assert _used(fix(4, merged - second)) == "issue_already_used"
+    assert _used(fix(9, merged - second)) == "issue_already_used"
+    assert _used(fix(9, merged - timedelta(days=4000))) == "issue_already_used"
+    assert _used(fix(None, merged - second)) == "issue_already_used"  # closed by a commit
+    assert _used(fix(4, merged, "Pallets/Click")) == "issue_already_used"  # lower number first
+    assert _used(fix(9, merged)) == "ok"
+    assert _used(fix(4, merged + second)) == "ok"
+    assert _used(fix(None, merged)) == "ok"  # its own merge can close the issue
+    assert _used(fix(4, merged - second, "someone/click")) == "ok"
+
+
+def test_of_two_pull_requests_for_one_issue_only_the_first_merged_is_kept() -> None:
+    merged = pr().merged_at
+    fixes = [fix(1, merged), fix(2, merged - timedelta(hours=1))]
+    shared = issue().model_copy(update={"fixes": fixes})
+    first = pr(number=2, merged_at=fixes[1].at, closing_issues=[shared])
+    later = pr(number=1, closing_issues=[shared])
+    for order in ([first, later], [later, first], [later]):
+        reasons = {p.number: filter_pr(p, recipe()).reason for p in order}
+        assert reasons == {
+            n: r for n, r in {2: "ok", 1: "issue_already_used"}.items() if n in reasons
+        }
+
+
+def test_an_earlier_fix_is_never_ruled_out_from_a_partial_list() -> None:
+    assert _used(fixes_truncated=True) == "statement_cut_off"
+    earlier = fix(4, pr().merged_at - timedelta(1))
+    assert _used(earlier, fixes_truncated=True) == "issue_already_used"
+    # An issue that does not list the pull request itself may leave out others too.
+    unlisted = pr().model_copy(update={"closing_issues": [issue()]})
+    assert filter_pr(unlisted, recipe()).reason == "statement_cut_off"
 
 
 def test_one_earlier_issue_is_enough_and_is_the_one_named() -> None:
-    mixed = pr(closing_issues=[issue(T0 + timedelta(days=1), 2), issue(number=3), issue(number=4)])
+    mixed = pr(closing_issues=[issue(T0 + timedelta(days=1), 2), issue(number=3)])
     assert filter_pr(mixed, recipe()).keep
     chosen = qualifying_issue(mixed)
     assert chosen is not None

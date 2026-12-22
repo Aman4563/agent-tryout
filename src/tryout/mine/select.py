@@ -38,9 +38,35 @@ def source_files(pr: PRRecord, recipe: Recipe) -> list[FileChange]:
     ]
 
 
+def _early_issues(pr: PRRecord) -> list[IssueRef]:
+    return [i for i in pr.closing_issues if i.created_at < pr.first_commit_at]
+
+
 def qualifying_issue(pr: PRRecord) -> IssueRef | None:
-    """The first closing issue, in GitHub's order, that was open before the work began."""
-    return next((i for i in pr.closing_issues if i.created_at < pr.first_commit_at), None)
+    """The first closing issue, in GitHub's order, that was open before the work began.
+
+    A pull request that is kept has only one.
+    """
+    return next(iter(_early_issues(pr)), None)
+
+
+def _issue_reason(pr: PRRecord, issue: IssueRef, repo: str) -> str:
+    """Whether another fix of ``issue`` was merged first, so that the code before this pull
+    request already holds it.
+
+    Judged from the issue's own list of fixes, which reaches outside the window mined, so the
+    answer is the same for any window and order. Of two pull requests for one issue, both see
+    both, and only the first merged is kept.
+    """
+    fixes = [f for f in issue.fixes if f.repo.casefold() == repo.casefold()]
+    if any(
+        f.at < pr.merged_at or (f.at == pr.merged_at and f.pr is not None and f.pr < pr.number)
+        for f in fixes
+    ):
+        return "issue_already_used"
+    # A list that is cut off, or that lacks this pull request, proves no absence.
+    listed = any(f.pr == pr.number for f in fixes)
+    return "ok" if listed and not issue.fixes_truncated else "statement_cut_off"
 
 
 def _reason(pr: PRRecord, recipe: Recipe) -> str:
@@ -68,12 +94,17 @@ def _reason(pr: PRRecord, recipe: Recipe) -> str:
         return "revert_or_release"
     if not pr.closing_issues:
         return "no_closing_issue"
-    if qualifying_issue(pr) is None:
+    early = _early_issues(pr)
+    if not early:
         # An issue left unread may be the early one, so a cut-off list proves no lateness.
         return "size" if pr.closing_issues_truncated else "issue_after_first_commit"
     if ai_markers(pr):
         return "ai_coauthored"
-    return "ok"
+    if pr.closing_issues_truncated:
+        return "statement_cut_off"
+    if len(early) > 1:
+        return "several_issues"  # the statement holds one issue: a part of the change
+    return _issue_reason(pr, early[0], recipe.repo)
 
 
 def filter_pr(pr: PRRecord, recipe: Recipe) -> FilterResult:

@@ -25,7 +25,12 @@ from tryout.mine.split import (
     rebuilds_merge,
     split_diff,
 )
-from tryout.mine.statement import StatementError, build_statement, solution_in_statement
+from tryout.mine.statement import (
+    StatementError,
+    build_statement,
+    solution_in_statement,
+    title_was_changed,
+)
 from tryout.sandbox.workspace import mirror
 from tryout.schema import Strict, TaskLabels, TaskSpec
 
@@ -72,8 +77,8 @@ def _build(pr: PRRecord, recipe: Recipe) -> tuple[TaskSpec, SplitResult]:
     """The task of a pull request the filters keep. Raises _DropError, DiffError or
     StatementError."""
     issue = qualifying_issue(pr)
-    if issue is None or pr.closing_issues_truncated:
-        raise _DropError("statement_cut_off")
+    if issue is None:
+        raise ValueError(f"pull request #{pr.number} has no issue to state")
     try:
         base_sha, diff = gold_diff(recipe.repo, pr.merge_commit_sha)
     except ValueError as error:
@@ -141,7 +146,8 @@ def _remove_others(slug: str, kept: set[str]) -> None:
 def mine(slug: str) -> MineReport:
     """Write a task for each usable pull request in the recipe's window, and the log of all.
 
-    The log, ``mine-log.jsonl``, has one line per pull request. A second run replaces the
+    The log, ``mine-log.jsonl``, has one line per pull request; the note
+    "earlier_title" marks a task whose issue got a new title later. A second run replaces the
     first: its log, and the tasks that are no longer kept. Frozen tasks are never touched.
     """
     recipe = load_recipe(slug)
@@ -153,6 +159,7 @@ def mine(slug: str) -> MineReport:
     dropped: Counter[str] = Counter()
     for pr in prs:
         reason = filter_pr(pr, recipe).reason
+        notes: list[str] = []
         if reason == "ok":
             try:
                 spec, split = _build(pr, recipe)
@@ -163,9 +170,13 @@ def mine(slug: str) -> MineReport:
             else:
                 store.write_task(spec, split.code_patch, split.test_patch)
                 kept.add(spec.id)
+                issue = qualifying_issue(pr)
+                if issue and title_was_changed(issue, pr.created_at):
+                    notes.append("earlier_title")
         if reason != "ok":
             dropped[reason] += 1
-        log.append({"pr": pr.number, "keep": reason == "ok", "reason": reason})
+        line = {"pr": pr.number, "keep": reason == "ok", "reason": reason}
+        log.append(line | {"notes": notes} if notes else line)
     _remove_others(recipe.slug, kept)
     lines = "".join(json.dumps(line) + "\n" for line in log)
     path = config.REPO_ROOT / "tasks" / recipe.slug / "mine-log.jsonl"

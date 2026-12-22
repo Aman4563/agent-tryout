@@ -388,7 +388,8 @@
            },
            "createdAt": "2026-05-18T23:13:21Z",
            "body": "Should do this for next feature release",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -396,7 +397,8 @@
            },
            "createdAt": "2026-05-22T13:46:02Z",
            "body": "Superseeded by https://github.com/pallets/click/issues/3481",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -404,7 +406,8 @@
            },
            "createdAt": "2026-05-22T15:02:07Z",
            "body": "Deprecated code, such as `BaseCommand`, the parser module, etc, different than remaining compat stuff in that issue.",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -412,7 +415,8 @@
            },
            "createdAt": "2026-05-22T15:03:34Z",
            "body": "> Deprecated code, such as `BaseCommand`, the parser module, etc, different than remaining compat stuff in that issue.\n\nMake sense, these are still lingering in the code base. Targeting 9.0 then.",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -420,7 +424,8 @@
            },
            "createdAt": "2026-07-17T19:29:30Z",
            "body": "This is vague and redundant. Going to close see #3154 as 9.0 gets closer. ",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -428,7 +433,8 @@
            },
            "createdAt": "2026-07-17T19:58:50Z",
            "body": "> This is vague and redundant. Going to close see [#3154](https://github.com/pallets/click/issues/3154) as 9.0 gets closer.\n\nI guess you created this issue as a reminder of the first task to do as soon as we prepare 9.0.0, which is removing all deprecated code right? So why not keep this open an keep an inventory of stuff to delete in the body of that issue?",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -436,7 +442,8 @@
            },
            "createdAt": "2026-12-01T10:29:38Z",
            "body": "Some of the deprecated code is being removed by https://github.com/pallets/click/pull/3924",
-           "lastEditedAt": "2026-12-06T12:31:01Z"
+           "lastEditedAt": "2026-12-06T12:31:01Z",
+           "isMinimized": false
           }
          ]
         },
@@ -451,6 +458,38 @@
           {
            "createdAt": "2026-07-18T18:28:00Z",
            "previousTitle": "Remove deprecated code"
+          }
+         ]
+        },
+        "closedByPullRequestsReferences": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "number": 3929,
+           "mergedAt": "2026-12-10T00:37:22Z",
+           "repository": {
+            "nameWithOwner": "pallets/click"
+           }
+          }
+         ]
+        },
+        "closings": {
+         "totalCount": 2,
+         "nodes": [
+          {
+           "createdAt": "2026-05-19T23:49:56Z",
+           "closer": null
+          },
+          {
+           "createdAt": "2026-12-10T00:37:23Z",
+           "closer": {
+            "__typename": "PullRequest",
+            "number": 3929,
+            "mergedAt": "2026-12-10T00:37:22Z",
+            "repository": {
+             "nameWithOwner": "pallets/click"
+            }
+           }
           }
          ]
         }
@@ -469,7 +508,8 @@
            },
            "createdAt": "2026-12-10T00:45:56Z",
            "body": "@kdeldycke If you could do your normal once over that would be great!",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -477,7 +517,8 @@
            },
            "createdAt": "2026-12-10T10:22:05Z",
            "body": "Please could flit4+ be supported in this upcoming release? ",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -485,7 +526,8 @@
            },
            "createdAt": "2026-12-10T16:07:56Z",
            "body": "@tom--pollard what do you mean?",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -493,7 +535,8 @@
            },
            "createdAt": "2026-12-10T16:16:49Z",
            "body": "> [@tom--pollard](https://github.com/tom--pollard) what do you mean?\n\nclick uses flit to build itself, currently it is pinned at <4, however flit4.x has been around for ~4 months now.\n\nFor downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -501,7 +544,8 @@
            },
            "createdAt": "2026-12-10T16:18:43Z",
            "body": "Note supporting flit 4.x does not mean that 3.x is no longer supported",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -509,7 +553,8 @@
            },
            "createdAt": "2026-12-10T16:20:17Z",
            "body": "A similar request has been made to jinja, including from Fedora:\n\nhttps://github.com/pallets/jinja/issues/2232",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -517,7 +562,8 @@
            },
            "createdAt": "2026-12-20T07:23:00Z",
            "body": "> For downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build\n\nAh yes, good point @tom--pollard ! I also witnessed some frustrating issues from distribution packagers downstream because of this. The upcoming 9.x release is a good timing to address that. I will try to make a PR.",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -525,7 +571,8 @@
            },
            "createdAt": "2026-12-20T07:25:11Z",
            "body": "> [@kdeldycke](https://github.com/kdeldycke) If you could do your normal once over that would be great!\n\nAhah lol. OK no worries. I'll check the left-overs of https://github.com/pallets/click/pull/3924#discussion_r4991850084 and propose a PR on top of `main` now that the messy stuff have been merged.",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -533,7 +580,8 @@
            },
            "createdAt": "2026-12-20T07:27:22Z",
            "body": "BTW @davidism , we can now delete the ancient `parser-rewrite-1` branch now that https://github.com/pallets/click/pull/3924 has been merged. OK with that? :)",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -541,12 +589,29 @@
            },
            "createdAt": "2026-12-20T08:18:25Z",
            "body": "> > For downstreams that package click (such as freedesktop-sdk) it means we can't upgrade to flit4.x, or we have to vendor a patch to allow click to build\n> \n> Ah yes, good point [@tom--pollard](https://github.com/tom--pollard) ! I also witnessed some frustrating issues from distribution packagers downstream because of this. The upcoming 9.x release is a good timing to address that. I will try to make a PR.\n\nJust proposed a `flit_core` uncap at: https://github.com/pallets/click/pull/3936",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           }
          ]
         },
         "lastEditedAt": "2026-12-20T08:18:50Z",
         "timelineItems": {
+         "totalCount": 0,
+         "nodes": []
+        },
+        "closedByPullRequestsReferences": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "number": 3929,
+           "mergedAt": "2026-12-10T00:37:22Z",
+           "repository": {
+            "nameWithOwner": "pallets/click"
+           }
+          }
+         ]
+        },
+        "closings": {
          "totalCount": 0,
          "nodes": []
         }

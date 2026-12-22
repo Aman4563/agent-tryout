@@ -39,10 +39,19 @@ query($q: String!, $cursor: String) {
           nodes {
             number createdAt title body lastEditedAt
             comments(first: 100) { totalCount
-              nodes { author { login } createdAt lastEditedAt body }
+              nodes { author { login } createdAt lastEditedAt isMinimized body }
             }
             timelineItems(itemTypes: [RENAMED_TITLE_EVENT], first: 20) { totalCount
               nodes { ... on RenamedTitleEvent { createdAt previousTitle } }
+            }
+            closedByPullRequestsReferences(first: 50) { totalCount
+              nodes { number mergedAt repository { nameWithOwner } }
+            }
+            closings: timelineItems(itemTypes: [CLOSED_EVENT], first: 20) { totalCount
+              nodes { ... on ClosedEvent { createdAt closer { __typename
+                ... on PullRequest { number mergedAt repository { nameWithOwner } }
+                ... on Commit { repository { nameWithOwner } }
+              } } }
             }
           }
         }
@@ -64,11 +73,20 @@ class Comment(Strict):
     created_at: datetime
     body: str
     last_edited_at: datetime | None = None
+    hidden: bool | None = None  # by a maintainer; None when GitHub did not say
 
 
 class TitleChange(Strict):
     at: datetime
     previous: str  # the title until then
+
+
+class Fix(Strict):
+    """A merged pull request that closes an issue, or a commit that closed it."""
+
+    pr: int | None  # None for a commit
+    at: datetime  # when it was merged, or closed the issue
+    repo: str
 
 
 class IssueRef(Strict):
@@ -81,6 +99,8 @@ class IssueRef(Strict):
     body_edited_at: datetime | None = None  # the last time
     title_changes: list[TitleChange] = Field(default_factory=list)
     title_changes_truncated: bool = False
+    fixes: list[Fix] = Field(default_factory=list)  # one can be listed twice
+    fixes_truncated: bool = False
 
 
 class PRRecord(Strict):
@@ -121,6 +141,27 @@ def _cut_off(connection: dict[str, Any] | None) -> bool:
     return bool((connection or {}).get("totalCount", 0) > len(_nodes(connection)))
 
 
+def _fixes(node: dict[str, Any]) -> list[Fix]:
+    """The merged pull requests linked to an issue, and what closed it each time.
+
+    Neither list is enough: an issue closed and opened again can lose its first link, and an
+    issue closed by hand has no closer.
+    """
+    pulls = _nodes(node["closedByPullRequestsReferences"])
+    fixes = [(p["number"], p["mergedAt"], p) for p in pulls]
+    for event in _nodes(node["closings"]):
+        closer = event["closer"] or {}
+        if closer.get("__typename") == "PullRequest":
+            fixes.append((closer["number"], closer["mergedAt"], closer))
+        elif closer.get("__typename") == "Commit":
+            fixes.append((None, event["createdAt"], closer))
+    return [
+        Fix(pr=number, at=at, repo=source["repository"]["nameWithOwner"])
+        for number, at, source in fixes
+        if at
+    ]
+
+
 def _issue(node: dict[str, Any]) -> IssueRef:
     return IssueRef(
         number=node["number"],
@@ -133,6 +174,7 @@ def _issue(node: dict[str, Any]) -> IssueRef:
                 created_at=c["createdAt"],
                 body=c["body"] or "",
                 last_edited_at=c["lastEditedAt"],
+                hidden=c.get("isMinimized"),
             )
             for c in _nodes(node["comments"])
         ],
@@ -143,6 +185,9 @@ def _issue(node: dict[str, Any]) -> IssueRef:
             for t in _nodes(node["timelineItems"])
         ],
         title_changes_truncated=_cut_off(node["timelineItems"]),
+        fixes=_fixes(node),
+        fixes_truncated=_cut_off(node["closedByPullRequestsReferences"])
+        or _cut_off(node["closings"]),
     )
 
 

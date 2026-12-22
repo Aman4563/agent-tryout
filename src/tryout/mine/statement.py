@@ -184,6 +184,11 @@ def _title_at(issue: IssueRef, moment: datetime) -> str:
     return min(later, key=lambda change: change.at).previous if later else issue.title
 
 
+def title_was_changed(issue: IssueRef, pr_created_at: datetime) -> bool:
+    """True when the statement's title is not the issue's title of today."""
+    return _title_at(issue, pr_created_at) != issue.title
+
+
 def build_statement(
     issue: IssueRef, pr_created_at: datetime, repo: str, pr: int, *, fix_shas: Sequence[str] = ()
 ) -> str:
@@ -191,8 +196,10 @@ def build_statement(
 
     Images go. Links to the fix, the ids of its commits (``fix_shas``) and pasted diffs are
     replaced by a mark. Raises ``StatementError`` when GitHub returned a part of the text only
-    ("statement_cut_off"), or shows that the body or a comment used here was edited after the
-    pull request was opened ("statement_edited"): what it said before is then not known here.
+    ("statement_cut_off"), does not say whether a comment is hidden
+    ("comment_visibility_unknown"), or shows that the body or a comment used here was edited
+    after the pull request was opened ("statement_edited"): what it said before is then not
+    known here. Comments that a maintainer hid are left out.
     """
     comments = [c for c in issue.comments if c.created_at < pr_created_at]
     # Comments come oldest first, so one from after the opening shows that none is missing.
@@ -200,6 +207,9 @@ def build_statement(
         issue.comments_truncated and len(comments) == len(issue.comments)
     ):
         raise StatementError("statement_cut_off", f"issue #{issue.number} was read in part")
+    if any(c.hidden is None for c in comments):
+        raise StatementError("comment_visibility_unknown", f"issue #{issue.number}")
+    comments = [c for c in comments if not c.hidden]
     edits = [issue.body_edited_at, *(c.last_edited_at for c in comments)]
     if any(edit is not None and edit >= pr_created_at for edit in edits):
         raise StatementError("statement_edited", f"issue #{issue.number} was edited later")

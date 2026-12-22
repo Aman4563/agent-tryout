@@ -107,7 +107,8 @@
            },
            "createdAt": "2024-06-07T18:24:18Z",
            "body": "I am also interested in click v8 completion in powershell v7. I am not familiar with how to do this myself, but if someone has pointers I would be willing to look into it.\r\n",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -115,7 +116,8 @@
            },
            "createdAt": "2024-07-22T15:25:35Z",
            "body": "There is an auxiliary package [StephLin/click-pwsh](https://github.com/StephLin/click-pwsh) to provide **click v8** shell completion for **PowerShell v7**. Remark that it may not work for PowerShell legacy versions.",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -123,7 +125,8 @@
            },
            "createdAt": "2024-07-22T15:56:49Z",
            "body": "Thank you! I will try that out.",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -131,7 +134,8 @@
            },
            "createdAt": "2026-07-17T09:27:33Z",
            "body": "PowerShell support has been merged to the development version of Click with https://github.com/pallets/click/pull/3637 . It will be part of the upcoming 8.5.0 release. Can you test it?",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           }
          ]
         },
@@ -139,6 +143,31 @@
         "timelineItems": {
          "totalCount": 0,
          "nodes": []
+        },
+        "closedByPullRequestsReferences": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "number": 3637,
+           "mergedAt": "2026-07-16T23:56:43Z",
+           "repository": {
+            "nameWithOwner": "pallets/click"
+           }
+          }
+         ]
+        },
+        "closings": {
+         "totalCount": 2,
+         "nodes": [
+          {
+           "createdAt": "2025-01-05T06:17:53Z",
+           "closer": null
+          },
+          {
+           "createdAt": "2026-07-17T09:27:33Z",
+           "closer": null
+          }
+         ]
         }
        }
       ]
@@ -288,7 +317,8 @@
            },
            "createdAt": "2026-06-19T00:17:14Z",
            "body": "If anyone wants to work on it, they're welcome to. We are not accepting AI generated PRs though. ",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           }
          ]
         },
@@ -296,6 +326,41 @@
         "timelineItems": {
          "totalCount": 0,
          "nodes": []
+        },
+        "closedByPullRequestsReferences": {
+         "totalCount": 2,
+         "nodes": [
+          {
+           "number": 1,
+           "mergedAt": null,
+           "repository": {
+            "nameWithOwner": "sijie-Z/click"
+           }
+          },
+          {
+           "number": 3769,
+           "mergedAt": "2026-08-15T17:56:58Z",
+           "repository": {
+            "nameWithOwner": "pallets/click"
+           }
+          }
+         ]
+        },
+        "closings": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "createdAt": "2026-08-15T17:56:59Z",
+           "closer": {
+            "__typename": "PullRequest",
+            "number": 3769,
+            "mergedAt": "2026-08-15T17:56:58Z",
+            "repository": {
+             "nameWithOwner": "pallets/click"
+            }
+           }
+          }
+         ]
         }
        }
       ]
@@ -446,7 +511,8 @@
            },
            "createdAt": "2026-09-01T06:42:04Z",
            "body": "This has been fixed upstream in the `stable` branch and will be part of Click 8.5.1. Can you confirm it fix your issue?",
-           "lastEditedAt": null
+           "lastEditedAt": null,
+           "isMinimized": false
           },
           {
            "author": {
@@ -454,7 +520,8 @@
            },
            "createdAt": "2026-09-01T07:34:29Z",
            "body": "@kdeldycke Thank you! I can confirm that fixes it. A second interrupt no longer crashes click. In my testing, a single interrupt gives me \"Aborted!\", but two interrupts don't. I get a clean exit, but no message.",
-           "lastEditedAt": "2026-09-01T07:54:38Z"
+           "lastEditedAt": "2026-09-01T07:54:38Z",
+           "isMinimized": false
           }
          ]
         },
@@ -465,6 +532,27 @@
           {
            "createdAt": "2026-08-28T16:36:12Z",
            "previousTitle": "KeyboardInterrupt during `click.prompt()` can race"
+          }
+         ]
+        },
+        "closedByPullRequestsReferences": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "number": 3818,
+           "mergedAt": "2026-08-31T23:42:24Z",
+           "repository": {
+            "nameWithOwner": "pallets/click"
+           }
+          }
+         ]
+        },
+        "closings": {
+         "totalCount": 1,
+         "nodes": [
+          {
+           "createdAt": "2026-08-31T23:42:42Z",
+           "closer": null
           }
          ]
         }

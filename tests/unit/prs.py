@@ -10,7 +10,7 @@ from typing import Any
 import httpx
 
 from tryout.env.recipe import Recipe
-from tryout.mine.github import FileChange, IssueRef, PRRecord, fetch_merged_prs
+from tryout.mine.github import FileChange, Fix, IssueRef, PRRecord, fetch_merged_prs
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "github"
 T0 = datetime(2026, 3, 2, 12, 0, tzinfo=UTC)
@@ -69,8 +69,15 @@ def issue(created_at: datetime = T0 - timedelta(days=1), number: int = 1) -> Iss
     return IssueRef(number=number, created_at=created_at, title="t", body="b", comments=[])
 
 
+def fix(number: int | None, at: datetime, repo: str = "pallets/click") -> Fix:
+    return Fix(pr=number, at=at, repo=repo)
+
+
 def pr(**changes: Any) -> PRRecord:
-    """A pull request every filter keeps; ``changes`` breaks one rule at a time."""
+    """A pull request every filter keeps; ``changes`` breaks one rule at a time.
+
+    As on GitHub, each issue it closes lists it among the issue's fixes.
+    """
     values: dict[str, Any] = {
         "number": 1,
         "title": "Fix the parser",
@@ -87,4 +94,8 @@ def pr(**changes: Any) -> PRRecord:
         "closing_issues": [issue()],
     }
     values.update(changes)
+    own = fix(values["number"], values["merged_at"])
+    values["closing_issues"] = [
+        i.model_copy(update={"fixes": [*i.fixes, own]}) for i in values["closing_issues"]
+    ]
     return PRRecord.model_validate(values)

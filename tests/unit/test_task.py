@@ -11,11 +11,11 @@ import pytest
 from typer.testing import CliRunner
 
 from tests.unit.gitutil import commit_all, git
-from tests.unit.prs import T0, change, issue, pr, recipe
+from tests.unit.prs import T0, change, fix, issue, pr, recipe
 from tryout import config, store
 from tryout.cli import app
 from tryout.mine import task
-from tryout.mine.github import PRRecord
+from tryout.mine.github import IssueRef, PRRecord
 from tryout.sandbox.workspace import mirror
 
 SECRET = "gho_" + "Zq7" * 12
@@ -137,10 +137,34 @@ def test_what_cannot_be_told_is_logged_and_not_written(
     if reason == "colliding_paths":  # this disk may not hold both names
         monkeypatch.setattr(task, "has_colliding_paths", lambda repo, sha: True)
         files = {}
-    record = merged(src, 7, {**FIX, **files}).model_copy(update=more)
+    closing = {k: v for k, v in more.items() if k.startswith("closing")}
+    record = merged(src, 7, {**FIX, **files}, **closing)
+    record = record.model_copy(update={k: v for k, v in more.items() if k not in closing})
     assert run(record).dropped == {reason: 1}
     assert log() == [{"pr": 7, "keep": False, "reason": reason}]
     assert not store.task_dir("click-7").exists()
+
+
+def test_the_log_shows_that_an_earlier_title_was_used(src: Path, run: Any) -> None:
+    change_ = {"at": T0 + timedelta(days=9), "previous": "before"}
+    renamed = IssueRef.model_validate({**issue().model_dump(), "title_changes": [change_]})
+    run(merged(src, 7, FIX, closing_issues=[renamed]))
+    assert log() == [{"pr": 7, "keep": True, "reason": "ok", "notes": ["earlier_title"]}]
+    assert store.read_task("click-7")[0].statement == "before\n\nb"
+
+
+def test_the_result_does_not_depend_on_the_order(src: Path, run: Any) -> None:
+    first, later = T0 + timedelta(days=1), T0 + timedelta(days=2)
+    shared = issue().model_copy(update={"fixes": [fix(8, later), fix(7, first)]})
+    one = merged(src, 7, FIX, closing_issues=[shared], merged_at=first)
+    more = {"src/click/core.py": "1\n2\n3\n4\n", "tests/test_core.py": "3\n"}
+    two = merged(src, 8, more, closing_issues=[shared], merged_at=later)
+    reasons = []
+    for order in ([one, two], [two, one], [two]):
+        run(*order)
+        reasons.append({line["pr"]: line["reason"] for line in log()})
+    both = {7: "ok", 8: "issue_already_used"}
+    assert reasons == [both, both, {8: "issue_already_used"}]
 
 
 def test_patches_that_do_not_rebuild_the_merge_are_not_written(

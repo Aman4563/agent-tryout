@@ -8,7 +8,7 @@ import pytest
 
 from tests.unit.prs import page, recorded
 from tryout.mine import github
-from tryout.mine.github import PRRecord, fetch_merged_prs
+from tryout.mine.github import IssueRef, PRRecord, fetch_merged_prs
 
 SINCE, UNTIL = date(2026, 7, 1), date(2026, 12, 21)
 TOKEN = "sentinel-token-value"
@@ -60,7 +60,9 @@ def test_query_asks_for_what_the_filters_need() -> None:
         "commits(last: 100) { totalCount",
         "oid message authoredDate",
         "number createdAt title body lastEditedAt",
-        "createdAt lastEditedAt body",
+        "createdAt lastEditedAt isMinimized body",
+        "closedByPullRequestsReferences(first: 50) { totalCount",
+        "closings: timelineItems(itemTypes: [CLOSED_EVENT], first: 20) { totalCount",
         "timelineItems(itemTypes: [RENAMED_TITLE_EVENT], first: 20) { totalCount",
         "createdAt previousTitle",
         "firstCommit: commits(first: 1)",
@@ -284,3 +286,53 @@ def test_errors_never_carry_the_token(outcomes: tuple[Outcome, ...]) -> None:
         _play(*outcomes)
     shown = "".join(traceback.format_exception(caught.value)) + repr(caught.value)
     assert TOKEN not in shown
+
+
+def _issue_with(**changes: Any) -> IssueRef:
+    node = next(n for n in page(1)["data"]["search"]["nodes"] if n["number"] == 3818)
+    issue = {**node["closingIssuesReferences"]["nodes"][0], **changes}
+    changed = {**node, "closingIssuesReferences": {"totalCount": 1, "nodes": [issue]}}
+    (pr,), _ = _fetch(_search([changed]))
+    return pr.closing_issues[0]
+
+
+def test_hidden_comments_are_told_and_a_missing_value_is_unknown() -> None:
+    base = {"author": None, "createdAt": "2026-09-01T00:00:00Z", "lastEditedAt": None, "body": ""}
+    nodes = [{**base, "isMinimized": True}, {**base, "isMinimized": False}, base]
+    issue = _issue_with(
+        comments={"totalCount": 4, "nodes": [*nodes, {**base, "isMinimized": None}]}
+    )
+    assert [c.hidden for c in issue.comments] == [True, False, None, None]
+
+
+def test_every_merged_fix_of_an_issue_is_recorded() -> None:
+    at, repo = "2026-01-01T00:00:00Z", {"nameWithOwner": "pallets/click"}
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    references = [
+        {"number": 1, "mergedAt": at, "repository": repo},
+        {"number": 2, "mergedAt": None, "repository": repo},
+        {"number": 3, "mergedAt": at, "repository": {"nameWithOwner": "a/click"}},
+    ]
+    pull = {"__typename": "PullRequest", "repository": repo}
+    closers = [
+        {**pull, "number": 1, "mergedAt": at},
+        {**pull, "number": 4, "mergedAt": at},
+        {**pull, "number": 5, "mergedAt": None},
+        {"__typename": "Commit", "oid": "c" * 40, "repository": repo},
+        {"__typename": "ProjectV2"},
+        None,
+    ]
+    issue = _issue_with(
+        closedByPullRequestsReferences={"totalCount": 3, "nodes": references},
+        closings={"totalCount": 6, "nodes": [{"createdAt": at, "closer": c} for c in closers]},
+    )
+    assert [(f.pr, f.at, f.repo) for f in issue.fixes] == [
+        (1, when, "pallets/click"),
+        (3, when, "a/click"),
+        (1, when, "pallets/click"),
+        (4, when, "pallets/click"),
+        (None, when, "pallets/click"),
+    ]
+    assert not issue.fixes_truncated
+    for name in ("closedByPullRequestsReferences", "closings"):
+        assert _issue_with(**{name: {"totalCount": 60, "nodes": []}}).fixes_truncated
