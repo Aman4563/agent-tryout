@@ -60,3 +60,14 @@ def test_parse_junit_rejects_entity_expansion() -> None:
         parse_junit(xml)
     with pytest.raises(DefusedXmlException):
         parse_junit(b"<!DOCTYPE t><testsuites/>")
+
+
+def test_parse_junit_pytest_fixture() -> None:
+    """click's own suite at ae46cfd6, recorded in its offline container."""
+    outcomes = parse_junit(FIXTURE.read_bytes())
+    assert len(outcomes) == 1387
+    assert list(outcomes.values()).count("skipped") == 22
+    assert outcomes["tests.test_arguments::test_nargs_star"] == "passed"
+    flag = "tests.test_options::test_flag_value_and_default[opt_params74-args74-True]"
+    assert outcomes[flag] == "passed"
+    assert outcomes["tests.test_termui::test_getchar_windows[True-h]"] == "skipped"
