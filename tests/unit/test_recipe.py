@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from tests.unit.prs import recipe
 from tryout import config
-from tryout.env.recipe import Recipe, load_recipe, matches_any
+from tryout.env.recipe import Recipe, deps_key, load_recipe, matches_any
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -112,3 +112,22 @@ def test_the_click_recipe_settles_its_paths() -> None:
     assert click.split_overrides == {"src/click/testing.py": "code", "docs/testing.md": "code"}
     assert set(click.excluded_prs) == {3211, 3466}
     assert set(click.hinted_prs) == {3235, 3482}
+
+
+DEPS = {"pyproject.toml": b"[project]\n", "uv.lock": b"version = 1\n"}
+
+
+def test_deps_key_ignores_source_changes() -> None:
+    key = deps_key(recipe(), DEPS)
+    assert len(key) == 12 and set(key) <= set("0123456789abcdef")
+    assert deps_key(recipe(), dict(reversed(DEPS.items()))) == key
+    assert deps_key(recipe(test_cmd="x {junit} {tests}", source_roots=["lib"]), DEPS) == key
+    assert deps_key(recipe(), {**DEPS, "uv.lock": b"version = 2\n"}) != key
+
+
+def test_deps_key_depends_on_the_base_image_and_the_install_commands() -> None:
+    key = deps_key(recipe(), DEPS)
+    assert deps_key(recipe(base_image="python@sha256:" + "0" * 64), DEPS) != key
+    assert deps_key(recipe(install=["a", "b"]), DEPS) != deps_key(recipe(install=["a b"]), DEPS)
+    moved = {"pyproject.toml": b"[project]\nversion = 1\n", "uv.lock": b""}
+    assert deps_key(recipe(), moved) != key, "bytes moved from one file to another"

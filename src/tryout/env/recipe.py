@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from datetime import date
 from typing import Annotated, Literal
@@ -82,6 +84,14 @@ def load_recipe(slug: str) -> Recipe:
     if recipe.slug != slug:
         raise ValueError(f"recipes/{slug}.yaml has slug {recipe.slug!r}")
     return recipe
+
+
+def deps_key(recipe: Recipe, files: dict[str, bytes]) -> str:
+    """Names a dependency image: 12 hex digits over the base image, the install commands and
+    the dependency files (path to content). Nothing else of the repo or the recipe counts."""
+    hashes = {path: hashlib.sha256(files[path]).hexdigest() for path in sorted(files)}
+    inputs = json.dumps([recipe.base_image, recipe.install, hashes])
+    return hashlib.sha256(inputs.encode()).hexdigest()[:12]
 
 
 def _glob_regex(glob: str) -> str:

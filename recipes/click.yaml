@@ -1,4 +1,3 @@
-# First version: the mining fields are settled; no image has been built from the build fields yet.
 repo: pallets/click
 slug: click
 language: python
@@ -12,7 +11,9 @@ toolchain:
 deps_files:
   - pyproject.toml
   - uv.lock
-# Dependencies only, into /opt/venv; the project itself is imported from the workspace.
+# Dependencies only, into /opt/venv, at the versions and hashes of the commit's own lockfile;
+# the project itself is imported from the workspace. click's tox runs its suite with this group
+# alone. No package in it needs click; the groups for documentation and workflows have some that do.
 install:
   - pip install --no-cache-dir uv==0.13.9
   - >-

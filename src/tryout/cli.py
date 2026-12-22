@@ -37,7 +37,6 @@ def _stub(name: str, summary: str) -> None:
 
 
 for _name, _summary in (
-    ("build", "Build a repo's base and dependency images from its recipe."),
     ("validate", "Check that hidden tests fail before the fix and pass after it."),
     ("freeze", "Freeze a repo's validated tasks and record their hashes."),
     ("run", "Run a campaign's queued jobs in sandboxed containers."),
@@ -67,6 +66,31 @@ def mine_command(
     typer.echo(f"dropped {sum(report.dropped.values())}")
     for reason, count in sorted(report.dropped.items(), key=lambda item: (-item[1], item[0])):
         typer.echo(f"  {reason} {count}")
+
+
+@app.command("build")
+def build_command(
+    repo: Annotated[str, typer.Option("--repo", help="Recipe name, e.g. click.")],
+    commit: Annotated[
+        str | None,
+        typer.Option("--commit", help="One full commit id. Default: each mined task's base."),
+    ] = None,
+) -> None:
+    """Build a repo's base and dependency images from its recipe."""
+    from tryout.env import build
+    from tryout.env.recipe import load_recipe
+    from tryout.sandbox import workspace
+
+    try:
+        recipe = load_recipe(repo)
+        workspace.mirror(recipe.repo)
+        typer.echo(build.build_base(recipe))
+        for sha in [commit] if commit is not None else build.task_commits(recipe.slug):
+            tag = build.build_deps(recipe, sha)
+            typer.echo(f"{sha} {tag} {build.image_digest(tag)}")
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
+        typer.echo(f"tryout build: {e}", err=True)
+        raise typer.Exit(1) from None
 
 
 secrets_app = typer.Typer(
