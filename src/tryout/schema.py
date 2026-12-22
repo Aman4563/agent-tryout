@@ -50,6 +50,14 @@ class MutantResult(Strict):
     caught: bool | None
 
 
+class SetAside(Strict):
+    """A test that asks for more than was told, so it does not decide whether a task is solved."""
+
+    test: str
+    group: Literal["f2p", "p2p"]  # where it would belong
+    reason: str
+
+
 class Validation(Strict):
     schema_version: Literal[1]
     task_id: str
@@ -65,6 +73,10 @@ class Validation(Strict):
     status: Literal["valid", "dropped"]
     drop_reason: str | None
     drop_detail: str | None = None  # the reason in words, where a person gave it
+    set_aside: list[SetAside] = Field(default_factory=list)
+    # Whether the most obvious incomplete fix resolves the task. Only made for a task with tests
+    # set aside, whose remaining ones must still tell it from a whole fix.
+    partial_resolves: bool | None = None
     tests: list[str] = Field(default_factory=list)  # the test files that were run
     not_loading_before: list[str] = Field(default_factory=list)  # those that need the fix to load
     after_runs: int = 0  # how often the tests ran with the fix
@@ -75,6 +87,8 @@ class Validation(Strict):
         checked = self.gold_resolves and not self.empty_resolves and self.profile_ok
         if self.status == "valid" and not (checked and self.f2p and self.drop_reason is None):
             raise ValueError(f"{self.task_id} cannot be valid: a check failed or was not made")
+        if self.status == "valid" and self.set_aside and self.partial_resolves is not False:
+            raise ValueError(f"{self.task_id} cannot be valid: no incomplete fix was turned down")
         if self.status == "dropped" and not self.drop_reason:
             raise ValueError(f"{self.task_id} is dropped without a reason")
         return self

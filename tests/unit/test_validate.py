@@ -260,12 +260,76 @@ def test_a_known_unsteady_test_covers_every_case_and_nothing_else() -> None:
     assert not validate.is_unsteady("tests.test_a::test_c[test_a]", known)
 
 
+DROP = {3012: {"reason": "issue_contains_fix", "detail": "The issue holds the fix."}}
+
+
 def test_a_person_s_reason_drops_a_task_that_passes_the_rest(bench: Bench) -> None:
-    bench.recipe = recipe(beyond_statement={3012: "The name is told nowhere."})
+    bench.recipe = recipe(dropped_by_review=DROP, hinted_prs={3012: "Names the line."})
     result = validate.validate_task(ID)
-    assert (result.status, result.drop_reason) == ("dropped", "tests_beyond_statement")
-    assert result.drop_detail == "The name is told nowhere."
+    assert (result.status, result.drop_reason) == ("dropped", "issue_contains_fix")
+    assert result.drop_detail == "The issue holds the fix."
     assert result.f2p == [FIX] and result.gold_resolves
+    assert store.read_task(ID)[0].labels.hint == "Names the line."
+
+
+# --- tests that ask for more than was told --------------------------------------------------
+
+MORE = "tests.test_core::test_more"
+
+
+@pytest.fixture
+def unfair(bench: Bench, root: Path) -> Bench:
+    """The fix also passes a test for something told nowhere; a partial fix is at hand."""
+
+    def play(kind: str, files: list[str], n: int) -> TestRun:
+        fixed = kind == "after"
+        good, bad = ("passed", "failed") if fixed else ("failed", "failed")
+        return ran({FIX: good, MORE: good if fixed else bad, OLD: "passed"})
+
+    bench.play = play
+    bench.recipe = recipe(set_aside={3012: {MORE: "Wants a name that is told nowhere."}})
+    folder = root / "recipes/partial-fixes"
+    folder.mkdir(parents=True)
+    (folder / f"{ID}.patch").write_text("half a fix\n")
+    return bench
+
+
+def test_a_test_set_aside_stays_listed_and_does_not_decide(unfair: Bench) -> None:
+    result = validate.validate_task(ID)
+    assert (result.status, result.partial_resolves) == ("valid", False)
+    assert (result.f2p, result.p2p) == ([FIX], [OLD])
+    assert [item.model_dump() for item in result.set_aside] == [
+        {"test": MORE, "group": "f2p", "reason": "Wants a name that is told nowhere."}
+    ]
+
+
+def test_with_only_such_tests_nothing_is_left_to_check(unfair: Bench) -> None:
+    unfair.recipe = recipe(set_aside={3012: {MORE: "Told nowhere.", FIX: "Told nowhere."}})
+    result = validate.validate_task(ID)
+    assert (result.drop_reason, len(result.set_aside)) == ("tests_beyond_statement", 2)
+
+
+def test_the_rest_must_turn_down_a_partial_fix(unfair: Bench) -> None:
+    good = unfair.play
+    unfair.play = lambda kind, files, n: (
+        ran({FIX: "passed", MORE: "failed", OLD: "passed"})
+        if kind == "mutant"
+        else good(kind, files, n)
+    )
+    result = validate.validate_task(ID)
+    assert (result.drop_reason, result.partial_resolves) == ("tests_do_not_pin_fix", True)
+
+
+def test_no_task_loses_a_test_without_a_partial_fix_to_try(unfair: Bench, root: Path) -> None:
+    (root / f"recipes/partial-fixes/{ID}.patch").unlink()
+    with pytest.raises(ValueError, match="incomplete fix"):
+        validate.validate_task(ID)
+
+
+def test_a_misspelled_id_is_not_passed_over(unfair: Bench) -> None:
+    unfair.recipe = recipe(set_aside={3012: {"tests.test_core::test_mor": "Told nowhere."}})
+    with pytest.raises(ValueError, match="test_mor"):
+        validate.validate_task(ID)
 
 
 # --- a file that does not load before the fix -----------------------------------------------
@@ -315,6 +379,7 @@ def test_validate_refuses_frozen_task(bench: Bench, root: Path) -> None:
     [
         {"gold_resolves": False}, {"empty_resolves": True}, {"profile_ok": False}, {"f2p": []},
         {"status": "dropped"},
+        {"set_aside": [{"test": "a::b", "group": "f2p", "reason": "Told nowhere."}]},
     ],
 )  # fmt: skip
 def test_no_file_can_call_a_task_valid_that_failed_a_check(change: dict[str, Any]) -> None:
@@ -331,10 +396,10 @@ def test_the_command_goes_on_where_it_stopped(bench: Bench) -> None:
     assert cli.invoke(app, ["validate", "--repo", "click"]).exit_code == 0
     assert len(bench.runs) == count, "nothing changed, nothing is run"
 
-    bench.recipe = recipe(beyond_statement={3012: "Told nowhere."})
+    bench.recipe = recipe(dropped_by_review=DROP)
     assert cli.invoke(app, ["validate", "--repo", "click"]).exit_code == 0
     assert len(bench.runs) == count, "a person's reason needs no new run"
-    assert store.read_validation(ID).drop_reason == "tests_beyond_statement"
+    assert store.read_validation(ID).drop_reason == "issue_contains_fix"
     bench.recipe = recipe()
     cli.invoke(app, ["validate", "--repo", "click"])
     assert store.read_validation(ID).status == "valid"

@@ -29,6 +29,11 @@ class Credit(Strict):
     license_file: str  # in the repository
 
 
+class ReviewDrop(Strict):
+    reason: Annotated[str, Field(pattern=r"[a-z0-9_]+")]
+    detail: Reason
+
+
 class Recipe(Strict):
     repo: str
     slug: str
@@ -56,8 +61,12 @@ class Recipe(Strict):
     excluded_prs: dict[int, Reason] = Field(default_factory=dict)
     # Kept ones whose issue points close to the fix, so that results can be told without them.
     hinted_prs: dict[int, Reason] = Field(default_factory=dict)
-    # Kept ones whose hidden tests ask for more than the issue and the code settle.
-    beyond_statement: dict[int, Reason] = Field(default_factory=dict)
+    # Mined ones that a person drops, whatever their tests show.
+    dropped_by_review: dict[int, ReviewDrop] = Field(default_factory=dict)
+    # Hidden tests that ask for something found in neither the issue, the old code nor the note
+    # on names, by exact id with a public sentence each. They don't decide whether a task is
+    # solved, but stay listed in its validation.
+    set_aside: dict[int, dict[str, Reason]] = Field(default_factory=dict)
     # Test functions seen both to pass and to fail on the same code, with the count of runs.
     unsteady_tests: dict[str, Reason] = Field(default_factory=dict)
     credit: Credit | None = None

@@ -35,14 +35,13 @@ from tryout.mine.split import FilePatch, file_at, files_at, parse_diff_files, pa
 from tryout.sandbox import docker
 from tryout.sandbox.container import AgentSandbox
 from tryout.sandbox.workspace import populate
-from tryout.schema import MutantResult, TaskSpec, Validation
+from tryout.schema import MutantResult, SetAside, TaskSpec, Validation
 
 BEFORE_RUNS = 2
 AFTER_RUNS = 3
 # More runs with the fix, the same number for every task: a test that fails in one is left out.
 STEADY_RUNS = 17
 MUTANTS = 10
-BEYOND_STATEMENT = "tests_beyond_statement"
 _PROFILE_FILES = 3  # run by the profile check when the hidden tests touch no older file
 _OUTPUT_BYTES = 4 * 1024 * 1024  # enough for every failure's message, where missing names stand
 _NOT_THERE = "missing"
@@ -68,6 +67,7 @@ class Bench:
     test: str
     recipe: Recipe
     image: str  # by digest
+    partial: str | None = None  # an incomplete fix that must not resolve the task
     slowest: float = field(default=0.0)
 
 
@@ -291,7 +291,11 @@ def _bench(task_id: str) -> Bench:
     recipe = load_recipe(task.slug)
     if recipe.typecheck_cmd is not None:
         raise NotImplementedError("reading names from a type checker's run is not built yet")
-    return Bench(task, code, test, recipe, image_for(recipe, task.base_sha))
+    label = task.labels.model_copy(update={"hint": recipe.hinted_prs.get(task.pr)})
+    task = task.model_copy(update={"labels": label})
+    path = config.REPO_ROOT / "recipes" / "partial-fixes" / f"{task_id}.patch"
+    partial = path.read_bytes().decode() if path.is_file() else None
+    return Bench(task, code, test, recipe, image_for(recipe, task.base_sha), partial)
 
 
 def profile_check(task_id: str) -> bool:
@@ -306,23 +310,27 @@ def _inputs(bench: Bench) -> str:
         bench.task.repo, bench.task.base_sha, bench.code, bench.test, bench.image, recipe.env,
         recipe.prepare, recipe.test_cmd, recipe.suite_timeout_s, recipe.test_globs,
         recipe.source_roots, sorted(recipe.unsteady_tests),
+        sorted(recipe.set_aside.get(bench.task.pr, {})), bench.partial,
         [BEFORE_RUNS, AFTER_RUNS, STEADY_RUNS, MUTANTS],
     ]  # fmt: skip
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
 def _with_review(result: Validation, bench: Bench) -> Validation:
-    """``result`` with the recipe's word on whether the tests ask for more than was told. It
-    only ever drops a task that passes the rest."""
-    if result.status == "dropped" and result.drop_reason != BEYOND_STATEMENT:
-        return result
-    detail = bench.recipe.beyond_statement.get(bench.task.pr)
-    verdict = {
-        "status": "dropped" if detail else "valid",
-        "drop_reason": BEYOND_STATEMENT if detail else None,
-        "drop_detail": detail,
+    """``result`` with what a person said about the task: a reason to drop it, which only
+    counts if it passes the rest, and the sentences for the tests set aside."""
+    told = bench.recipe.set_aside.get(bench.task.pr, {})
+    changes: dict[str, object] = {
+        "set_aside": [{**item.model_dump(), "reason": told[item.test]} for item in result.set_aside]
     }
-    return Validation.model_validate({**result.model_dump(), **verdict})
+    if result.status == "valid" or result.drop_detail is not None:
+        drop = bench.recipe.dropped_by_review.get(bench.task.pr)
+        changes |= {
+            "status": "dropped" if drop else "valid",
+            "drop_reason": drop.reason if drop else None,
+            "drop_detail": drop.detail if drop else None,
+        }
+    return Validation.model_validate({**result.model_dump(), **changes})
 
 
 def _examine(bench: Bench, found: dict[str, object]) -> None:
@@ -354,6 +362,19 @@ def _examine(bench: Bench, found: dict[str, object]) -> None:
     found["flaky_dropped"] = sorted({*flaky, *known})
     if not f2p:
         raise _DropError("no_f2p")
+    everything = [*f2p, *p2p]
+    told = recipe.set_aside.get(bench.task.pr, {})
+    if unknown := told.keys() - {*everything, *flaky, *known}:
+        raise ValueError(f"set aside, but not a test of this task: {', '.join(sorted(unknown))}")
+    found["set_aside"] = [
+        SetAside(test=i, group="f2p" if i in f2p else "p2p", reason=told[i])
+        for i in everything
+        if i in told
+    ]
+    found["f2p"] = f2p = [i for i in f2p if i not in told]
+    found["p2p"] = p2p = [i for i in p2p if i not in told]
+    if not f2p:
+        raise _DropError("tests_beyond_statement")
 
     names = interface_names(language, looks[0][2], None)
     mutants = _run_mutants(bench, files, f2p)
@@ -363,15 +384,24 @@ def _examine(bench: Bench, found: dict[str, object]) -> None:
     )
     bench.task = bench.task.model_copy(update={"interface_names": names, "labels": labels})
 
-    found["gold_resolves"] = _resolves(bench, files, bench.code, [*f2p, *p2p])
+    # With the fix, the tests set aside must pass too: results are also told with them.
+    found["gold_resolves"] = _resolves(bench, files, bench.code, everything)
     found["empty_resolves"] = _resolves(bench, files, "", [*f2p, *p2p])
     found["profile_ok"] = _profiles_agree(bench)
+    if found["set_aside"]:
+        if bench.partial is None:
+            raise ValueError(
+                "tests are set aside, so recipes/partial-fixes needs an incomplete fix"
+            )
+        found["partial_resolves"] = _resolves(bench, files, bench.partial, [*f2p, *p2p])
     if not found["gold_resolves"]:
         raise _DropError("gold_not_resolved")
     if found["empty_resolves"]:
         raise _DropError("empty_resolves")
     if not found["profile_ok"]:
         raise _DropError("profile_mismatch")
+    if found.get("partial_resolves"):
+        raise _DropError("tests_do_not_pin_fix")
 
 
 def _notice(bench: Bench) -> str | None:
@@ -464,5 +494,6 @@ def summary(slug: str) -> list[str]:
         f"  weak tests {sum(task.labels.weak_tests is True for task in tasks)}",
         f"  no fault to test with {sum(task.labels.weak_tests is None for task in tasks)}",
         f"  note on names {sum(task.labels.interface_note for task in tasks)}",
-        f"  with tests left out {sum(bool(result.flaky_dropped) for result in valid)}",
+        f"  with unsteady tests left out {sum(bool(result.flaky_dropped) for result in valid)}",
+        f"  with tests set aside {sum(bool(result.set_aside) for result in valid)}",
     ]
