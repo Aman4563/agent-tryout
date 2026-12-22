@@ -1,0 +1,124 @@
+{
+  "schema_version": 1,
+  "task_id": "click-3637",
+  "image_digest": "sha256:988c88844bf92a587f07a38e943ee891e1d39fbf88573b5841ab8b580f8bc4f8",
+  "f2p": [
+    "tests.test_shell_completion::test_absolute_path",
+    "tests.test_shell_completion::test_add_completion_class",
+    "tests.test_shell_completion::test_add_completion_class_decorator",
+    "tests.test_shell_completion::test_add_completion_class_with_name",
+    "tests.test_shell_completion::test_add_different_name",
+    "tests.test_shell_completion::test_argument_default",
+    "tests.test_shell_completion::test_argument_nargs",
+    "tests.test_shell_completion::test_argument_order",
+    "tests.test_shell_completion::test_chained",
+    "tests.test_shell_completion::test_choice_case_sensitive[False-expect0]",
+    "tests.test_shell_completion::test_choice_case_sensitive[True-expect1]",
+    "tests.test_shell_completion::test_choice_conflicting_prefix",
+    "tests.test_shell_completion::test_choice_special_characters",
+    "tests.test_shell_completion::test_command",
+    "tests.test_shell_completion::test_completion_item_data",
+    "tests.test_shell_completion::test_context_settings",
+    "tests.test_shell_completion::test_double_dash",
+    "tests.test_shell_completion::test_files_closed",
+    "tests.test_shell_completion::test_flag_option_with_nargs_option",
+    "tests.test_shell_completion::test_full_complete[bash-env0-plain,a\\nplain,b\\n]",
+    "tests.test_shell_completion::test_full_complete[bash-env1-plain,b\\n]",
+    "tests.test_shell_completion::test_full_complete[fish-env4-plain,a\\nplain,b\\tbee\\n]",
+    "tests.test_shell_completion::test_full_complete[fish-env5-plain,b\\tbee\\n]",
+    "tests.test_shell_completion::test_full_complete[fish-env6-plain,b\\tbee\\n]",
+    "tests.test_shell_completion::test_full_complete[zsh-env2-plain\\na\\n_\\nplain\\nb\\nbee\\n]",
+    "tests.test_shell_completion::test_full_complete[zsh-env3-plain\\nb\\nbee\\n]",
+    "tests.test_shell_completion::test_full_source[bash]",
+    "tests.test_shell_completion::test_full_source[fish]",
+    "tests.test_shell_completion::test_full_source[zsh]",
+    "tests.test_shell_completion::test_full_source_powershell",
+    "tests.test_shell_completion::test_group",
+    "tests.test_shell_completion::test_group_command_same_option",
+    "tests.test_shell_completion::test_help_option",
+    "tests.test_shell_completion::test_hidden",
+    "tests.test_shell_completion::test_nested_group[args0--expect0]",
+    "tests.test_shell_completion::test_nested_group[args1--expect1]",
+    "tests.test_shell_completion::test_nested_group[args2--expect2]",
+    "tests.test_shell_completion::test_nested_group[args3---expect3]",
+    "tests.test_shell_completion::test_nested_group[args4--expect4]",
+    "tests.test_shell_completion::test_nested_group[args5---expect5]",
+    "tests.test_shell_completion::test_option_count",
+    "tests.test_shell_completion::test_option_custom",
+    "tests.test_shell_completion::test_option_flag",
+    "tests.test_shell_completion::test_option_multiple",
+    "tests.test_shell_completion::test_option_nargs",
+    "tests.test_shell_completion::test_option_optional",
+    "tests.test_shell_completion::test_path_types[type0-file]",
+    "tests.test_shell_completion::test_path_types[type1-file]",
+    "tests.test_shell_completion::test_path_types[type2-dir]",
+    "tests.test_shell_completion::test_source_uses_lf_line_endings",
+    "tests.test_shell_completion::test_type_choice",
+    "tests.test_shell_completion::test_zsh_full_complete_with_colons[env0-plain\\na\\n_\\nplain\\nb\\nbee\\nplain\\nc\\\\:d\\ncee:dee\\nplain\\nc:e\\n_\\n]",
+    "tests.test_shell_completion::test_zsh_full_complete_with_colons[env1-plain\\nc\\\\:d\\ncee:dee\\nplain\\nc:e\\n_\\n]",
+    "tests.test_shell_completion::test_zsh_full_complete_with_colons[env2-plain\\nc\\\\:d\\ncee:dee\\nplain\\nc:e\\n_\\n]"
+  ],
+  "p2p": [],
+  "flaky_dropped": [],
+  "suite_seconds": 1.2,
+  "gold_resolves": true,
+  "empty_resolves": false,
+  "profile_ok": true,
+  "mutants": [
+    {
+      "path": "src/click/shell_completion.py",
+      "line": 552,
+      "op": "return",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/shell_completion.py",
+      "line": 540,
+      "op": "return",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/shell_completion.py",
+      "line": 533,
+      "op": "integer",
+      "valid": true,
+      "caught": false
+    }
+  ],
+  "status": "dropped",
+  "drop_reason": "tests_do_not_pin_fix",
+  "drop_detail": null,
+  "set_aside": [
+    {
+      "test": "tests.test_shell_completion::test_fish_format_completion_escapes_help",
+      "group": "f2p",
+      "reason": "Wants line breaks turned into spaces and `_` for no help, which is told nowhere."
+    },
+    {
+      "test": "tests.test_shell_completion::test_full_complete[powershell-env7-plain\\na\\n_\\nplain\\nb\\nbee\\n]",
+      "group": "f2p",
+      "reason": "Wants one certain output format for PowerShell, which is told nowhere."
+    },
+    {
+      "test": "tests.test_shell_completion::test_full_complete[powershell-env8-plain\\nb\\nbee\\n]",
+      "group": "f2p",
+      "reason": "Wants one certain output format for PowerShell, which is told nowhere."
+    },
+    {
+      "test": "tests.test_shell_completion::test_powershell_format_completion_escapes_help",
+      "group": "f2p",
+      "reason": "Wants line breaks turned into spaces and `_` for no help, which is told nowhere."
+    }
+  ],
+  "partial_resolves": true,
+  "tests": [
+    "tests/test_shell_completion.py"
+  ],
+  "not_loading_before": [
+    "tests/test_shell_completion.py"
+  ],
+  "after_runs": 20,
+  "inputs": "bc7501bf9c8294e8e7cf4961032a392685efc272156b009c39457ad75fd4e093"
+}

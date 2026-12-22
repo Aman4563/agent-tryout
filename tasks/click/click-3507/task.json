@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "click-3507",
+  "repo": "pallets/click",
+  "slug": "click",
+  "pr": 3507,
+  "issue": 3059,
+  "base_sha": "8240d25bdbb8c081b745199620b8f2fe03b10579",
+  "merge_sha": "97210f24eb22399eb6db87d01bfef14f78862d01",
+  "merged_at": "2026-05-27T16:23:34Z",
+  "issue_created_at": "2025-09-12T08:46:28Z",
+  "first_commit_at": "2026-05-23T05:30:13Z",
+  "statement": "With `invoke_without_command` set, commands are not marked as optional\n\nHaving\n\n```python\n@click.group(invoke_without_command=True)\ndef main():\n    if ctx.invoked_subcommand is not None:\n        return\n    # do something by default\n```\n\nI expect `--help` to output:\n\n```\nUsage: app.py [OPTIONS] [COMMAND] [ARGS]...\n```\n\nBut it outputs:\n\n```\nUsage: app.py [OPTIONS] COMMAND [ARGS]...\n```\n\nEnvironment:\n\n- Python version: 3.11.8\n- Click version: 8.2.0\n\n\n---\nComment by @Rowlando13:\nInteresting idea. I am not sure how consistent Click is in its marking optional with brackets in the help pages. I will have to take a look. \n\n---\nComment by @Rowlando13:\nCurrent help pages are reasonable. In the short term, a lot of effort effort is needs to go to making our api less public in a way that is reasonable to users. So closing for now. \n\n---\nComment by @kdeldycke:\n@Rowlando13 to be honest I like the visual hint that command is optional. And looks like we have an easy PR in line at [link removed] that I can take over.\n\nI'm in favor of re-opening this issue.\n\n---\nComment by @Rowlando13:\nIf you are interested, then by all means!\n\n---\nComment by @kdeldycke:\n> If you are interested, then by all means!\n\nWent down the rabbit hole yesterday and found out that the [bracket syntax is a convention described in POSIX](https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap12.html) for optional argument and operands. There is no subcommand concept in POSIX, so a subcommand in the context of Click can be considered as an operand as it is positioned after the CLI invokation. So yes, we should use `[COMMAND]` in this case.",
+  "interface_names": [],
+  "src_lines": 9,
+  "files": [
+    "src/click/core.py"
+  ],
+  "labels": {
+    "ai_coauthored": false,
+    "solution_in_statement": false,
+    "weak_tests": null,
+    "interface_note": false,
+    "hint": null
+  }
+}

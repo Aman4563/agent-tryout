@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "task_id": "click-3434",
+  "image_digest": "sha256:980c73abb6a90fb3d9dc2699b31ef384cc9c3a7250b8f924633e18e09435eceb",
+  "f2p": [
+    "tests.test_formatting::test_command_write_usage_no_args[empty-options-metavar-no-params]",
+    "tests.test_formatting::test_command_write_usage_no_args[none-options-metavar-no-params]",
+    "tests.test_formatting::test_help_formatter_write_usage[empty-args-custom-prefix]",
+    "tests.test_formatting::test_help_formatter_write_usage[empty-args-default-prefix]",
+    "tests.test_formatting::test_help_formatter_write_usage[empty-args-indented]",
+    "tests.test_formatting::test_help_formatter_write_usage_without_args_styled_prefix"
+  ],
+  "p2p": [
+    "tests.test_formatting::test_basic_functionality",
+    "tests.test_formatting::test_formatting_custom_type_metavar",
+    "tests.test_formatting::test_formatting_empty_help_lines",
+    "tests.test_formatting::test_formatting_usage_custom_help",
+    "tests.test_formatting::test_formatting_usage_error",
+    "tests.test_formatting::test_formatting_usage_error_help_hint[help_names0-extra_options0-Try 'cli foo --help' for help.]",
+    "tests.test_formatting::test_formatting_usage_error_help_hint[help_names1-extra_options1-Try 'cli foo --help' for help.]",
+    "tests.test_formatting::test_formatting_usage_error_help_hint[help_names2-extra_options2-Try 'cli foo -h' for help.]",
+    "tests.test_formatting::test_formatting_usage_error_help_hint[help_names3-extra_options3-None]",
+    "tests.test_formatting::test_formatting_usage_error_help_hint[help_names4-extra_options4-Try 'cli foo --man' for help.]",
+    "tests.test_formatting::test_formatting_usage_error_help_hint[help_names5-extra_options5-Try 'cli foo --help' for help.]",
+    "tests.test_formatting::test_formatting_usage_error_metavar_bad_arg",
+    "tests.test_formatting::test_formatting_usage_error_metavar_missing_arg",
+    "tests.test_formatting::test_formatting_usage_error_nested",
+    "tests.test_formatting::test_formatting_usage_error_no_help",
+    "tests.test_formatting::test_formatting_with_options_metavar_empty",
+    "tests.test_formatting::test_global_show_default",
+    "tests.test_formatting::test_help_formatter_write_text",
+    "tests.test_formatting::test_help_formatter_write_usage[with-args-default-prefix]",
+    "tests.test_formatting::test_removing_multiline_marker",
+    "tests.test_formatting::test_truncating_docstring",
+    "tests.test_formatting::test_truncating_docstring_no_help",
+    "tests.test_formatting::test_wrap_text_visible_width[styled-body-wraps-on-visible-width]",
+    "tests.test_formatting::test_wrap_text_visible_width[styled-initial-indent-does-not-break-body]",
+    "tests.test_formatting::test_wrap_text_visible_width[styled-long-word-breaks-on-visible-width]",
+    "tests.test_formatting::test_wrapping_long_command_name",
+    "tests.test_formatting::test_wrapping_long_options_strings",
+    "tests.test_formatting::test_write_usage_styled_prefix_keeps_options_on_one_line"
+  ],
+  "flaky_dropped": [],
+  "suite_seconds": 0.9,
+  "gold_resolves": true,
+  "empty_resolves": false,
+  "profile_ok": true,
+  "mutants": [],
+  "status": "valid",
+  "drop_reason": null,
+  "drop_detail": null,
+  "set_aside": [
+    {
+      "test": "tests.test_formatting::test_help_formatter_write_usage[empty-args-long-prog]",
+      "group": "f2p",
+      "reason": "Wants no second line after a long program name; the issue is only about a usage line that is missing."
+    }
+  ],
+  "partial_resolves": false,
+  "tests": [
+    "tests/test_formatting.py"
+  ],
+  "not_loading_before": [],
+  "after_runs": 20,
+  "inputs": "daae3a2e7b3fed55b0269379ad6ab279b12ff1871ca375b8a3c3dfc39b7c1443"
+}

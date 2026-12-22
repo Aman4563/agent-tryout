@@ -54,7 +54,7 @@ comments that were there before the pull request, which changes some answers. Th
 | 3704 | Unfair: a deprecation is not what the issue asks | Fair, read from issue 3700, which asks for it | **Unfair.** Our text is issue 3501, about threads, whose comments send the deprecation to 3700 |
 | 3769 | Unfair: `bar.pos == 20` | Fairly sure they are fair; says that changing only the shown text fails | **Unfair.** Such a change does all the issue asks for, so it should not fail |
 | 3818 | Two unfair | The same two, and unsure about the one without standalone mode | **All three unfair** |
-| 3858 | Fair | Fair, but a patch with wrong types passes, since only a type checker could tell | **Fair, but maybe not enough.** An incomplete fix is tried, as below |
+| 3858 | Fair | Fair, but a patch with wrong types passes, since only a type checker could tell | **Fair, but not enough.** An incomplete fix passes it, as below |
 | 3929 | Left to the runs | The tests don't check the fix | **Dropped by the runs**: no test turns from failing to passing |
 
 Where the two differed and the old code did not settle it, the test was set aside.
@@ -90,15 +90,15 @@ For each task that lost a test and has others left, the most obvious incomplete 
 `recipes/partial-fixes/`. The task only stays if the remaining tests turn that down. 3781 and 3858
 count too: their files for type checkers are not run.
 
-| Pull request | The incomplete fix |
-|---|---|
-| 3225 | Don't call a default that is a class; other callables still are, and a class given as the default no longer is |
-| 3434 | Print the program name but leave a space after it |
-| 3507 | Put the brackets always, also where a command is needed |
-| 3637 | Print a script for PowerShell, but no completions |
-| 3781 | Allow a path in the type of the argument only |
-| 3818 | Guard only the message `Aborted!` |
-| 3858 | Let `click.Path` take a type argument, but don't derive it from `path_type` |
+| Pull request | The incomplete fix | Remaining tests |
+|---|---|---|
+| 3225 | Don't call a default that is a class; other callables still are, and a class given as the default no longer is | Fail, as they should |
+| 3434 | Print the program name but leave a space after it | Fail, as they should |
+| 3507 | Put the brackets always, also where a command is needed | Fail, as they should |
+| 3637 | Print a script for PowerShell, but no completions | Pass: the task is dropped |
+| 3781 | Allow a path in the type of the argument only | Fail, as they should |
+| 3818 | Guard only the message `Aborted!` | Fail, as they should |
+| 3858 | Let `click.Path` take a type argument, but don't derive it from `path_type` | Pass: the task is dropped |
 
 ## Hints in the issue text
 

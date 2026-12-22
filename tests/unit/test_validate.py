@@ -448,6 +448,15 @@ def test_summary_counts_and_runs_nothing(bench: Bench) -> None:
     assert bench.runs == []
 
 
+def test_a_dropped_task_may_be_kept_as_its_validation_alone(bench: Bench) -> None:
+    dropped = {**factories.validation("click-3013").model_dump(), "status": "dropped"}
+    store.write_validation(Validation.model_validate({**dropped, "drop_reason": "no_f2p"}))
+    result = CliRunner().invoke(app, ["validate", "--repo", "click"])
+    assert (result.exit_code, "click-3013" in result.output) == (0, False)
+    summary = CliRunner().invoke(app, ["validate", "--repo", "click", "--summary"]).output
+    assert {"valid 1", "dropped 1", "not validated 0"} <= set(summary.splitlines())
+
+
 def test_each_validated_task_carries_its_credit(
     bench: Bench, monkeypatch: pytest.MonkeyPatch
 ) -> None:

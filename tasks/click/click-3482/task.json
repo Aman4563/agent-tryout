@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "click-3482",
+  "repo": "pallets/click",
+  "slug": "click",
+  "pr": 3482,
+  "issue": 3449,
+  "base_sha": "a5f5aa6d4012d256ccca24638f2642fc371e9f77",
+  "merge_sha": "5ee8e3123d8ddece6c47eff9a7a7d4ca478c4f37",
+  "merged_at": "2026-05-22T03:40:19Z",
+  "issue_created_at": "2026-05-18T07:18:55Z",
+  "first_commit_at": "2026-05-19T19:37:31Z",
+  "statement": "\"I/O operation on closed file\" error with CliRunner and echo_via_pager under 8.4\n\nWhen `echo_via_pager` is used in the command, `CliRunner.invoke` fails with:\n\n> ValueError: I/O operation on closed file.\n\nThis started happening with Click 8.4, does not happen with 8.3.3.\n\nReproducer:\n```python\nfrom click import command, echo_via_pager\nfrom click.testing import CliRunner\n\n@command()\ndef cli():\n    echo_via_pager(\"Hello, Click!\")\n\nrunner = CliRunner()\nrunner.invoke(cli)\n```\n\nTraceback:\n```\nTraceback (most recent call last):\n  File \".../echo_via_pager.py\", line 11, in <module>\n    runner.invoke(cli)\n    ~~~~~~~~~~~~~^^^^^\n  File \".../.venv/echo-via-pager/lib/python3.13/site-packages/click/testing.py\", line 676, in invoke\n    sys.stdout.flush()\n    ~~~~~~~~~~~~~~~~^^\nValueError: I/O operation on closed file.\n```\n\nEnvironment:\n\n- OS: Ubuntu 24.04.4, Linux 6.17\n- Python version: 3.13.5\n- Click version: 8.4\n\n\n---\nComment by @frenzymadness:\nI ran into exactly the same issue when I tried to update click in Fedora Linux. 1 test failed, and 189 ended with errors all with the same error: `ValueError: I/O operation on closed file.`.\n\n---\nComment by @anlambert:\nSame issue on our side after upgrading click to 8.4, see [test output logs](https://jenkins.softwareheritage.org/job/DENV/job/tests/3261/artifact/swh-storage.log/*view*/).\n\nLooks like a regression introduced by commit [link removed] as the new `get_pager_file` function used in `echo_via_pager` implementation returns a context manager wrapping a `TextIO`. So when the wrapped `TextIO` is `sys.stdout`, it is automatically closed when exiting the context manager.\n\n---\nComment by @ChrisPappalardo:\nPicking up this issue at pycon2026.",
+  "interface_names": [],
+  "src_lines": 24,
+  "files": [
+    "src/click/_termui_impl.py"
+  ],
+  "labels": {
+    "ai_coauthored": false,
+    "solution_in_statement": false,
+    "weak_tests": false,
+    "interface_note": false,
+    "hint": "A comment names the exact cause, a context manager that closes sys.stdout, but not the remedy."
+  }
+}

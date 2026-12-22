@@ -1,0 +1,35 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 63cb2a355035c46823fbce1c7d7d137ca68cf642..8a8b4d094b63dacc639a2f7a8d1a4298e3d338f0 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -59,6 +59,11 @@ Unreleased
+ -   :class:`~click.formatting.TextWrapper` and
+     :func:`~click.formatting.wrap_text` now measure line width in visible
+     characters, ignoring ANSI escape sequences. :pr:`3420`
++-   Fix :meth:`HelpFormatter.write_usage` emitting only a blank line when
++    called without ``args``. The usage prefix and program name are now
++    written even when no arguments follow, and the trailing separator
++    space is stripped so the line ends at the program name.
++    :issue:`3360` :pr:`3434`
+ -   Show custom error messages from types when :func:`prompt` with
+     ``hide_input=True`` fails validation, instead of always showing a
+     generic message. Built-in type messages mask the input value.
+diff --git a/src/click/formatting.py b/src/click/formatting.py
+index d9075ca1f022b5d4479a28aea311e43bf932b48d..bb179a4be3f22693765e65241409401b1b69af50 100644
+--- a/src/click/formatting.py
++++ b/src/click/formatting.py
+@@ -164,6 +164,14 @@ class HelpFormatter:
+         usage_prefix = f"{prefix:>{self.current_indent}}{prog} "
+         text_width = self.width - self.current_indent
+ 
++        if not args:
++            # Without args, the prefix's trailing space and the wrap_text
++            # call that would normally place args on the line are both
++            # unnecessary. Emit just the prefix line.
++            self.write(usage_prefix.rstrip(" "))
++            self.write("\n")
++            return
++
+         if text_width >= (term_len(usage_prefix) + 20):
+             # The arguments will fit to the right of the prefix.
+             indent = " " * term_len(usage_prefix)

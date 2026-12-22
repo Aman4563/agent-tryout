@@ -1,5 +1,10 @@
 # Validation of the click tasks
 
+Run on 2026-12-23. **Of 23 mined tasks, 9 are valid and 14 are dropped.** 10 of the 14 because all
+their fixed tests ask for more than was told, 2 because the tests let an incomplete fix pass, 1 because
+its issue contains the fix, and 1 because no test turns from failing to passing. For all 9 the fix
+resolves the task, no fix does not, and the two containers agree. The table is at the end.
+
 `tryout validate --repo click` proves for each mined task that its hidden tests fail before the
 fix and pass after it. The rules below were written before the validation runs, and before any
 coding agent saw a task. The first version dropped a whole task for one unfair test; that was changed,
@@ -59,3 +64,41 @@ issue contradicts, or one particular way to build the fix. Doubt counts as unfai
 
 The tests, the two readings behind the list and the ways to fix that were tried are in
 [fairness-click.md](fairness-click.md).
+
+## Results
+
+"Fixed" and "kept working" are the tests that decide. "Not steady" is `test_echo_via_pager` in all its
+cases, by its record; no other test disagreed with itself in any run. "Faults caught" is of the
+one-line faults put into the fix. "None" means that the fix has no line that such a fault fits.
+
+| Pull request | Result | Fixed | Kept working | Set aside | Not steady | Faults caught | Incomplete fix | Labels |
+|---|---|---|---|---|---|---|---|---|
+| [3126](https://github.com/pallets/click/pull/3126) | dropped: `tests_beyond_statement` | 0 | 49 | 4 | 0 |  |  |  |
+| [3225](https://github.com/pallets/click/pull/3225) | valid | 5 | 577 | 2 | 0 | 4 of 6 | turned down |  |
+| [3235](https://github.com/pallets/click/pull/3235) | dropped: `tests_beyond_statement` | 0 | 28 | 1 | 0 |  |  |  |
+| [3239](https://github.com/pallets/click/pull/3239) | dropped: `tests_beyond_statement` | 0 | 732 | 4 | 0 |  |  |  |
+| [3328](https://github.com/pallets/click/pull/3328) | dropped: `tests_beyond_statement` | 0 | 736 | 8 | 0 |  |  |  |
+| [3364](https://github.com/pallets/click/pull/3364) | dropped: `tests_beyond_statement` | 0 | 37 | 2 | 0 |  |  |  |
+| [3404](https://github.com/pallets/click/pull/3404) | dropped: `tests_beyond_statement` | 0 | 619 | 18 | 0 |  |  |  |
+| [3434](https://github.com/pallets/click/pull/3434) | valid | 6 | 28 | 1 | 0 | none | turned down | no fault to try |
+| [3482](https://github.com/pallets/click/pull/3482) | valid | 1 | 255 | 0 | 0 | 1 of 2 |  | hint |
+| [3484](https://github.com/pallets/click/pull/3484) | valid | 3 | 680 | 0 | 0 | none |  | no fault to try |
+| [3493](https://github.com/pallets/click/pull/3493) | dropped: `issue_contains_fix` | 1 | 86 | 0 | 60 | none |  |  |
+| [3507](https://github.com/pallets/click/pull/3507) | valid | 1 | 187 | 1 | 0 | none | turned down | no fault to try |
+| [3637](https://github.com/pallets/click/pull/3637) | dropped: `tests_do_not_pin_fix` | 54 | 0 | 4 | 0 | 0 of 3 | resolves |  |
+| [3642](https://github.com/pallets/click/pull/3642) | valid | 1 | 42 | 0 | 0 | 0 of 3 |  | weak tests, hint |
+| [3653](https://github.com/pallets/click/pull/3653) | valid | 2 | 219 | 0 | 0 | none |  | no fault to try |
+| [3678](https://github.com/pallets/click/pull/3678) | dropped: `tests_beyond_statement` | 0 | 766 | 10 | 0 |  |  |  |
+| [3704](https://github.com/pallets/click/pull/3704) | dropped: `tests_beyond_statement` | 0 | 333 | 1 | 0 |  |  |  |
+| [3769](https://github.com/pallets/click/pull/3769) | dropped: `tests_beyond_statement` | 0 | 231 | 6 | 0 |  |  |  |
+| [3781](https://github.com/pallets/click/pull/3781) | valid | 1 | 258 | 0 | 0 | none | turned down | no fault to try |
+| [3818](https://github.com/pallets/click/pull/3818) | valid | 3 | 2 | 3 | 0 | 1 of 3 | turned down |  |
+| [3858](https://github.com/pallets/click/pull/3858) | dropped: `tests_do_not_pin_fix` | 1 | 8 | 0 | 0 | 0 of 8 | resolves |  |
+| [3896](https://github.com/pallets/click/pull/3896) | dropped: `tests_beyond_statement` | 0 | 305 | 24 | 0 |  |  |  |
+| [3929](https://github.com/pallets/click/pull/3929) | dropped: `no_f2p` | 0 | 0 | 0 | 0 |  |  |  |
+
+How strict the tests are is less sure for some tasks: 3642 is marked weak, because its one test only
+looks for a warning, and in 5 tasks there was no fault to try. In 3482, 3507, 3642 and 3781 a single
+fixed test decides.
+
+A dropped task is kept here as its `validation.json` alone, without the issue text and the patches.

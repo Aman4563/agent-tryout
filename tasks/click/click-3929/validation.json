@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "task_id": "click-3929",
+  "image_digest": "sha256:bb93fc6fb664e4b4bec3f707d0c052c914edb719637e73bc77ea91d3371c3d9d",
+  "f2p": [],
+  "p2p": [],
+  "flaky_dropped": [],
+  "suite_seconds": 1.1,
+  "gold_resolves": false,
+  "empty_resolves": false,
+  "profile_ok": false,
+  "mutants": [],
+  "status": "dropped",
+  "drop_reason": "no_f2p",
+  "drop_detail": null,
+  "set_aside": [],
+  "partial_resolves": null,
+  "tests": [
+    "tests/test_deprecations.py",
+    "tests/test_testing.py"
+  ],
+  "not_loading_before": [],
+  "after_runs": 0,
+  "inputs": "2a83dbc424070ecff18e7a5a4ca206bb262a8216af1986a1c4f2a95040274bec"
+}

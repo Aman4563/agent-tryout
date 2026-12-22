@@ -1,0 +1,92 @@
+{
+  "schema_version": 1,
+  "task_id": "click-3858",
+  "image_digest": "sha256:6c5bfe5a01b5f44880cfc41f442a82f86258ad1117c1477bc2659d3928105c3a",
+  "f2p": [
+    "tests.test_types.test_Path::test_path_converted_type_parameter_at_runtime"
+  ],
+  "p2p": [
+    "tests.test_types.test_Path::test_invalid_path_with_esc_sequence",
+    "tests.test_types.test_Path::test_path_dash_no_byteswarning",
+    "tests.test_types.test_Path::test_path_resolve_symlink",
+    "tests.test_types.test_Path::test_path_surrogates",
+    "tests.test_types.test_Path::test_path_type[None-a/b/c.txt]",
+    "tests.test_types.test_Path::test_path_type[Path-expect3]",
+    "tests.test_types.test_Path::test_path_type[bytes-a/b/c.txt]",
+    "tests.test_types.test_Path::test_path_type[str-a/b/c.txt]"
+  ],
+  "flaky_dropped": [],
+  "suite_seconds": 1.5,
+  "gold_resolves": true,
+  "empty_resolves": false,
+  "profile_ok": true,
+  "mutants": [
+    {
+      "path": "src/click/types.py",
+      "line": 54,
+      "op": "boolean",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/types.py",
+      "line": 1159,
+      "op": "return",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/types.py",
+      "line": 52,
+      "op": "integer",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/types.py",
+      "line": 50,
+      "op": "boolean",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/types.py",
+      "line": 52,
+      "op": "integer",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/types.py",
+      "line": 57,
+      "op": "boolean",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/types.py",
+      "line": 1151,
+      "op": "boolean_operator",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/types.py",
+      "line": 52,
+      "op": "greater",
+      "valid": true,
+      "caught": false
+    }
+  ],
+  "status": "dropped",
+  "drop_reason": "tests_do_not_pin_fix",
+  "drop_detail": null,
+  "set_aside": [],
+  "partial_resolves": true,
+  "tests": [
+    "tests/test_types/test_Path.py"
+  ],
+  "not_loading_before": [],
+  "after_runs": 20,
+  "inputs": "3c0d071c917f50edb8a04c57145d92aa7882d76f7dc86123b8a2aed0b2c6daaf"
+}
