@@ -737,6 +737,17 @@ _FLOOD_PROBE = r"""
 import json, resource, sys, time
 from pathlib import Path
 from tryout.secrets import redact
+def own_peak():
+    # Linux keeps the forking process's peak RSS across exec in ru_maxrss (pytest's, here), so
+    # read this process's own high-water mark; macOS does not carry it over.
+    try:
+        with open("/proc/self/status") as status:
+            for line in status:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 redact.GITLEAKS_MAX_BYTES = int(sys.argv[2])
 parsed = []
 real_loads = json.loads
@@ -754,7 +765,7 @@ elapsed = time.monotonic() - started
 redact.json.loads = real_loads
 unit = 1 if sys.platform == "darwin" else 1024
 print(json.dumps({"code": code, "elapsed": elapsed, "parsed": parsed,
-                  "self": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * unit,
+                  "self": own_peak(),
                   "child": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * unit}))
 """
 
@@ -1636,6 +1647,17 @@ import json, resource, sys, time
 from pathlib import Path
 from tryout import config, spike
 from tryout.sandbox import collect
+def own_peak():
+    # Linux keeps the forking process's peak RSS across exec in ru_maxrss (pytest's, here), so
+    # read this process's own high-water mark; macOS does not carry it over.
+    try:
+        with open("/proc/self/status") as status:
+            for line in status:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 work = Path(sys.argv[1])
 collect.GIT_DIFF_MAX_BYTES = int(sys.argv[2])
 config.STAGING = work / "staging-root"
@@ -1648,7 +1670,7 @@ unit = 1 if sys.platform == "darwin" else 1024
 print(json.dumps({"reasons": reasons, "elapsed": time.monotonic() - started,
                   "kept": sorted(p.name for p in staging.iterdir()),
                   "left": [p.name for p in config.STAGING.glob("diff-*")],
-                  "self": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * unit,
+                  "self": own_peak(),
                   "child": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * unit}))
 """
 
@@ -1751,13 +1773,24 @@ def test_the_session_id_is_found_without_reading_the_stream_whole(tmp_path: Path
 
 
 def _slow_diff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path, Path]:
-    """Trees whose diff keeps git busy for seconds (8 MiB of newlines), with the scan of the
-    changed files skipped, so the watched ``git diff`` is the step under test."""
+    """Trees whose watched ``git diff`` runs until it is stopped: a git first on PATH runs the
+    real one for every call but the diff, which sleeps (a real diff's speed depends on the
+    machine). The scan of the changed files is skipped."""
+    import shutil
+
+    real = shutil.which("git")
+    folder = tmp_path / "slow-git"
+    folder.mkdir()
+    (folder / "git").write_text(
+        '#!/bin/sh\nfor a in "$@"; do [ "$a" = "--binary" ] && exec sleep 30; done\n'
+        f'exec "{real}" "$@"\n'
+    )
+    (folder / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
     monkeypatch.setattr(collect, "_scan_changed", lambda *args, **kwargs: None)
     base = _tar_file(tmp_path / "base.tar", {"./README.md": b"hello\n"})
-    final = _tar_file(tmp_path / "final.tar",
-                      {"./README.md": b"hello\n", "./nl.txt": b"\n" * (8 * MIB)})  # fmt: skip
+    final = _tar_file(tmp_path / "final.tar", {"./README.md": b"hello\n", "./a.py": b"x = 1\n"})
     return base, final, _staging(tmp_path, {"native.ndjson": '{"t": 1}\n'})
 
 
