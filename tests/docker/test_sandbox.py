@@ -139,10 +139,12 @@ def test_exec_agent_streams_output_and_stdin(make_sandbox: SandboxFactory, tmp_p
     assert (tmp_path / "err").read_bytes() == b"oops\n"
 
 
-def test_home_tar_reads_tmpfs(make_sandbox: SandboxFactory) -> None:
+def test_home_tar_reads_tmpfs(make_sandbox: SandboxFactory, tmp_path: Path) -> None:
     box = make_sandbox()
     box.write_home_file(".fake/session/log.jsonl", b'{"step": 1}\n')
-    data = home_tar(box.agent, [".fake/session", ".missing"])
+    archive = tmp_path / "home.tar"
+    assert home_tar(box.agent, [".fake/session", ".missing"], archive) == archive
+    data = archive.read_bytes()
     with tarfile.open(fileobj=io.BytesIO(data)) as tar:
         member = tar.getmember(".fake/session/log.jsonl")
         assert member.mode & 0o077 == 0

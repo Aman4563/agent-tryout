@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Literal
 
 from tryout import config
-from tryout.agents.base import AgentAdapter, AgentDecision, get_adapter
+from tryout.agents.base import AgentAdapter, AgentDecision, SessionIdRejected, get_adapter
 from tryout.sandbox import collect, docker, toy
 from tryout.sandbox.container import AgentSandbox
 from tryout.sandbox.workspace import populate
@@ -333,7 +333,10 @@ def _collect_session(container: str, paths: Sequence[str], session: Path) -> str
     of why the agent-made tree was refused (``UnsafeTreeError.code``, or the collect error):
     then ``session`` is emptied and the run keeps meta.json only."""
     try:
-        collect.extract_tree(collect.home_tar(container, list(paths)), session)
+        # The archive (up to MAX_HOME_TAR_BYTES) stays in its file, removed on every path.
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = collect.home_tar(container, list(paths), Path(tmp) / "home.tar")
+            collect.extract_tree(archive, session)
         return None
     except collect.UnsafeTreeError as exc:
         code = exc.code
@@ -665,6 +668,31 @@ def _residue_reason(found: list[Finding]) -> str:
     return f"token-shaped text left after redaction was redacted in place: {'; '.join(parts)}"
 
 
+# Why no export ran, for meta.json ("exports_skipped"): fixed text, never the agent's.
+SESSION_ID_REJECTED = (
+    "session_id_rejected: the first session id in the agent's output is not 1-128 characters "
+    "of [A-Za-z0-9._:-] starting with no '-', so no export ran"
+)
+
+
+def _exports(box: AgentSandbox, adapter: AgentAdapter, native: Path, exports: Path) -> str | None:
+    """Run the adapter's export commands into ``exports``. They are read from agent stdout, so
+    nothing that stdout holds ends the run here: returns None, or why no export ran (fixed
+    text, for meta.json)."""
+    try:
+        commands = adapter.export_cmds(native)
+    except SessionIdRejected:
+        return SESSION_ID_REJECTED
+    except Exception as exc:
+        # Defence in depth, as for the session files: any other failure on agent stdout.
+        return (
+            "export_cmds_failed: the export commands could not be read from the agent's output "
+            f"({type(exc).__name__})"
+        )
+    _run_exports(box, commands, exports)
+    return None
+
+
 def _run_exports(box: AgentSandbox, commands: list[list[str]], exports: Path) -> None:
     for index, command in enumerate(commands):
         try:
@@ -676,6 +704,15 @@ def _run_exports(box: AgentSandbox, commands: list[list[str]], exports: Path) ->
             )
         except collect.CollectError as exc:
             (exports / f"{index}.err").write_text(f"{exc}\n", encoding="utf-8")
+        except (OSError, ValueError) as exc:
+            # An argument the system cannot pass (a NUL, or one over its size limit) fails
+            # before the command runs: recorded like any failed export, in fixed text.
+            errno = f", errno {exc.errno}" if isinstance(exc, OSError) and exc.errno else ""
+            (exports / f"{index}.err").write_text(
+                "export_failed: the export command could not be started "
+                f"({type(exc).__name__}{errno})\n",
+                encoding="utf-8",
+            )
 
 
 def run_spike(
@@ -745,7 +782,7 @@ def run_spike(
             result = box.exec_agent(argv, out, err, stdin, timeout_s=AGENT_TIMEOUT_S)
         exports = staging / "exports"
         exports.mkdir()
-        _run_exports(box, adapter.export_cmds(staging / "native.ndjson"), exports)
+        exports_skipped = _exports(box, adapter, staging / "native.ndjson", exports)
         session = staging / "session"
         session.mkdir()
         refused = _collect_session(box.agent, d.session_paths, session)
@@ -780,6 +817,7 @@ def run_spike(
             "oom": result.oom,
             "capped": result.capped,
             "proxy_log_capped": proxy_capped,
+            "exports_skipped": exports_skipped,
             "model": cfg.model,
         }
         # Inside the try: a harness failure while concluding purges staging too. Failures that

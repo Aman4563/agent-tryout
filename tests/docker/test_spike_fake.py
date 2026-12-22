@@ -400,3 +400,57 @@ def test_the_injected_token_in_a_proxy_host_keeps_only_meta(
         "proxy_log_holds_secret: the proxy log holds a form of an injected credential "
         f"(any case, separators ignored); {META_ONLY}"
     )
+
+
+# --- Agent stdout cannot end the export step ---
+
+
+@pytest.mark.parametrize("case", ["cannot_start", "rejected_id", "export_cmds_raises"])
+def test_an_export_step_failure_keeps_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """An export command Popen refuses (a NUL, an argument over the system's limit), a session id
+    outside the strict form, or any failure reading the export commands from agent stdout
+    deleted the run with no meta.json. The run is kept."""
+    from tryout import spike
+    from tryout.agents import fake
+    from tryout.agents.base import session_id
+
+    _isolated(tmp_path, monkeypatch)
+
+    def cannot_start(self: object, native: Path) -> list[list[str]]:
+        return [["true", "a\x00b"], ["true", "a" * (1 << 20)], ["true"]]
+
+    def rejected_id(self: object, native: Path) -> list[list[str]]:
+        # As if the agent had written these lines: a deep one, then a session id with a NUL.
+        with open(native, "ab") as out:
+            out.write(b"[" * 200_000 + b'\n{"session_id": "a\\u0000b"}\n')
+        sid = session_id(native)
+        return [["true", sid]] if sid else []
+
+    def export_cmds_raises(self: object, native: Path) -> list[list[str]]:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    chosen = {"cannot_start": cannot_start, "rejected_id": rejected_id,
+              "export_cmds_raises": export_cmds_raises}[case]  # fmt: skip
+    monkeypatch.setattr(fake.FakeAdapter, "export_cmds", chosen)
+    folder = run_spike("fake", "trivial", "enforce", record=False, model="noop",
+                       secret_override={"TRYOUT_FAKE_TOKEN": FAKE_OAUTH})  # fmt: skip
+    meta = json.loads((folder / "meta.json").read_text())
+    assert meta["void_reason"] is None and meta["exit"] == 0
+    assert (folder / "native.ndjson").is_file() and (folder / "agent.diff").is_file()
+    exports = sorted(p.name for p in (folder / "exports").iterdir())
+    if case == "cannot_start":
+        assert meta["exports_skipped"] is None
+        assert exports == ["0.err", "1.err", "2.out"]
+        assert (folder / "exports" / "1.err").read_text() == (
+            "export_failed: the export command could not be started (OSError, errno 7)\n"
+        )
+    elif case == "rejected_id":
+        assert meta["exports_skipped"] == spike.SESSION_ID_REJECTED and exports == []
+    else:
+        assert meta["exports_skipped"] == (
+            "export_cmds_failed: the export commands could not be read from the agent's output "
+            "(RecursionError)"
+        )
+        assert exports == []

@@ -490,7 +490,7 @@ def test_a_refused_session_tree_keeps_only_meta(
     code: str,
 ) -> None:
     """probe_final.py (c): extract_tree refusals on agent-made session trees deleted the run."""
-    monkeypatch.setattr(collect, "home_tar", lambda container, paths: _tar(files, links))
+    monkeypatch.setattr(collect, "home_tar", lambda container, paths, dest: _tar(files, links))
     staging = _staging(tmp_path, {"native.ndjson": '{"t": 1}\n'})
     found = spike._collect_session("agent", [".fake"], staging / "session")
     assert found == code
@@ -932,7 +932,7 @@ def test_a_run_refuses_to_start_without_gitleaks(
 def test_any_failure_collecting_the_session_files_keeps_only_meta(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def broken(container: str, paths: list[str]) -> bytes:
+    def broken(container: str, paths: list[str], dest: Path) -> Path:
         raise ValueError(f"unexpected {FAKE_EMAIL}")
 
     monkeypatch.setattr(collect, "home_tar", broken)
@@ -1692,7 +1692,9 @@ def test_git_over_its_memory_cap_is_stopped_and_keeps_no_diff(tmp_path: Path) ->
         "not kept"
     ]
     assert probe["kept"] == ["session"] and probe["left"] == []
-    assert probe["child"] < cap + 64 * MIB, f"git peaked at {probe['child'] >> 20} MiB"
+    # The margin matches the gitleaks watch test: one 10 ms poll can see 50-70 MiB of growth,
+    # more under load.
+    assert probe["child"] < cap + 96 * MIB, f"git peaked at {probe['child'] >> 20} MiB"
     assert probe["self"] < 160 * MIB, f"Python peaked at {probe['self'] >> 20} MiB"
     assert probe["elapsed"] < 30
 
@@ -1831,3 +1833,274 @@ def test_output_written_past_its_cap_before_the_first_check_is_caught(tmp_path: 
                            max_memory=1 << 40, stop_at=time.monotonic() + 30)  # fmt: skip
     assert caught.value.why == "output"
     assert time.monotonic() - started < 5
+
+
+# --- Agent stdout can neither end the export step nor shape its argv ---
+
+# The longest string a 1 MiB stdout line can carry as {"session_id": "..."}.
+_LONGEST_ID = (1 << 20) - len(b'{"session_id": ""}\n')
+
+
+def _native(tmp_path: Path, *lines: bytes) -> Path:
+    native = tmp_path / "native.ndjson"
+    native.write_bytes(b"".join(line + b"\n" for line in lines))
+    return native
+
+
+def _fake_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A ``docker`` first on PATH that exits 0, so an export command that starts runs nothing,
+    and one the system refuses fails at exec whether or not Docker is installed."""
+    folder = tmp_path / "fake-docker"
+    folder.mkdir()
+    (folder / "docker").write_text("#!/bin/sh\nexit 0\n")
+    (folder / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
+def _box() -> Any:
+    import types
+
+    return types.SimpleNamespace(agent="tryout-agent-test")
+
+
+def _expected_cmds(cli: str, sid: str) -> list[list[str]]:
+    mount = get_adapter(cli).cli_mount
+    return [[mount, "trace", sid, "--local"]] if cli == "grok" else [[mount, "export", sid]]
+
+
+@pytest.mark.parametrize("depth", [10_000, 200_000])
+@pytest.mark.parametrize("cli", ["grok", "opencode"])
+def test_a_deeply_nested_stdout_line_does_not_end_the_export_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli: str, depth: int
+) -> None:
+    """json.loads raises RecursionError, not ValueError, on a line of nested brackets;
+    session_id caught only ValueError, so export_cmds raised inside run_spike and the run was
+    deleted with no meta.json."""
+    from tryout.agents.base import session_id
+
+    native = _native(tmp_path, b"[" * depth, b'{"session_id": "s-1"}')
+    started = time.monotonic()
+    assert session_id(native) == "s-1"
+    assert get_adapter(cli).export_cmds(native) == _expected_cmds(cli, "s-1")
+    _fake_docker(tmp_path, monkeypatch)
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    assert spike._exports(_box(), get_adapter(cli), native, exports) is None
+    assert [p.name for p in exports.iterdir()] == ["0.out"]
+    assert time.monotonic() - started < 5
+
+
+_REJECTED_IDS = {
+    "nul": b'"a\\u0000b"',  # Popen: ValueError (embedded null byte)
+    "longest": b'"' + b"a" * _LONGEST_ID + b'"',  # Popen: OSError, errno 7 (E2BIG)
+    "option": b'"--local"',  # read by the CLI as an option
+    "dash": b'"-1"',
+    "over_128": b'"' + b"a" * 129 + b'"',
+    "space": b'"s 1"',
+    "slash": b'"../s-1"',
+    "newline": b'"s-1\\n"',
+    "non_ascii": b'"s\\u00e91"',
+}
+
+
+@pytest.mark.parametrize("name", sorted(_REJECTED_IDS))
+@pytest.mark.parametrize("cli", ["grok", "opencode"])
+def test_a_session_id_outside_the_strict_form_runs_no_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli: str, name: str
+) -> None:
+    """The session id went into the export argv as the agent wrote it: a NUL or a 1 MiB id made
+    Popen raise (the run deleted, no meta.json), one starting with '-' was read as an
+    option. Only 1-128 characters of [A-Za-z0-9._:-] not starting with '-' are a session id;
+    the first one found decides, so a later valid one is not used. The run keeps a fixed
+    note in meta.json and no export runs."""
+    from tryout.agents.base import SessionIdRejected, session_id
+
+    native = _native(tmp_path, b'{"session_id": ' + _REJECTED_IDS[name] + b"}",
+                     b'{"session_id": "s-1"}')  # fmt: skip
+    started = time.monotonic()
+    with pytest.raises(SessionIdRejected) as caught:
+        session_id(native)
+    assert "a" * 8 not in str(caught.value) and "local" not in str(caught.value)
+    with pytest.raises(SessionIdRejected):
+        get_adapter(cli).export_cmds(native)
+
+    def no_export(*args: object, **kwargs: object) -> None:
+        raise AssertionError("an export ran")
+
+    monkeypatch.setattr(collect, "stream_to_file", no_export)
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    assert spike._exports(_box(), get_adapter(cli), native, exports) == (
+        "session_id_rejected: the first session id in the agent's output is not 1-128 "
+        "characters of [A-Za-z0-9._:-] starting with no '-', so no export ran"
+    )
+    assert list(exports.iterdir()) == []
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize("sid", ["s-1", "ses_01JABCDEF:x.y-z", "a" * 128, "0", "a-"])
+def test_a_session_id_of_the_strict_form_is_used(tmp_path: Path, sid: str) -> None:
+    from tryout.agents.base import session_id
+
+    native = _native(tmp_path, b'{"text": 1}', json.dumps({"sessionId": sid}).encode())
+    assert session_id(native) == sid
+    for cli in ("grok", "opencode"):
+        assert get_adapter(cli).export_cmds(native) == _expected_cmds(cli, sid)
+
+
+@pytest.mark.parametrize(
+    ("argument", "error"),
+    [("a\x00b", "ValueError"), ("a" * _LONGEST_ID, "OSError, errno 7")],
+    ids=["nul", "e2big"],
+)
+def test_an_export_command_that_cannot_start_is_recorded_in_its_err_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argument: str, error: str
+) -> None:
+    """Popen raises ValueError on a NUL in an argument and OSError (E2BIG) on one over the system's
+    limit; _run_exports caught only CollectError, so the run was deleted with no meta.json.
+    Now each is recorded in exports/N.err, in fixed text, as any failed export is, and the
+    next export still runs."""
+    _fake_docker(tmp_path, monkeypatch)
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    started = time.monotonic()
+    commands = [["/opt/cli/x", "export", argument], ["/opt/cli/x", "export", "s-1"]]
+    spike._run_exports(_box(), commands, exports)
+    assert time.monotonic() - started < 5
+    assert sorted(p.name for p in exports.iterdir()) == ["0.err", "1.out"], "no partial 0.out"
+    assert (exports / "0.err").read_text() == (
+        f"export_failed: the export command could not be started ({error})\n"
+    )
+
+
+def test_any_failure_reading_the_export_commands_keeps_the_run(tmp_path: Path) -> None:
+    """Defence in depth, as for the session files: export_cmds reads agent stdout, so any other
+    failure there is recorded in meta.json (its type only) and the run goes on."""
+
+    class Broken:
+        def export_cmds(self, native: Path) -> list[list[str]]:
+            raise RecursionError(f"unexpected {FAKE_EMAIL}")
+
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    native = _native(tmp_path, b'{"t": 1}')
+    assert spike._exports(_box(), Broken(), native, exports) == (
+        "export_cmds_failed: the export commands could not be read from the agent's output "
+        "(RecursionError)"
+    )
+    assert list(exports.iterdir()) == []
+
+
+# --- A child's stderr is capped on disk and never read whole ---
+
+
+def test_only_the_end_of_child_stderr_is_read(tmp_path: Path) -> None:
+    """stream_to_file read the child's stderr whole for its error message: 512 MiB of it took
+    Python from 20 to 376 MiB. Only the last 300 bytes are read."""
+    import tracemalloc
+
+    script = "head -c 12582912 /dev/zero >&2; printf 'the last words' >&2; exit 3"
+    tracemalloc.start()
+    try:
+        with pytest.raises(collect.CollectError) as caught:
+            collect.stream_to_file(["sh", "-c", script], tmp_path / "out", max_bytes=MIB,
+                                   timeout_s=60)  # fmt: skip
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 3 * MIB, f"peaked at {peak >> 20} MiB for 12 MiB of stderr"
+    message = str(caught.value)
+    assert message.endswith("the last words")
+    assert len(message.split("exit 3: ", 1)[1]) == 300
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("keep_partial", [False, True])
+def test_a_child_over_its_stderr_cap_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep_partial: bool
+) -> None:
+    """The stderr file had no cap: it grew for as long as the child ran. Now the child is
+    stopped. The proxy log (keep_partial) keeps what came first, so its run is kept too."""
+    monkeypatch.setattr(collect, "_MAX_ERR_BYTES", MIB)
+    script = "printf abc; head -c 2097152 /dev/zero >&2; exec sleep 30"
+    started = time.monotonic()
+    with pytest.raises(collect.CollectError, match="stderr exceeded 1048576 bytes") as caught:
+        collect.stream_to_file(["sh", "-c", script], tmp_path / "out", max_bytes=MIB,
+                               timeout_s=30, keep_partial=keep_partial)  # fmt: skip
+    assert time.monotonic() - started < 10
+    assert isinstance(caught.value, collect.OutputCapped) is keep_partial
+    if keep_partial:
+        assert (tmp_path / "out").read_bytes() == b"abc"
+    else:
+        assert not (tmp_path / "out").exists()
+
+
+def test_stderr_past_its_cap_before_the_first_check_is_caught(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A child that has already exited is held to the cap too, so the outcome does not depend
+    on when the size was checked."""
+    monkeypatch.setattr(collect, "_MAX_ERR_BYTES", 1000)
+    monkeypatch.setattr(collect, "_POLL_S", 10.0)
+    with pytest.raises(collect.CollectError, match="stderr exceeded 1000 bytes"):
+        collect.stream_to_file(["sh", "-c", "head -c 5000 /dev/zero >&2"], tmp_path / "out",
+                               max_bytes=MIB, timeout_s=10)  # fmt: skip
+
+
+def test_a_process_left_holding_stderr_does_not_delay_the_result(tmp_path: Path) -> None:
+    """stderr is a file, not a pipe: a process the child leaves behind with stderr open cannot
+    hold the call past the child's exit."""
+    started = time.monotonic()
+    out = collect.stream_to_file(["sh", "-c", "printf abc; sleep 8 >/dev/null & exit 0"],
+                                 tmp_path / "out", max_bytes=MIB, timeout_s=30)  # fmt: skip
+    assert out.read_bytes() == b"abc"
+    assert time.monotonic() - started < 5
+
+
+# --- The session archive is extracted from its file, never read whole ---
+
+
+def test_the_session_archive_is_extracted_from_its_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """home_tar read the session archive (capped at 600 MiB) whole before extracting it: a 576 MiB
+    archive took Python from 20 to 591 MiB, against 20 MiB extracting from the file. The
+    archive stays in a private temporary folder, removed afterwards."""
+    import shutil
+    import tempfile
+    import tracemalloc
+
+    big = tmp_path / "big.jsonl"
+    with open(big, "wb") as out:
+        for _ in range(32):
+            out.write(b"x" * MIB)
+    prebuilt = tmp_path / "prebuilt.tar"
+    with tarfile.open(prebuilt, "w") as tar:
+        info = tar.gettarinfo(str(big), arcname=".fake/session/big.jsonl")
+        info.mode = 0o600
+        with open(big, "rb") as source:
+            tar.addfile(info, source)
+    written: list[Path] = []
+
+    def docker_tar(argv: list[str], dest: Path, **kwargs: object) -> Path:
+        written.append(dest)
+        shutil.copyfile(prebuilt, dest)
+        return dest
+
+    monkeypatch.setattr(collect, "stream_to_file", docker_tar)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    session = tmp_path / "session"
+    session.mkdir()
+    started = time.monotonic()
+    tracemalloc.start()
+    try:
+        assert spike._collect_session("agent", [".fake/session"], session) is None
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert time.monotonic() - started < 10
+    assert peak < 4 * MIB, f"peaked at {peak >> 20} MiB for a 32 MiB archive"
+    assert (session / ".fake/session/big.jsonl").stat().st_size == 32 * MIB
+    assert written and not written[0].exists()
+    assert list((tmp_path / "tmp").iterdir()) == [], "the archive's folder is removed"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
@@ -199,20 +200,38 @@ def _events(native: Path) -> Iterator[bytes]:
                 line = source.readline(_MAX_EVENT_BYTES)
 
 
+# A session id goes into an export command's argv as an argument: at most 128 characters of
+# [A-Za-z0-9._:-], not starting with "-" (the CLI would read it as an option). Anything else
+# (a NUL, which Popen refuses; an id over the system's argument limit; a space, a slash) is not
+# a session id. Matched whole (fullmatch), on a length checked first.
+_MAX_SESSION_ID = 128
+_SESSION_ID = re.compile(r"[A-Za-z0-9._:][A-Za-z0-9._:-]*")
+
+
+class SessionIdRejected(Exception):
+    """The first session id in the agent's output is not of the strict form: no export runs.
+    Carries no agent text."""
+
+
 def session_id(native: Path, keys: tuple[str, ...] = ("session_id", "sessionId")) -> str | None:
     """The first session id found in a native NDJSON stream, if any (lines over
-    ``_MAX_EVENT_BYTES`` are skipped, never read whole)."""
+    ``_MAX_EVENT_BYTES`` are skipped, never read whole). The first non-empty string under one
+    of ``keys`` decides: if it is not of the strict form, SessionIdRejected (a later valid one
+    is not used)."""
     if not native.is_file():
         return None
     for line in _events(native):
         try:
             event = json.loads(line.decode("utf-8", "replace"))
-        except ValueError:
+        except (ValueError, RecursionError):
+            # RecursionError: a line of deeply nested brackets, which is no event either.
             continue
         if isinstance(event, dict):
             for key in keys:
                 value = event.get(key)
                 if isinstance(value, str) and value:
+                    if len(value) > _MAX_SESSION_ID or not _SESSION_ID.fullmatch(value):
+                        raise SessionIdRejected("the session id is not of the strict form")
                     return value
     return None
 

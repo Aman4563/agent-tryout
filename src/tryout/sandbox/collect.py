@@ -15,6 +15,7 @@ Agent output is untrusted. So:
 
 from __future__ import annotations
 
+import contextlib
 import io
 import os
 import posixpath
@@ -46,6 +47,12 @@ _IGNORABLE = frozenset(
     "\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u206a\u206b\u206c\u206d\u206e\u206f\ufeff"
 )
 _CHUNK = 1 << 20
+# A child's stderr goes to a temporary file, whose size is checked every _POLL_S while the child
+# runs: past _MAX_ERR_BYTES the child is stopped. Only its last _ERR_TAIL bytes are read, for the
+# error message.
+_ERR_TAIL = 300
+_MAX_ERR_BYTES = 16 << 20
+_POLL_S = 0.01
 
 
 class CollectError(RuntimeError):
@@ -106,13 +113,21 @@ def stream_to_file(
     argv: list[str], dest: Path, *, max_bytes: int, timeout_s: float, keep_partial: bool = False
 ) -> Path:
     """Run ``argv`` and stream its stdout into ``dest``, at most ``max_bytes``, within
-    ``timeout_s``. On any failure the partial file is removed and CollectError raised, except
-    that with ``keep_partial`` an over-cap stream keeps its first ``max_bytes`` and raises
-    OutputCapped."""
+    ``timeout_s``. A child whose stderr passes ``_MAX_ERR_BYTES`` is stopped too. On any failure
+    the partial file is removed and CollectError raised, except that with ``keep_partial`` a
+    stream over either cap keeps what it wrote (at most ``max_bytes``) and raises OutputCapped,
+    and that a command that cannot start raises Popen's OSError or ValueError."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     over_cap = threading.Event()
     with open(dest, "wb") as out, tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err)
+        try:
+            proc = subprocess.Popen(
+                argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err
+            )
+        except (OSError, ValueError):
+            # Nothing ran (an argument the system cannot pass, no such program): no file kept.
+            dest.unlink(missing_ok=True)
+            raise
         assert proc.stdout is not None
         source = proc.stdout
 
@@ -132,25 +147,34 @@ def stream_to_file(
         reader = threading.Thread(target=pump, daemon=True)
         reader.start()
         timed_out = False
-        try:
-            proc.wait(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            proc.kill()
-            proc.wait()
+        stop_at = time.monotonic() + timeout_s
+        while True:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=max(min(_POLL_S, stop_at - time.monotonic()), 0))
+            # Checked after an exit too: a child can write past the cap before the first check.
+            err_over_cap = os.fstat(err.fileno()).st_size > _MAX_ERR_BYTES
+            if proc.returncode is not None:
+                break
+            timed_out = time.monotonic() >= stop_at
+            if err_over_cap or timed_out:
+                proc.kill()
+                proc.wait()
+                break
         reader.join(timeout=10)
         source.close()
-        err.seek(0)
-        detail = err.read()[-300:].decode("utf-8", "replace").strip()
+        size = os.fstat(err.fileno()).st_size
+        detail = os.pread(err.fileno(), _ERR_TAIL, max(size - _ERR_TAIL, 0))
     reason = None
     if timed_out:
         reason = f"timed out after {timeout_s:g} s"
     elif over_cap.is_set():
         reason = f"exceeded {max_bytes} bytes"
+    elif err_over_cap:
+        reason = f"stopped: stderr exceeded {_MAX_ERR_BYTES} bytes"
     elif proc.returncode != 0:
-        reason = f"exit {proc.returncode}: {detail}"
-    if over_cap.is_set() and keep_partial and not timed_out:
-        raise OutputCapped(f"collecting {argv[0]} output exceeded {max_bytes} bytes; kept those")
+        reason = f"exit {proc.returncode}: {detail.decode('utf-8', 'replace').strip()}"
+    if keep_partial and not timed_out and (over_cap.is_set() or err_over_cap):
+        raise OutputCapped(f"collecting {argv[0]} output {reason}; kept the first part")
     if reason is not None:
         dest.unlink(missing_ok=True)
         raise CollectError(f"collecting {argv[0]} output {reason}")
@@ -604,25 +628,24 @@ def _safe_home_path(rel: str) -> str:
     return str(path)
 
 
-def home_tar(container: str, paths: list[str]) -> bytes:
-    """Tar HOME-relative paths out of a running container (``docker cp`` can't read tmpfs).
+def home_tar(container: str, paths: list[str], dest: Path) -> Path:
+    """Tar HOME-relative paths out of a running container (``docker cp`` can't read tmpfs)
+    into ``dest``, which is returned: extract it from there (``extract_tree(dest, ...)``), never
+    read it whole.
 
     Capped at ``config.MAX_HOME_TAR_BYTES`` (HOME itself is a 512m tmpfs)."""
     safe = [_safe_home_path(p) for p in paths]
     if not safe:
-        buf = io.BytesIO()
-        tarfile.open(fileobj=buf, mode="w").close()
-        return buf.getvalue()
+        tarfile.open(dest, mode="w").close()
+        return dest
     argv = ["docker", "exec", container, "tar", "-C", HOME, "-cf", "-", "--ignore-failed-read"]
-    with tempfile.TemporaryDirectory() as tmp:
-        dest = Path(tmp) / "home.tar"
-        stream_to_file(
-            [*argv, "--", *safe],
-            dest,
-            max_bytes=config.MAX_HOME_TAR_BYTES,
-            timeout_s=config.COLLECT_TIMEOUT_S,
-        )
-        data = dest.read_bytes()
-    if not data:
+    stream_to_file(
+        [*argv, "--", *safe],
+        dest,
+        max_bytes=config.MAX_HOME_TAR_BYTES,
+        timeout_s=config.COLLECT_TIMEOUT_S,
+    )
+    if dest.stat().st_size == 0:
+        dest.unlink()
         raise CollectError(f"no HOME archive from {container}")
-    return data
+    return dest
