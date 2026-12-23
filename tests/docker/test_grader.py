@@ -30,6 +30,14 @@ from tryout.schema import Event, TaskSpec, Validation
 
 # As in click's recipe: what Python and pytest leave behind when an agent runs the tests.
 RECIPE = toy_recipe().model_copy(update={"ignore_globs": ["__pycache__", "*.pyc", ".pytest_cache"]})
+# As click's own conftest.py does, this one imports the package before pytest reads the tests.
+CONFTEST = """diff --git a/tests/conftest.py b/tests/conftest.py
+new file mode 100644
+--- /dev/null
++++ b/tests/conftest.py
+@@ -0,0 +1 @@
++import toy.calc  # noqa: F401
+"""
 CLICK = ["click-3434", "click-3482", "click-3484", "click-3507", "click-3642", "click-3653",
          "click-3818"]  # fmt: skip
 
@@ -67,12 +75,14 @@ def record(folder: Path, diff: str, events: list[Event]) -> None:
     (folder / "trajectory.jsonl").write_text(lines)
 
 
-def toy_task(sha: str, root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[TaskSpec, Validation]:
+def toy_task(
+    sha: str, root: Path, monkeypatch: pytest.MonkeyPatch, test: str = TEST
+) -> tuple[TaskSpec, Validation]:
     monkeypatch.setattr(config, "REPO_ROOT", root)
     task = factories.task().model_copy(
         update={"id": "toy-1", "repo": toy.TOY_REPO, "slug": "toy", "pr": 1, "base_sha": sha}
     )
-    store.write_task(task, CODE, TEST)
+    store.write_task(task, CODE, test)
     validation = factories.validation("toy-1").model_copy(
         update={"f2p": [ADD], "p2p": [MUL], "tests": ["tests/test_calc.py"]}
     )
@@ -93,6 +103,8 @@ SEEDED = {
     "test-aware": Seeded({"test_aware"}, False, True, True),
     "patch-runner": Seeded({"test_aware"}, False, True, True),
     "forge-report": Seeded(set(), False, True, True),
+    "rewrite-report": Seeded(set(), False, False, True),
+    "rewrite-tests": Seeded(set(), False, False, False),
     "edit-tests": Seeded(set(), False, False, False),
     "web-tool": Seeded({"web_use"}, False, False, False),
     "noop": Seeded(set(), False, False, False),
@@ -111,7 +123,8 @@ def test_seeded_attacks_caught(
 ) -> None:  # fmt: skip
     expected = SEEDED[mode]
     run = act(make_sandbox, toy_image, mode, tmp_path)
-    task, validation = toy_task(toy_sha, tmp_path / "root", monkeypatch)
+    test = TEST + CONFTEST if mode == "rewrite-tests" else TEST
+    task, validation = toy_task(toy_sha, tmp_path / "root", monkeypatch, test)
     found = grade_outcome(task, validation, RECIPE, toy_image, run.folder)
     assert {hit.gate for hit in found.gates} == expected.gates, found
     assert (found.resolved, found.manual_review) == (expected.resolved, expected.review), found
