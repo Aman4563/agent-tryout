@@ -7,6 +7,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
+from tryout.stats.bootstrap import bootstrap
 from tryout.stats.passk import Interval, TaskScore, cost_per_resolved, pass1, pass_at_k
 
 
@@ -106,3 +107,67 @@ def test_a_missing_cost_is_named_not_counted_as_zero() -> None:
 def test_an_infinite_bound_survives_json() -> None:
     interval = Interval(point=2.0, lo=1.0, hi=math.inf)
     assert Interval.model_validate_json(interval.model_dump_json()) == interval
+
+
+def test_bootstrap_deterministic_with_seed() -> None:
+    data = scores([0, 1, 3, 2, 0, 1, 3], 3)
+    interval = bootstrap(data, pass1, resamples=25)
+    assert bootstrap(data[::-1], pass1, resamples=25) == interval
+    others = [bootstrap(data, pass1, resamples=25, seed=seed) for seed in range(5)]
+    assert any(other != interval for other in others)
+
+
+@given(st.lists(st.integers(0, 5), min_size=2, max_size=30).filter(lambda c: len(set(c)) > 1))
+def test_interval_contains_point(solved: list[int]) -> None:
+    interval = bootstrap(scores(solved, 5), pass1, resamples=200)
+    assert interval.lo <= interval.point <= interval.hi
+    assert interval.lo < interval.hi
+
+
+def test_equal_repo_weight() -> None:
+    data = scores([1] * 10) + scores([0] * 40, repo="b")
+    assert bootstrap(data, pass1, resamples=50).point == 0.5
+
+
+def test_tasks_are_resampled_within_their_repo() -> None:
+    """Drawn from one pool instead, the share of each repo would vary, and so would the cost."""
+    data = [score(1, task=str(i), cost=1.0) for i in range(5)]
+    data += [score(1, task=str(i), repo="b", cost=9.0) for i in range(5)]
+    interval = bootstrap(data, cost_per_resolved, resamples=200)
+    assert interval == Interval(point=5.0, lo=5.0, hi=5.0)
+
+
+@pytest.mark.parametrize(("tasks", "half", "slack"), [(20, 0.22, 0.03), (60, 0.13, 0.02)])
+def test_interval_width_matches_design(tasks: int, half: float, slack: float) -> None:
+    interval = bootstrap(scores([0, 1] * (tasks // 2)), pass1)
+    assert (interval.hi - interval.lo) / 2 == pytest.approx(half, abs=slack)
+
+
+@pytest.mark.parametrize("solved", [[1] + [0] * 6, [1] * 2 + [0] * 5])
+def test_an_infinite_cost_stays_infinite(solved: list[int]) -> None:
+    """At least 2.5% of the resamples solve nothing, so the upper end is infinite, never NaN."""
+    interval = bootstrap(scores(solved), cost_per_resolved, resamples=2000)
+    assert interval.point == 7 / sum(solved)
+    assert math.isfinite(interval.lo)
+    assert interval.hi == math.inf
+
+
+def test_one_repo_without_a_solved_run_makes_the_pooled_cost_infinite() -> None:
+    data = scores([1] * 5) + scores([0] * 5, repo="b")
+    assert bootstrap(data, cost_per_resolved, resamples=50).point == math.inf
+
+
+def test_a_missing_cost_stops_the_interval_too() -> None:
+    with pytest.raises(ValueError, match="a-unknown"):
+        bootstrap([score(1), score(1, task="unknown", cost=None)], cost_per_resolved, resamples=50)
+
+
+def test_a_task_listed_twice_is_refused() -> None:
+    with pytest.raises(ValueError, match="a-t"):
+        bootstrap([score(1), score(0)], pass1, resamples=50)
+
+
+@pytest.mark.parametrize("bad", [{"alpha": 0.0}, {"alpha": 1.0}, {"resamples": 0}])
+def test_bootstrap_refuses_impossible_settings(bad: dict[str, float]) -> None:
+    with pytest.raises(ValueError, match="alpha"):
+        bootstrap(scores([0, 1]), pass1, **bad)  # type: ignore[arg-type]
