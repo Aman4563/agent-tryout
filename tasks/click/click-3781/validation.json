@@ -266,20 +266,25 @@
     "tests.test_termui::test_tempfile_pager_passes_pager_params"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.4,
   "gold_resolves": true,
   "empty_resolves": false,
   "profile_ok": true,
   "mutants": [],
-  "status": "valid",
-  "drop_reason": null,
+  "status": "dropped",
+  "drop_reason": "tests_do_not_pin_fix",
   "drop_detail": null,
   "set_aside": [],
-  "partial_resolves": false,
+  "incomplete_fix": {
+    "resolves": true,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [],
+    "changed": 1
+  },
+  "regression": null,
   "tests": [
     "tests/test_termui.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "9227ee3c8626181dccd3fe40aad989c53618e1d3bd4c3f0ced79a269e243956d"
+  "inputs": "058282064e017896f21c0567f698060ab66316b8469e8bd707fd142b95174b65"
 }

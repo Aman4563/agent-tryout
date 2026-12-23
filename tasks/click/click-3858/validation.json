@@ -16,7 +16,6 @@
     "tests.test_types.test_Path::test_path_type[str-a/b/c.txt]"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.5,
   "gold_resolves": true,
   "empty_resolves": false,
   "profile_ok": true,
@@ -82,11 +81,17 @@
   "drop_reason": "tests_do_not_pin_fix",
   "drop_detail": null,
   "set_aside": [],
-  "partial_resolves": true,
+  "incomplete_fix": {
+    "resolves": true,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [],
+    "changed": 1
+  },
+  "regression": null,
   "tests": [
     "tests/test_types/test_Path.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "3c0d071c917f50edb8a04c57145d92aa7882d76f7dc86123b8a2aed0b2c6daaf"
+  "inputs": "0513658a2ce24294be4bdc89b462a444643bda1d53f907e6c75b7b62ba016569"
 }

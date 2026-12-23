@@ -195,7 +195,6 @@
     "tests.test_commands::test_unprocessed_options"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.7,
   "gold_resolves": true,
   "empty_resolves": false,
   "profile_ok": true,
@@ -210,12 +209,27 @@
       "reason": "Wants one certain form for chained commands; the issue shows the form for a single command only."
     }
   ],
-  "partial_resolves": false,
+  "incomplete_fix": {
+    "resolves": false,
+    "rejected_by_f2p": [
+      "tests.test_commands::test_subcommand_metavar_marks_optional[False-True-[COMMAND] [ARGS]...]"
+    ],
+    "rejected_by_p2p": [],
+    "changed": 1
+  },
+  "regression": {
+    "resolves": false,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [
+      "tests.test_commands::test_subcommand_metavar_marks_optional[False-False-COMMAND [ARGS]...]"
+    ],
+    "changed": 2
+  },
   "tests": [
     "tests/test_arguments.py",
     "tests/test_commands.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "e7d321875fcab7291ac0a0f462b9edb543eb7fd8d3cd79c5a87054b7ec666839"
+  "inputs": "0991ec26a318ecdb876a9539cba23b00456d4f4323531c89f1aec10bcbc4de87"
 }

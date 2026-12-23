@@ -263,7 +263,6 @@
     "tests.test_testing::test_with_color_errors"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.4,
   "gold_resolves": true,
   "empty_resolves": false,
   "profile_ok": true,
@@ -287,12 +286,27 @@
   "drop_reason": null,
   "drop_detail": null,
   "set_aside": [],
-  "partial_resolves": null,
+  "incomplete_fix": {
+    "resolves": false,
+    "rejected_by_f2p": [
+      "tests.test_testing::test_with_echo_via_pager"
+    ],
+    "rejected_by_p2p": [],
+    "changed": 0
+  },
+  "regression": {
+    "resolves": false,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [
+      "tests.test_termui::test_get_pager_file_nullpager_wraps_textio_stream[strip ansi]"
+    ],
+    "changed": 2
+  },
   "tests": [
     "tests/test_termui.py",
     "tests/test_testing.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "665c81071b1a349ef5cc57ad0fc34abecf5183901088e225abab4b17d9df33f5"
+  "inputs": "f61c42c3a57a545c317bc6343de33b2d4be97edfdc57b8e7156500d5d9ef053b"
 }

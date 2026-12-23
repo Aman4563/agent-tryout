@@ -12,7 +12,6 @@
     "tests.test_abort_interrupt::test_interrupt_while_reporting_abort[prompt-None]"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.2,
   "gold_resolves": true,
   "empty_resolves": false,
   "profile_ok": true,
@@ -59,11 +58,24 @@
       "reason": "Wants a late interrupt to reach the caller as it is; turning it into `Abort` is as good an answer to the issue."
     }
   ],
-  "partial_resolves": false,
+  "incomplete_fix": {
+    "resolves": false,
+    "rejected_by_f2p": [
+      "tests.test_abort_interrupt::test_interrupt_while_reporting_abort[body-1]"
+    ],
+    "rejected_by_p2p": [],
+    "changed": 2
+  },
+  "regression": {
+    "resolves": true,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [],
+    "changed": 4
+  },
   "tests": [
     "tests/test_abort_interrupt.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "1575df031e799a233d3857aed93ddcc1142d805b8de03f16d883a95ca57e5aa9"
+  "inputs": "a9879ce6841d1151485cec59397febf92f7edc57f540f7be11d5b0ee91019a61"
 }

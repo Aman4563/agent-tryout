@@ -690,7 +690,6 @@
     "tests.test_options::test_winstyle_options"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.7,
   "gold_resolves": true,
   "empty_resolves": false,
   "profile_ok": true,
@@ -699,12 +698,27 @@
   "drop_reason": null,
   "drop_detail": null,
   "set_aside": [],
-  "partial_resolves": null,
+  "incomplete_fix": {
+    "resolves": false,
+    "rejected_by_f2p": [
+      "tests.test_defaults::test_flask_debug_env_not_stomped_by_default_flag",
+      "tests.test_defaults::test_parameter_source_during_eager_callback",
+      "tests.test_defaults::test_parameter_source_during_paramtype_convert"
+    ],
+    "rejected_by_p2p": [],
+    "changed": 0
+  },
+  "regression": {
+    "resolves": true,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [],
+    "changed": 3
+  },
   "tests": [
     "tests/test_defaults.py",
     "tests/test_options.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "cae5d9d3a4ab606509f56f88aa22dbadb7e56873d1b028352e4fa4ae23e262ef"
+  "inputs": "217465a3e46facc75233fc25754ed63f2676c4cbfcb29282153035e5c7f609ab"
 }

@@ -21,6 +21,7 @@
     "tests.test_shell_completion::test_context_settings",
     "tests.test_shell_completion::test_double_dash",
     "tests.test_shell_completion::test_files_closed",
+    "tests.test_shell_completion::test_fish_format_completion_escapes_help",
     "tests.test_shell_completion::test_flag_option_with_nargs_option",
     "tests.test_shell_completion::test_full_complete[bash-env0-plain,a\\nplain,b\\n]",
     "tests.test_shell_completion::test_full_complete[bash-env1-plain,b\\n]",
@@ -60,7 +61,6 @@
   ],
   "p2p": [],
   "flaky_dropped": [],
-  "suite_seconds": 1.2,
   "gold_resolves": true,
   "empty_resolves": false,
   "profile_ok": true,
@@ -92,11 +92,6 @@
   "drop_detail": null,
   "set_aside": [
     {
-      "test": "tests.test_shell_completion::test_fish_format_completion_escapes_help",
-      "group": "f2p",
-      "reason": "Wants line breaks turned into spaces and `_` for no help, which is told nowhere."
-    },
-    {
       "test": "tests.test_shell_completion::test_full_complete[powershell-env7-plain\\na\\n_\\nplain\\nb\\nbee\\n]",
       "group": "f2p",
       "reason": "Wants one certain output format for PowerShell, which is told nowhere."
@@ -112,7 +107,13 @@
       "reason": "Wants line breaks turned into spaces and `_` for no help, which is told nowhere."
     }
   ],
-  "partial_resolves": true,
+  "incomplete_fix": {
+    "resolves": true,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [],
+    "changed": 58
+  },
+  "regression": null,
   "tests": [
     "tests/test_shell_completion.py"
   ],
@@ -120,5 +121,5 @@
     "tests/test_shell_completion.py"
   ],
   "after_runs": 20,
-  "inputs": "bc7501bf9c8294e8e7cf4961032a392685efc272156b009c39457ad75fd4e093"
+  "inputs": "ce914364772b00a8ce8c79729ea283b0e4c12effb1bd551a34bfb20faeab030b"
 }

@@ -19,7 +19,7 @@
   "labels": {
     "ai_coauthored": false,
     "solution_in_statement": false,
-    "weak_tests": false,
+    "weak_tests": true,
     "interface_note": false,
     "hint": null
   }

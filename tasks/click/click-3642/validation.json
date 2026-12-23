@@ -50,7 +50,6 @@
     "tests.test_types::test_range_fail[type6-1.5-x<1.5]"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.3,
   "gold_resolves": true,
   "empty_resolves": false,
   "profile_ok": true,
@@ -81,11 +80,24 @@
   "drop_reason": null,
   "drop_detail": null,
   "set_aside": [],
-  "partial_resolves": null,
+  "incomplete_fix": {
+    "resolves": false,
+    "rejected_by_f2p": [
+      "tests.test_types::test_path_dash_no_byteswarning"
+    ],
+    "rejected_by_p2p": [],
+    "changed": 0
+  },
+  "regression": {
+    "resolves": true,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [],
+    "changed": 1
+  },
   "tests": [
     "tests/test_types.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "3d7173d394684211300f0c79beeb25f777d59e930d24b23a4aa8913a9188ea4b"
+  "inputs": "5c8e1300b35ffeb6d4b25f89a79e5a33d916adfd42ca762b33dd5c3383161a31"
 }

@@ -589,7 +589,6 @@
     "tests.test_options::test_winstyle_options"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.6,
   "gold_resolves": true,
   "empty_resolves": false,
   "profile_ok": true,
@@ -637,8 +636,8 @@
       "caught": true
     }
   ],
-  "status": "valid",
-  "drop_reason": null,
+  "status": "dropped",
+  "drop_reason": "tests_do_not_pin_fix",
   "drop_detail": null,
   "set_aside": [
     {
@@ -652,12 +651,30 @@
       "reason": "Wants `option.default` to stay `True`, which is one way to build the fix and is told nowhere."
     }
   ],
-  "partial_resolves": false,
+  "incomplete_fix": {
+    "resolves": true,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [],
+    "changed": 5
+  },
+  "regression": {
+    "resolves": false,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [
+      "tests.test_options::test_callable_flag_value_not_instantiated[opt_params4-args4-<test_options.Class1 object at 0x[0-9A-Fa-f]+>]",
+      "tests.test_options::test_callable_flag_value_not_instantiated[opt_params5-args5-<test_options.Class2 object at 0x[0-9A-Fa-f]+>]",
+      "tests.test_options::test_custom_type_flag_value_dual_options[opt1_params11-opt2_params11-args11-'<test_options.Class1 object at 0x[0-9A-Fa-f]+>']",
+      "tests.test_options::test_custom_type_flag_value_dual_options[opt1_params12-opt2_params12-args12-'<test_options.Class2 object at 0x[0-9A-Fa-f]+>']",
+      "tests.test_options::test_custom_type_flag_value_dual_options[opt1_params13-opt2_params13-args13-<test_options.Class1 object at 0x[0-9A-Fa-f]+>]",
+      "tests.test_options::test_custom_type_flag_value_dual_options[opt1_params14-opt2_params14-args14-<test_options.Class2 object at 0x[0-9A-Fa-f]+>]"
+    ],
+    "changed": 11
+  },
   "tests": [
     "tests/test_defaults.py",
     "tests/test_options.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "5b38ca792da50a58cbde7778790bfa2b9ec12babe779cf95a6313778207bdaa2"
+  "inputs": "69e4e4f94b8b1112369a546063bee2385b7a27672d9e8c2c85c7635791ca0066"
 }
