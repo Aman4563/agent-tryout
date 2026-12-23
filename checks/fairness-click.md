@@ -41,7 +41,7 @@ Issue texts that hint at the fix: 3493 names the line and had a diff, which is r
 A separate reader judged the same tests from the pull requests, the issues' titles and first posts,
 and the old code, without this page and without running anything. Our issue text also holds the
 comments that were there before the pull request, which changes some answers. The two readings agree on
-3126, 3235, 3364, 3482, 3484, 3493, 3507, 3642, 3653, 3678, 3781 and 3896. The others:
+3126, 3235, 3364, 3482, 3484, 3493, 3507, 3642, 3678, 3781 and 3896. The others:
 
 | Pull request | First reading | Second reading | Settled |
 |---|---|---|---|
@@ -51,6 +51,7 @@ comments that were there before the pull request, which changes some answers. Th
 | 3404 | Two explicit defaults and the `UNSET` marker are unfair, the rest fair | Also unsure about the example itself, an environment variable against another option's default, and explicit against missing defaults | **All 18 unfair.** The issue calls the result the tests want the unwanted change, and the old commit does not behave as the issue says |
 | 3434 | All fair | Unsure about the long program name: the old code prints a line there, and one too many | **That case is unfair.** The issue is about a line that is missing |
 | 3637 | Three tests are unfair | Also the test of the script, for the shell's name and `Register-ArgumentCompleter` | **The script's test is fair.** The issue names PowerShell, and that command is its only way to complete. The task is dropped either way |
+| 3653 | Fair: `prompt` shares the helper that `confirm` uses | Fairly sure it is fair, but a fix inside `confirm` alone would fail `prompt-no-color` | **That case is unfair.** Such a fix does all the issue asks for. It was tried and fails only this case |
 | 3704 | Unfair: a deprecation is not what the issue asks | Fair, read from issue 3700, which asks for it | **Unfair.** Our text is issue 3501, about threads, whose comments send the deprecation to 3700 |
 | 3769 | Unfair: `bar.pos == 20` | Fairly sure they are fair; says that changing only the shown text fails | **Unfair.** Such a change does all the issue asks for, so it should not fail |
 | 3818 | Two unfair | The same two, and unsure about the one without standalone mode | **All three unfair** |
@@ -62,7 +63,7 @@ Where the two differed and the old code did not settle it, the test was set asid
 ## Tried out
 
 For the closest cases another fix that the issue allows was written and run. Each fails the tests
-that are set aside, and in 3225 and 3507 only those:
+that are set aside, and in 3225, 3507 and 3653 only those:
 
 | Pull request | The other fix |
 |---|---|
@@ -72,6 +73,7 @@ that are set aside, and in 3225 and 3507 only those:
 | 3239 | Raise an error for `default=True` with `flag_value=False` (a rough one: it also breaks 3 old tests) |
 | 3364 | Split the text into its characters, as version 7 did |
 | 3507 | Put the brackets in the form for a single command only |
+| 3653 | Take the colors out in `confirm` alone |
 | 3769 | Show the full length once the bar is finished, as the percentage does |
 
 ## Names
@@ -90,15 +92,19 @@ For each task that lost a test and has others left, the most obvious incomplete 
 `recipes/partial-fixes/`. The task only stays if the remaining tests turn that down. 3781 and 3858
 count too: their files for type checkers are not run.
 
-| Pull request | The incomplete fix | Remaining tests |
-|---|---|---|
-| 3225 | Don't call a default that is a class; other callables still are, and a class given as the default no longer is | Fail, as they should |
-| 3434 | Print the program name but leave a space after it | Fail, as they should |
-| 3507 | Put the brackets always, also where a command is needed | Fail, as they should |
-| 3637 | Print a script for PowerShell, but no completions | Pass: the task is dropped |
-| 3781 | Allow a path in the type of the argument only | Fail, as they should |
-| 3818 | Guard only the message `Aborted!` | Fail, as they should |
-| 3858 | Let `click.Path` take a type argument, but don't derive it from `path_type` | Pass: the task is dropped |
+| Pull request | The incomplete fix | Fixed tests that fail | Kept-working tests that fail | Task |
+|---|---|---|---|---|
+| 3225 | Don't call a default that is a class; other callables still are, and a class given as the default no longer is | 0 of 5 | 6 of 577 | stays |
+| 3434 | Print the program name but leave a space after it | 6 of 6 | 0 of 28 | stays |
+| 3507 | Put the brackets always, also where a command is needed | 0 of 1 | 1 of 187 | stays |
+| 3637 | Print a script for PowerShell, but no completions | 0 of 54 | 0 of 0 | dropped |
+| 3653 | Always take the colors out in `confirm`, also when they are wanted | 0 of 1 | 1 of 219 | stays |
+| 3781 | Allow a path in the type of the argument only | 1 of 1 | 0 of 258 | stays |
+| 3818 | Guard only the message `Aborted!` | 1 of 3 | 0 of 2 | stays |
+| 3858 | Let `click.Path` take a type argument, but don't derive it from `path_type` | 0 of 1 | 0 of 8 | dropped |
+
+In 3225, 3507 and 3653 only tests that passed before turn the incomplete fix down: it does what the issue
+asks and breaks something else. The fixed tests of these three do not tell it from the whole fix.
 
 ## Hints in the issue text
 

@@ -204,6 +204,9 @@ set_aside:
       Wants one certain output format for PowerShell, which is told nowhere.
     "tests.test_shell_completion::test_powershell_format_completion_escapes_help": >-
       Wants line breaks turned into spaces and `_` for no help, which is told nowhere.
+  3653:
+    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[prompt-no-color]": >-
+      Wants `prompt()` changed as well; the issue is about `confirm()` alone.
   3678:
     "tests.test_basic::test_param_named_help[argument]": >-
       Wants the help option to be stored as `_click_default_help`, a name that is told nowhere.

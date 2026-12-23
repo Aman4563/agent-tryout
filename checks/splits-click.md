@@ -25,6 +25,9 @@ describe the fix. The agent's workspace is an archive of the base commit in a re
 commit. Compared line by line, the base commits hold none of the lines (over 12 characters) that the pull requests add
 to these files, apart from 12 general ones such as `@click.command()` that the old files have anyway.
 
+The same two readers also judged whether the hidden tests ask for more than was told, and which issues
+give the fix away: see [fairness-click.md](fairness-click.md).
+
 | Pull request | Code | Of these neither, to the second reader | Test |
 |---|---|---|---|
 | [3126](https://github.com/pallets/click/pull/3126) | `.gitignore`, `CHANGES.rst`, `src/click/shell_completion.py` | `.gitignore`, `CHANGES.rst` | `tests/test_shell_completion.py` |

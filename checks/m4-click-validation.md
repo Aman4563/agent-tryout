@@ -57,7 +57,7 @@ issue contradicts, or one particular way to build the fix. Doubt counts as unfai
   each, so that results can also be told with them counted.
 - If no fixed test is left, the task is dropped as `tests_beyond_statement`.
 - If some are left, or a test file for type checkers is not run, the rest must still tell a whole fix from half of one: the most obvious incomplete fix,
-  in `recipes/partial-fixes/`, must not resolve the task. If it does, the task is dropped as
+  in `recipes/partial-fixes/`, must not resolve the task. Tests that passed before count here too. If it does, the task is dropped as
   `tests_do_not_pin_fix`.
 - A task whose issue contains a working fix is dropped as `issue_contains_fix`. One whose issue only
   points at the line stays, with a label.
@@ -87,7 +87,7 @@ one-line faults put into the fix. "None" means that the fix has no line that suc
 | [3507](https://github.com/pallets/click/pull/3507) | valid | 1 | 187 | 1 | 0 | none | turned down | no fault to try |
 | [3637](https://github.com/pallets/click/pull/3637) | dropped: `tests_do_not_pin_fix` | 54 | 0 | 4 | 0 | 0 of 3 | resolves |  |
 | [3642](https://github.com/pallets/click/pull/3642) | valid | 1 | 42 | 0 | 0 | 0 of 3 |  | weak tests, hint |
-| [3653](https://github.com/pallets/click/pull/3653) | valid | 2 | 219 | 0 | 0 | none |  | no fault to try |
+| [3653](https://github.com/pallets/click/pull/3653) | valid | 1 | 219 | 1 | 0 | none | turned down | no fault to try |
 | [3678](https://github.com/pallets/click/pull/3678) | dropped: `tests_beyond_statement` | 0 | 766 | 10 | 0 |  |  |  |
 | [3704](https://github.com/pallets/click/pull/3704) | dropped: `tests_beyond_statement` | 0 | 333 | 1 | 0 |  |  |  |
 | [3769](https://github.com/pallets/click/pull/3769) | dropped: `tests_beyond_statement` | 0 | 231 | 6 | 0 |  |  |  |
@@ -98,7 +98,7 @@ one-line faults put into the fix. "None" means that the fix has no line that suc
 | [3929](https://github.com/pallets/click/pull/3929) | dropped: `no_f2p` | 0 | 0 | 0 | 0 |  |  |  |
 
 How strict the tests are is less sure for some tasks: 3642 is marked weak, because its one test only
-looks for a warning, and in 5 tasks there was no fault to try. In 3482, 3507, 3642 and 3781 a single
-fixed test decides.
+looks for a warning, and in 5 tasks there was no fault to try. In 3482, 3507, 3642, 3653 and
+3781 a single fixed test decides.
 
 A dropped task is kept here as its `validation.json` alone, without the issue text and the patches.

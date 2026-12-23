@@ -3,8 +3,7 @@
   "task_id": "click-3653",
   "image_digest": "sha256:988c88844bf92a587f07a38e943ee891e1d39fbf88573b5841ab8b580f8bc4f8",
   "f2p": [
-    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[confirm-no-color]",
-    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[prompt-no-color]"
+    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[confirm-no-color]"
   ],
   "p2p": [
     "tests.test_termui::test_choices_list_in_prompt",
@@ -228,7 +227,7 @@
     "tests.test_termui::test_string_show_default_in_prompt[unicode]"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.4,
+  "suite_seconds": 1.3,
   "gold_resolves": true,
   "empty_resolves": false,
   "profile_ok": true,
@@ -236,12 +235,18 @@
   "status": "valid",
   "drop_reason": null,
   "drop_detail": null,
-  "set_aside": [],
-  "partial_resolves": null,
+  "set_aside": [
+    {
+      "test": "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[prompt-no-color]",
+      "group": "f2p",
+      "reason": "Wants `prompt()` changed as well; the issue is about `confirm()` alone."
+    }
+  ],
+  "partial_resolves": false,
   "tests": [
     "tests/test_termui.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "8eb1fd6954cd6f9e3fa5cc3d81ea7d003affd4ac8c51b6f025981c46ffdd5d9d"
+  "inputs": "be3e13d11f474023eae1b3b023dd5d26d6b969367cfd172f506d407907c22448"
 }
