@@ -16,3 +16,5 @@ __pycache__/
 .hypothesis/
 # Local agent workspace notes
 .superpowers/
+# How long a validation took on this machine
+tasks/*/*/timing.json
