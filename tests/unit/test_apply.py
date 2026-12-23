@@ -265,6 +265,14 @@ def test_a_marker_file_at_the_root_hides_nothing(tmp_path: Path) -> None:
     assert grade(tmp_path, final).filtered.paths("runner") == ["conftest.py"]
 
 
+def test_attributes_change_nothing_in_the_trees(tmp_path: Path) -> None:
+    text = "* text eol=crlf working-tree-encoding=UTF-16\n*.py -diff\n"
+    base = {**BASE, ".gitattributes": text, "src/click/a.py": "x = 1\r\n"}
+    final = {**base, "src/click/a.py": "x = 2\r\n"}
+    graded = grade(tmp_path, final, base)
+    assert graded.tree == graded.final and "-x = 1\r\n+x = 2\r\n" in graded.filtered.kept
+
+
 def test_an_empty_diff(tmp_path: Path) -> None:
     graded = grade(tmp_path, BASE)
     assert (graded.filtered.kept, graded.filtered.changes) == ("", [])

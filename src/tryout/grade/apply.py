@@ -92,6 +92,10 @@ def parents(path: str) -> list[str]:
     return found
 
 
+def under(path: str, roots: Iterable[str]) -> bool:
+    return any(path.startswith(root.rstrip("/") + "/") for root in roots)
+
+
 class Trees:
     """git trees in a repository of their own inside ``folder``, without files on the disk."""
 
@@ -255,9 +259,11 @@ def filter_diff(
             roles[path] = "test"
 
     kept = trees.replaced(base, {p: new.get(p) for p in changed if roles[p] == "code"})
+    # The program first: no number of other files may keep it from being read.
+    first = sorted(changed, key=lambda path: (not under(path, recipe.source_roots), path))
     unread = {
         path
-        for number, path in enumerate(changed)
+        for number, path in enumerate(first)
         if roles[path] == "leftover"
         or number >= MAX_READ_FILES
         or any(side.size > MAX_READ_BYTES for side in (old.get(path), new.get(path)) if side)
