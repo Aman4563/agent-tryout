@@ -54,6 +54,10 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 - **Sandbox.** An agent's container has a read-only system, no capabilities, limits on memory,
   processors and processes, and one way out: a proxy that lets through named hosts only. A scripted
   stand-in for an agent runs through all of it in CI.
+- **Statistics.** Solve rates, cost per solved run and task-by-task comparisons, with intervals. In a
+  simulation the usual bootstrap interval held the true rate in as few as 49% of cases with 7 tasks,
+  not 95%, so a wider one is there too. Two agents are never told apart on fewer than 6 tasks with a
+  winner. [Simulation](checks/m8-interval-coverage.md)
 - **Secrets.** What a run leaves behind is cleared of credentials and account details and then
   scanned, before it is kept.
 
