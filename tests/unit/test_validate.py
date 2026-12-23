@@ -491,6 +491,16 @@ def test_a_result_is_old_once_anything_it_rests_on_changes(
     assert validate.refresh(ID)[1] is True
 
 
+def test_the_inputs_cover_both_patches(bench: Bench) -> None:
+    # Read directly: writing other patches also removes the result, which would hide a gap here.
+    task = factories.task()
+    seen = set()
+    for code, test in ((CODE, TEST), (CODE + "\n", TEST), (CODE, TEST + "\n")):
+        store.write_task(task, code, test)
+        seen.add(validate._inputs(validate._bench(ID)))
+    assert len(seen) == 3
+
+
 def test_a_new_hint_reaches_the_task_without_a_run(bench: Bench) -> None:
     validate.validate_task(ID)
     runs = len(bench.runs)

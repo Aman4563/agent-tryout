@@ -65,7 +65,7 @@ class Trial(Strict):
     rejected_by_f2p: list[str]
     rejected_by_p2p: list[str]
     # Of all tests run, how many end otherwise than without any change. Zero is no proof that the
-    # change does nothing: a task with one new test shows only pass or fail.
+    # change does nothing: a task with one fixed test shows only pass or fail.
     changed: int
 
 
