@@ -84,8 +84,8 @@ The tests, the two readings behind the list and the ways to fix that were tried 
 
 ## Changes that are not the whole fix
 
-Two kinds are tried, and judged as an agent's answer would be: by all tests that decide, new and
-old.
+Two kinds are tried, and judged as an agent's answer would be: by all tests that decide, the
+fixed ones and those that kept working.
 
 - **An incomplete fix**, in `recipes/partial-fixes/`: after it, the issue's own complaint still
   happens for something the issue names. Every task needs one. If it passes, the tests would pay for
@@ -94,10 +94,13 @@ old.
   worked. If it passes, the task stays and is marked as having weak tests. Every suite misses some,
   and the label shows where.
 
-A change that alters only annotations, comments, docstrings or imports is refused, since no test
-here could see it. That check reads the code and does not run it, so it cannot tell that a change has
-no effect for another reason. So is a run that cannot be used: it says nothing about the tests.
-`validation.json` keeps which tests turned each change down. Results are to be shown with and
+A change that alters only annotations, comments, docstrings or imports, or only deletes files, is
+refused. The check is strict on purpose: it also refuses some changes that do have an effect, such as
+removing an import that is needed, other field types in a `NamedTuple`, a docstring that click shows
+as help, or deleting a module. It reads the code and does not run it, so it misses some changes
+without an effect: an annotation added to an existing assignment, a `cast`, code under `if False:`.
+
+A run that cannot be used is an error, since it says nothing about the tests. `validation.json` keeps which tests turned each change down. Results are to be shown with and
 without the weak tasks.
 
 ## Results
@@ -132,14 +135,26 @@ one-line faults put into the fix. "None" means that the fix has no line that suc
 | [3896](https://github.com/pallets/click/pull/3896) | dropped: `tests_beyond_statement` | 0 | 305 | 24 | 0 |  |  |  |  |
 | [3929](https://github.com/pallets/click/pull/3929) | dropped: `no_f2p` | 0 | 0 | 0 | 0 |  |  |  |  |
 
+**Not all results come from the last version of the validator.** Those of 12 dropped tasks were made by
+version 1: 3126, 3235, 3239, 3328, 3364, 3404, 3493, 3678, 3704, 3769, 3896 and 3929. A script
+converted them to the new layout, after checking that the patches, the image and the settings they rest
+on had not changed. Their tests were not run again, though their files now carry the mark of version 2.
+In all but 3493, checks that were never made now read `null` instead of `false`; in 3896 the sentence
+for the tests set aside was corrected too. The other 11 tasks were run again with version 2.
+
 "Passes" means that the tests let the change through. An empty field was not tried: most tasks were
 dropped before, and dropped tasks need no regression.
 
-**New tests and old ones.** In all 7 valid tasks at least one new or changed test turns the
-incomplete fix down, so all 7 remain if only those count. That rests on incomplete fixes chosen
-after the first runs. The changes tried first for 3225, 3507 and 3653 are now listed as regressions,
-and only tests that passed before the fix notice them. So those tests guard what already worked,
-there and in 3434 and 3482; no new test notices any of the regressions.
+**Tests that failed before the fix, and tests that passed.** "Fixed" and "kept working" say how a test
+did before the fix, not whether the pull request added it: a test can be new and pass without the
+fix. In all 7 valid tasks at least one fixed test turns the incomplete fix down, so all 7 remain if
+only fixed tests count. That rests on incomplete fixes chosen after the first runs. The changes tried
+first for 3225, 3507 and 3653 are now listed as regressions. No fixed test notices any regression;
+where one is noticed, it is by tests that passed before the fix. Some of those are new in the pull
+request: the only one in 3507 (`test_subcommand_metavar_marks_optional`), the only one in 3653
+(`test_prompt_and_confirm_ansi_respects_color[confirm-color]`), 1 of the 23 in 3434
+(`test_help_formatter_write_usage[with-args-default-prefix]`) and 2 of the 6 in 3225
+(`test_callable_flag_value_not_instantiated`).
 
 **What the incomplete fixes do not show.** In 3482, 3484, 3642 and 3653 the tests give the same
 outcomes with the incomplete fix as with no fix at all. In 3482, 3642 and 3653 a single fixed test

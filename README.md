@@ -47,8 +47,9 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 - **Validation.** `tryout validate` runs each task's hidden tests without the fix (2 runs) and
   with it (20 runs), leaves out tests that are not steady, sets aside those that ask for more than
   the issue tells, and tries an incomplete fix and small faults to see whether the tests notice. 7
-  of the 23 click tasks pass, fewer than the 10 aimed for, and 3 of the 7 have weak tests. The 7
-  are in `tasks/click/` in full; for the others only the result is kept. [Rules and
+  of the 23 click tasks pass, fewer than the 10 aimed for, and 3 of the 7 have weak tests. Four of
+  the seven incomplete fixes (3482, 3484, 3642, 3653) score the same as no fix at all, so they add
+  little. The 7 are in `tasks/click/` in full; for the others only the result is kept. [Rules and
   results](checks/m4-click-validation.md)
 - **Sandbox.** An agent's container has a read-only system, no capabilities, limits on memory,
   processors and processes, and one way out: a proxy that lets through named hosts only. A scripted

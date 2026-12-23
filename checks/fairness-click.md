@@ -106,7 +106,8 @@ tests turn it down.
 | 3818 | Guard only the message `Aborted!` | 1 of 3 | 0 of 2 | stays |
 | 3858 | Let `click.Path` take a type argument, but don't derive it from `path_type` | 0 of 1 | 0 of 8 | dropped |
 
-Each incomplete fix of a task that stays was run beside the code it changes, to see that it does something:
+Each incomplete fix of a task that stays was run beside the code it changes, to see that it does
+something:
 
 | Pull request | Better after it | Still wrong after it |
 |---|---|---|
@@ -114,7 +115,7 @@ Each incomplete fix of a task that stays was run beside the code it changes, to 
 | 3482 | `echo_via_pager(..., color=True)` under the runner | The same without `color`, the issue's example |
 | 3484 | The source of a value from the command line | The source of a default, half of the issue's example |
 | 3507 | A group that takes several commands | A plain group, the issue's example |
-| 3642 | `convert("-")` gives no warning | `convert("")`, the issue's example, still does |
+| 3642 | `convert("-")` gives no warning | `convert("")`, the issue's example, still does. `convert(b"-")`, which gave none, now does too |
 | 3653 | `confirm` where the context turns colors off | `invoke(color=False)`, the issue's example |
 | 3818 | A second Ctrl-C while `Aborted!` is printed | A second Ctrl-C while the line break before it is printed |
 
@@ -136,8 +137,8 @@ worked is not. If the tests miss it, the task stays and is marked as weak.
 issue names them, but every test that counts uses a class. In 3781 the complaint is about the
 type that a type checker sees, and no test here can see that; the same holds for 3858.
 
-The regressions of 3225, 3507 and 3653 were first taken for incomplete fixes. They are not: the complaint is gone after
-them. Each of the three then got a real one.
+The regressions of 3225, 3507 and 3653 were first taken for incomplete fixes. They are not: the complaint
+is gone after them. Each of the three then got a real one.
 
 ## Hints in the issue text
 
