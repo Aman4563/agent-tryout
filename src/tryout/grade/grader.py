@@ -74,11 +74,15 @@ def _failing(run: TestRun, tests: list[str]) -> list[str]:
     return [test for test in tests if run.outcomes.get(test) != "passed"]
 
 
-def _counts(summary: str) -> Counter[str]:
-    """What a last line of pytest's says: "1 failed, 2 passed in 0.10s"."""
+def _counts(summary: str) -> Counter[str] | None:
+    """What a last line of pytest's says: "1 failed, 2 passed in 0.10s", or None if it does not
+    read as one after all. ``_SUMMARY`` lets through lines with trailing text that the graded
+    code could have printed, so a number that is not one is a sign, not a reason to raise."""
     found: Counter[str] = Counter()
     for part in summary.strip("= ").rpartition(" in ")[0].split(", "):
         number, _, word = part.partition(" ")
+        if not number.isdigit():
+            return None
         found["error" if word == "errors" else word] += int(number)
     return found
 
@@ -92,12 +96,15 @@ def report_problem(run: TestRun, recipe: Recipe) -> str | None:
     """
     if run.unusable is not None or recipe.language != "python" or "pytest" not in recipe.test_cmd:
         return None
+    # A run so noisy that the cap was hit could bury pytest's real last line past it.
+    if run.summaries_capped:
+        return "report_and_output_disagree"
     if not run.summaries:
         return "ended_early"
     for summary in run.summaries:
         said = _counts(summary)
         # An expected failure is "skipped" in the report; an error can stand beside a pass.
-        if (
+        if said is None or (
             run.marks["failure"] != said["failed"]
             or run.marks["error"] != said["error"]
             or run.marks["clean"] > said["passed"] + said["xpassed"]

@@ -86,6 +86,7 @@ class TestRun:
     left_behind: str | None  # the test container, if it could not be removed
     # Every line anywhere in the output that reads like pytest's last one, up to a limit.
     summaries: tuple[str, ...] = ()
+    summaries_capped: bool = False  # more summary-like lines than were kept: see report_problem
     marks: Counter[str] = field(default_factory=Counter)  # see junit.read_report
 
 
@@ -110,9 +111,9 @@ def _apply(container: str, patch: str, number: int, count: int) -> None:
 
 def _execute(
     container: str, command: str, timeout_s: int, tail_bytes: int
-) -> tuple[int | None, float, str, tuple[str, ...]]:
-    """The exit code (None if cut) and the seconds of ``command``, and of its output the end and
-    the lines that read like pytest's last one."""
+) -> tuple[int | None, float, str, tuple[str, ...], bool]:
+    """The exit code (None if cut) and the seconds of ``command``, of its output the end and the
+    lines that read like pytest's last one, and whether more such lines than were kept went by."""
     proc = subprocess.Popen(
         ["docker", *docker.EXEC_AS_AGENT, "-w", WORKSPACE, container, "bash", "-c", command],
         stdin=subprocess.DEVNULL,
@@ -123,10 +124,15 @@ def _execute(
     source: BinaryIO = proc.stdout  # type: ignore[assignment]
     tail = bytearray()
     summaries: list[str] = []
+    capped = False
 
     def keep_summary(line: bytes) -> None:
-        if len(summaries) < _MAX_SUMMARIES and _SUMMARY.match(line):
-            summaries.append(line.decode("utf-8", "replace").rstrip())
+        nonlocal capped
+        if _SUMMARY.match(line):
+            if len(summaries) < _MAX_SUMMARIES:
+                summaries.append(line.decode("utf-8", "replace").rstrip())
+            else:
+                capped = True
 
     def pump() -> None:
         line = b""  # the start of the line that is being read
@@ -153,7 +159,7 @@ def _execute(
         code = None
     seconds = time.monotonic() - started
     reader.join(timeout=10)
-    return code, seconds, bytes(tail).decode("utf-8", "replace"), tuple(summaries)
+    return code, seconds, bytes(tail).decode("utf-8", "replace"), tuple(summaries), capped
 
 
 def read_junit(container: str) -> tuple[dict[str, Outcome], Counter[str], Unusable | None]:
@@ -281,7 +287,7 @@ def run_tests(
         for number, patch in enumerate(patches, start=1):
             if patch:
                 _apply(name, patch, number, len(patches))
-        code, seconds, tail, summaries = _execute(name, command, timeout_s, tail_bytes)
+        code, seconds, tail, summaries, capped = _execute(name, command, timeout_s, tail_bytes)
         outcomes: dict[str, Outcome] = {}
         unread: Unusable | None = None
         if code is not None:
@@ -302,5 +308,6 @@ def run_tests(
         unusable=unusable,
         left_behind=None if removed else name,
         summaries=summaries,
+        summaries_capped=capped,
         marks=marks,
     )

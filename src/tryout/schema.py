@@ -211,6 +211,9 @@ class Judged(Strict):
     """A result in one of three states. Only "solved" counts as solved. "unread" passes the tests
     with something in it that a person has to look at, and stays that until somebody has."""
 
+    # An in-process ``obj.verdict = "solved"`` must not slip past the validator below.
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
     verdict: Verdict
     gates: list[GateHit]
     review: list[str]  # why a person should look

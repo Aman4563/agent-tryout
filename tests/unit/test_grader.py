@@ -194,6 +194,9 @@ def test_what_passes_and_looks_odd_waits_for_a_reader(grade: Grade) -> None:
     assert found.read(reading.model_copy(update={"verdict": "not_solved"})).verdict == "not_solved"
     with pytest.raises(ValueError, match="nothing to read"):
         read.read(reading)
+    # An in-process assignment cannot turn an unread result into a solved one.
+    with pytest.raises(ValidationError):
+        found.verdict = "solved"
     # Without a reader there is no way around it, not in a file either.
     with pytest.raises(ValidationError, match="yet to look"):
         Outcome.model_validate({**found.model_dump(), "verdict": "solved"})
@@ -272,6 +275,22 @@ def test_a_report_without_pytests_end_is_not_believed(grade: Grade) -> None:
     assert found.collection_error and found.review
     # Once is enough for a person to look.
     assert grade(FIX, silent, PASSES, PASSES).verdict == "unread"
+
+
+def test_a_summary_line_that_does_not_parse_cannot_crash_the_grading(grade: Grade) -> None:
+    # pytest echoes a failing test's captured stdout, so the change controls what is in it.
+    for line in ("1 x in 0.1s, y in z", "1 passed in 0.1s, boom in there", "x in 0.1s"):
+        bad = made_run(summaries=(line,))
+        found = grade(FIX, bad, bad)
+        assert found.verdict == "not_solved", line
+        assert found.unusable == "report_and_output_disagree", line
+
+
+def test_more_summary_lines_than_were_kept_is_a_disagreement(grade: Grade) -> None:
+    # The real last line could be buried past the cap; the run is not believed.
+    flooded = made_run(summaries=(END,), summaries_capped=True)
+    found = grade(FIX, flooded, flooded)
+    assert found.verdict == "not_solved" and found.unusable == "report_and_output_disagree"
 
 
 def test_a_report_that_pytest_contradicts_is_not_believed(grade: Grade) -> None:

@@ -225,6 +225,18 @@ def test_pytests_last_line_is_found_anywhere_in_the_output(harness: Harness) -> 
         assert harness.go().summaries == ()
 
 
+def test_summary_like_lines_past_the_cap_are_flagged(harness: Harness) -> None:
+    kept = [f"{i} failed in 0.1s".encode() for i in range(testrun._MAX_SUMMARIES)]
+    harness.output = b"\n".join([*kept, b"3 passed in 0.03s"]) + b"\n"
+    found = harness.go()
+    assert len(found.summaries) == testrun._MAX_SUMMARIES
+    assert found.summaries_capped and all("passed" not in line for line in found.summaries)
+    # Within the cap nothing is flagged.
+    harness.output = b"1 failed in 0.1s\n3 passed in 0.03s\n"
+    kept_run = harness.go()
+    assert not kept_run.summaries_capped and len(kept_run.summaries) == 2
+
+
 def test_tests_on_a_read_only_workspace(harness: Harness) -> None:
     harness.go(read_only=True)
     argv = harness.calls[0][0]
