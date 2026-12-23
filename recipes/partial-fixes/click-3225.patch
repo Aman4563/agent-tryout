@@ -1,0 +1,28 @@
+diff --git a/src/click/core.py b/src/click/core.py
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -2286,7 +2286,15 @@
+         ):
+             value = self.default
+ 
+-        if call and callable(value):
++        if (
++            call
++            and callable(value)
++            and not (
++                isinstance(value, type)
++                and value is self.default
++                and getattr(self, "_default_is_flag_value", False)
++            )
++        ):
+             value = value()
+ 
+         return value
+@@ -2827,6 +2835,7 @@
+         # https://github.com/pallets/click/pull/3030/commits/06847da
+         if self.default is True and self.flag_value is not UNSET:
+             self.default = self.flag_value
++            self._default_is_flag_value = True
+ 
+         # Set the default flag_value if it is not set.
+         if self.flag_value is UNSET:

@@ -1,14 +1,16 @@
-diff --git a/src/click/formatting.py b/src/click/formatting.py
---- a/src/click/formatting.py
-+++ b/src/click/formatting.py
-@@ -164,7 +164,9 @@
-         usage_prefix = f"{prefix:>{self.current_indent}}{prog} "
-         text_width = self.width - self.current_indent
+diff --git a/src/click/core.py b/src/click/core.py
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -1083,7 +1083,11 @@
+         This is a low-level method called by :meth:`get_usage`.
+         """
+         pieces = self.collect_usage_pieces(ctx)
+-        formatter.write_usage(ctx.command_path, " ".join(pieces))
++        args = " ".join(pieces)
++        if args:
++            formatter.write_usage(ctx.command_path, args)
++        else:
++            formatter.write(_("Usage:") + f" {ctx.command_path}\n")
  
--        if text_width >= (term_len(usage_prefix) + 20):
-+        if not args:
-+            self.write(usage_prefix)
-+        elif text_width >= (term_len(usage_prefix) + 20):
-             # The arguments will fit to the right of the prefix.
-             indent = " " * term_len(usage_prefix)
-             self.write(
+     def collect_usage_pieces(self, ctx: Context) -> list[str]:
+         """Returns all the pieces that go into the usage line and returns

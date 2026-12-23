@@ -196,8 +196,6 @@ set_aside:
     "tests.test_commands::test_subcommand_metavar_marks_optional[True-True-[COMMAND1] [ARGS]... [COMMAND2 [ARGS]...]...]": >-
       Wants one certain form for chained commands; the issue shows the form for a single command only.
   3637:
-    "tests.test_shell_completion::test_fish_format_completion_escapes_help": >-
-      Wants line breaks turned into spaces and `_` for no help, which is told nowhere.
     "tests.test_shell_completion::test_full_complete[powershell-env7-plain\\na\\n_\\nplain\\nb\\nbee\\n]": >-
       Wants one certain output format for PowerShell, which is told nowhere.
     "tests.test_shell_completion::test_full_complete[powershell-env8-plain\\nb\\nbee\\n]": >-
@@ -253,50 +251,50 @@ set_aside:
       Wants a late interrupt to reach the caller as it is; turning it into `Abort` is as good an answer to the issue.
   3896:
     "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[color-confirm]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[color-prompt]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-color-confirm]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-color-prompt]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-no-color-confirm]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-no-color-prompt]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[no-color-confirm]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[no-color-prompt]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_termui::test_tempfile_pager_handles_ansi[context preserves ansi]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_termui::test_tempfile_pager_handles_ansi[preserve ansi]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_termui::test_tempfile_pager_handles_ansi[strip ansi]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_color[False-None-None-False]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_color[False-context_settings2-None-False]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_color[False-context_settings4-None-False]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_color[False-context_settings6-True-True]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_color[False-context_settings8-False-False]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_color[True-None-None-True]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_color[True-context_settings3-None-True]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_color[True-context_settings5-None-True]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_color[True-context_settings7-True-True]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_color[True-context_settings9-False-False]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_duplicates_extra": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_override_command[100]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
     "tests.test_testing::test_context_settings_override_command[None]": >-
-      Passes `context_settings` to `invoke()`, a parameter name that is told nowhere.
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.

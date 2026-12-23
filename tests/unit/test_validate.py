@@ -500,6 +500,14 @@ def test_a_new_hint_reaches_the_task_without_a_run(bench: Bench) -> None:
     assert (labels.hint, labels.weak_tests, len(bench.runs)) == ("Names the line.", False, runs)
 
 
+def test_a_result_in_an_older_layout_is_made_again(bench: Bench) -> None:
+    validate.validate_task(ID)
+    path = store.task_dir(ID) / "validation.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "suite_seconds": 1.0}))
+    result, ran_tests = validate.refresh(ID)
+    assert ran_tests and result == store.read_validation(ID)
+
+
 def test_the_time_is_not_in_the_hashed_files(bench: Bench) -> None:
     validate.validate_task(ID)
     assert b"seconds" not in (store.task_dir(ID) / "validation.json").read_bytes()

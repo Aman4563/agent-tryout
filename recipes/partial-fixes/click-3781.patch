@@ -9,21 +9,12 @@ diff --git a/src/click/termui.py b/src/click/termui.py
  import re
  import sys
  import typing as t
-@@ -837,7 +838,7 @@
-     env: cabc.Mapping[str, str] | None = None,
-     require_save: bool = True,
-     extension: str = ".txt",
--    filename: str | cabc.Iterable[str] | None = None,
-+    filename: str | os.PathLike[str] | cabc.Iterable[str] | None = None,
- ) -> None: ...
+@@ -892,7 +893,7 @@
+     if filename is None:
+         return ed.edit(text)
  
+-    if isinstance(filename, str):
++    if isinstance(filename, (str, os.PathLike)):
+         filename = (filename,)
  
-@@ -847,7 +848,7 @@
-     env: cabc.Mapping[str, str] | None = None,
-     require_save: bool = True,
-     extension: str = ".txt",
--    filename: str | cabc.Iterable[str] | None = None,
-+    filename: str | os.PathLike[str] | cabc.Iterable[str] | None = None,
- ) -> str | bytes | bytearray | None:
-     r"""Edits the given text in the defined editor.  If an editor is given
-     (should be the full path to the executable but the regular operating
+     ed.edit_files(filenames=filename)

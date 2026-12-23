@@ -107,10 +107,10 @@ def test_a_file_that_needs_the_fix_to_load(toy_task: str) -> None:
 
 
 def test_containers_that_differ_are_noticed(toy_task: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Both runs pass; only the agent's user gets another name for the test."""
+    """Both runs pass; only where there is a proxy does the test get another name."""
     assert validate.profile_check(toy_task) is True
     renamed = toy_recipe(
-        '; code=$?; [ "$(id -u)" != 1000 ] || sed -i s/test_mul/test_other/ {junit}; exit $code'
+        '; code=$?; [ -z "$HTTPS_PROXY" ] || sed -i s/test_mul/test_other/ {junit}; exit $code'
     )
     monkeypatch.setattr(validate, "load_recipe", lambda slug: renamed)
     assert validate.profile_check(toy_task) is False
@@ -121,7 +121,8 @@ def test_a_change_that_only_annotates_is_refused(toy_task: str) -> None:
     to_try(
         "partial-fixes",
         "diff --git a/toy/calc.py b/toy/calc.py\n--- a/toy/calc.py\n+++ b/toy/calc.py\n"
-        "@@ -4 +4 @@\n-def add(a: int, b: int) -> int:\n+def add(a: float, b: int) -> int:\n",
+        "@@ -3,4 +3,4 @@\n \n-def add(a: int, b: int) -> int:\n+def add(a: float, b: int) -> int:\n"
+        '     """Return the sum of a and b."""\n     return a - b\n',
     )
     with pytest.raises(ValueError, match="does nothing"):
         validate.validate_task(toy_task)

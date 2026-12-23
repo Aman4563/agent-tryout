@@ -1,0 +1,30 @@
+diff --git a/src/click/_termui_impl.py b/src/click/_termui_impl.py
+--- a/src/click/_termui_impl.py
++++ b/src/click/_termui_impl.py
+@@ -606,6 +606,17 @@
+         os.unlink(f.name)
+ 
+ 
++class _SkipClose:
++    def __init__(self, stream: t.TextIO) -> None:
++        self.stream = stream
++
++    def __getattr__(self, name: str) -> t.Any:
++        return getattr(self.stream, name)
++
++    def close(self) -> None:
++        pass
++
++
+ @contextlib.contextmanager
+ def _nullpager(
+     stream: t.TextIO, color: bool | None = None
+@@ -614,7 +625,7 @@
+     encoding = get_best_encoding(stream)
+     if color is None:
+         color = False
+-    yield stream, encoding, color
++    yield _SkipClose(stream), encoding, color  # type: ignore[misc]
+ 
+ 
+ class Editor:

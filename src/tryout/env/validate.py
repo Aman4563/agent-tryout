@@ -572,7 +572,10 @@ def refresh(task_id: str, again: bool = False) -> tuple[Validation, bool]:
     bench = _bench(task_id)
     path = store.task_dir(task_id) / "validation.json"
     if not again and path.is_file():
-        old = store.read_validation(task_id)
+        try:
+            old = store.read_validation(task_id)
+        except ValueError:  # written by an older version, in another layout
+            return _validate(bench), True
         # One that a person dropped may lack the incomplete fix that a valid one needs.
         kept = bench.task.pr not in bench.recipe.dropped_by_review
         untried = old.drop_detail is not None and kept and old.incomplete_fix is None

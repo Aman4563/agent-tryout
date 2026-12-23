@@ -1,0 +1,12 @@
+diff --git a/src/click/termui.py b/src/click/termui.py
+--- a/src/click/termui.py
++++ b/src/click/termui.py
+@@ -266,6 +266,8 @@
+         show_default,
+         "y/n" if default is None else ("Y/n" if default else "y/N"),
+     )
++    if resolve_color_default() is False:
++        prompt = strip_ansi(prompt)
+ 
+     while True:
+         try:
