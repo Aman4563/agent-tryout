@@ -96,7 +96,7 @@ tests turn it down.
 |---|---|---|---|---|
 | 3225 | Leave out the call only for a class that comes from `flag_value`; a function named there is still called | 0 of 5 | 0 of 577 | dropped |
 | 3434 | Print the line for a command's own help only; `write_usage` called directly, as in the issue, still prints an empty line | 4 of 6 | 0 of 28 | stays |
-| 3482 | Keep the pager from closing the stream it is given, but not the wrapper around it that takes the colors out | 1 of 1 | 0 of 255 | stays |
+| 3482 | Leave out the wrapper that closes the stream, but only where colors are wanted | 1 of 1 | 0 of 255 | stays |
 | 3484 | Tell the callback the source early, but not for a default | 3 of 3 | 0 of 680 | stays |
 | 3507 | Mark the command as optional only in groups that take several commands | 1 of 1 | 0 of 187 | stays |
 | 3637 | Print a script for PowerShell, but no completions | 0 of 55 | 0 of 0 | dropped |
@@ -105,6 +105,18 @@ tests turn it down.
 | 3781 | Accept a path when running, but leave the type of the argument, which is the complaint, as it was | 0 of 1 | 0 of 258 | dropped |
 | 3818 | Guard only the message `Aborted!` | 1 of 3 | 0 of 2 | stays |
 | 3858 | Let `click.Path` take a type argument, but don't derive it from `path_type` | 0 of 1 | 0 of 8 | dropped |
+
+Each incomplete fix of a task that stays was run beside the code it changes, to see that it does something:
+
+| Pull request | Better after it | Still wrong after it |
+|---|---|---|
+| 3434 | The help of a command without arguments or options shows its usage | `write_usage("program")`, the issue's example |
+| 3482 | `echo_via_pager(..., color=True)` under the runner | The same without `color`, the issue's example |
+| 3484 | The source of a value from the command line | The source of a default, half of the issue's example |
+| 3507 | A group that takes several commands | A plain group, the issue's example |
+| 3642 | `convert("-")` gives no warning | `convert("")`, the issue's example, still does |
+| 3653 | `confirm` where the context turns colors off | `invoke(color=False)`, the issue's example |
+| 3818 | A second Ctrl-C while `Aborted!` is printed | A second Ctrl-C while the line break before it is printed |
 
 After a **regression**, from `recipes/regressions/`, the complaint is gone but something else that
 worked is not. If the tests miss it, the task stays and is marked as weak.

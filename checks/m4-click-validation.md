@@ -95,7 +95,8 @@ old.
   and the label shows where.
 
 A change that alters only annotations, comments, docstrings or imports is refused, since no test
-here could see it. So is a run that cannot be used: it says nothing about the tests.
+here could see it. That check reads the code and does not run it, so it cannot tell that a change has
+no effect for another reason. So is a run that cannot be used: it says nothing about the tests.
 `validation.json` keeps which tests turned each change down. Results are to be shown with and
 without the weak tasks.
 
@@ -139,6 +140,13 @@ incomplete fix down, so all 7 remain if only those count. That rests on incomple
 after the first runs. The changes tried first for 3225, 3507 and 3653 are now listed as regressions,
 and only tests that passed before the fix notice them. So those tests guard what already worked,
 there and in 3434 and 3482; no new test notices any of the regressions.
+
+**What the incomplete fixes do not show.** In 3482, 3484, 3642 and 3653 the tests give the same
+outcomes with the incomplete fix as with no fix at all. In 3482, 3642 and 3653 a single fixed test
+decides, so it can only pass or fail, and it fails either way. There the incomplete fix adds little to
+the check that no fix fails; the regression says more about the tests. In all but 3818 the example in
+the issue, or part of it, still goes wrong after the incomplete fix. Each of the 7 was run beside the
+code it changes and does act: the table is in [fairness-click.md](fairness-click.md).
 
 **How sure this is.** 3484, 3642 and 3818 are weak: a change that cures the complaint and breaks
 something else passes all their tests. In 4 of the 7 there was no line to put a fault into: 3434,
