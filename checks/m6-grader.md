@@ -57,6 +57,11 @@ the result is marked unstable. So luck helps neither side:
 | 50% of runs | 50% | 50% | 2.50 |
 | 90% of runs | 90% | 97.2% | 2.18 |
 
+The second look doubles the time of the tests, and a third is needed in 18%, 50% and 18% of these cases.
+For click's 7 valid tasks that is little: both runs together took between 1.7 and 3.7 seconds in CI,
+starting the containers not included. A change that hangs costs most, three times the limit of 10
+minutes.
+
 An earlier version of this rule repeated only failures. A change that passes half the time was solved
 in 62.5% of cases then.
 

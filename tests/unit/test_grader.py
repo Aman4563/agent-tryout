@@ -346,6 +346,12 @@ def test_real_reports_agree_with_what_pytest_prints(tmp_path: Path) -> None:
                 assert report_problem(run, SETTINGS) == "report_and_output_disagree"
 
 
+@pytest.mark.parametrize("word", ["failed", "error"])
+def test_a_case_that_is_gone_from_the_report_is_missed(word: str) -> None:
+    run = made_run(summaries=(f"== 1 {word}, 2 passed in 0.10s ==",), marks=Counter(clean=2))
+    assert report_problem(run, SETTINGS) == "report_and_output_disagree"
+
+
 def test_only_pytest_is_asked_for_its_last_line() -> None:
     other = SETTINGS.model_copy(update={"language": "typescript"})
     assert report_problem(made_run(summaries=()), other) is None
