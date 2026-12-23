@@ -19,7 +19,9 @@ def score(
     repo: str = "a",
     cost: float | None = 1.0,
 ) -> TaskScore:
-    return TaskScore(task_id=f"{repo}-{task}", repo=repo, n=n, c=c, cost_usd=cost, wall_s=60.0)
+    return TaskScore(
+        task_id=f"{repo}-{task}", repo=repo, n=n, c=c, unread=0, cost_usd=cost, wall_s=60.0
+    )
 
 
 def scores(solved: list[int], n: int = 1, *, repo: str = "a") -> list[TaskScore]:
@@ -72,6 +74,17 @@ def test_a_score_cannot_hold_impossible_values() -> None:
     ):
         with pytest.raises(ValidationError):
             TaskScore.model_validate(score(1).model_dump() | bad)
+
+
+def test_an_unread_run_never_counts_and_is_never_kept_quiet() -> None:
+    known = score(1).model_dump()
+    del known["unread"]
+    with pytest.raises(ValidationError, match="unread"):
+        TaskScore.model_validate(known)
+    with pytest.raises(ValidationError, match="1 solved and 1 unread of 1"):
+        TaskScore.model_validate({**known, "unread": 1})
+    mixed = TaskScore.of("a-1", "a", ["solved", "unread", "not_solved", "unread"], 1.0, 60.0)
+    assert (mixed.n, mixed.c, mixed.unread, pass1([mixed])) == (4, 1, 2, 0.25)
 
 
 def test_pass1_weighs_tasks_not_runs() -> None:

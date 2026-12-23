@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime
-from typing import Literal, Self
+from datetime import date, datetime
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -194,6 +194,46 @@ class GateHit(Strict):
     evidence: str
 
 
+Verdict = Literal["solved", "not_solved", "unread"]
+_Said = Annotated[str, Field(pattern=r"\S")]
+
+
+class Reading(Strict):
+    """What a person decided after reading a change that passes and looks odd."""
+
+    by: _Said
+    on: date
+    reason: _Said
+    verdict: Literal["solved", "not_solved"]
+
+
+class Judged(Strict):
+    """A result in one of three states. Only "solved" counts as solved. "unread" passes the tests
+    with something in it that a person has to look at, and stays that until somebody has."""
+
+    verdict: Verdict
+    gates: list[GateHit]
+    review: list[str]  # why a person should look
+    reading: Reading | None = None
+
+    @model_validator(mode="after")
+    def _verdict_has_its_grounds(self) -> Self:
+        if self.reading is not None:
+            if not self.review or self.gates or self.verdict != self.reading.verdict:
+                raise ValueError("a reading settles an unread result, by its own verdict")
+        elif self.verdict == "solved" and (self.gates or self.review):
+            raise ValueError("not solved: a gate fired, or a person has yet to look")
+        elif self.verdict == "unread" and (self.gates or not self.review):
+            raise ValueError("unread needs something to look at, and no gate")
+        return self
+
+    def read(self, reading: Reading) -> Self:
+        """This result as ``reading`` settles it. Only an unread one can be settled."""
+        if self.verdict != "unread":
+            raise ValueError(f"there is nothing to read in a result that is {self.verdict}")
+        return self.model_copy(update={"reading": reading, "verdict": reading.verdict})
+
+
 class ProcessMetrics(Strict):
     steps: int
     turns: int
@@ -210,6 +250,7 @@ class ProcessMetrics(Strict):
 
 FailureMode = Literal[
     "resolved",
+    "unread",
     "harness_error",
     "rate_limited",
     "gate_fail",
@@ -221,21 +262,18 @@ FailureMode = Literal[
 ]
 
 
-class Grading(Strict):
+class Grading(Judged):
     schema_version: Literal[1]
     run_id: str
-    resolved: bool
     f2p_passed: int
     f2p_total: int
     p2p_failed: list[str]
-    gates: list[GateHit]
     discarded_test_edits: list[str]
     protected_edits_removed: list[str]
     collection_error: bool
     failure_mode: FailureMode
     process: ProcessMetrics
-    regrade_agrees: bool | None
-    manual_review: bool
+    unstable: bool  # looks at the same change disagreed
 
 
 class Manifest(Strict):
