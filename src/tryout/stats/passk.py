@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from collections.abc import Sequence
 from functools import lru_cache
 from typing import Self
@@ -60,6 +61,18 @@ def check_scores(scores: Sequence[TaskScore]) -> None:
         raise ValueError("no tasks to score")
     if empty := sorted({s.task_id for s in scores if s.n == 0}):
         raise ValueError(f"no usable runs for {', '.join(empty)}")
+
+
+def by_repo(scores: Sequence[TaskScore]) -> list[list[TaskScore]]:
+    """The tasks of each repo, in a fixed order. A task listed twice raises ``ValueError``."""
+    groups: defaultdict[str, dict[str, TaskScore]] = defaultdict(dict)
+    for score in sorted(scores, key=lambda s: (s.repo, s.task_id)):
+        if score.task_id in groups[score.repo]:
+            raise ValueError(f"{score.task_id} is listed twice")
+        groups[score.repo][score.task_id] = score
+    if not groups:
+        raise ValueError("no tasks to score")
+    return [list(group.values()) for group in groups.values()]
 
 
 def pass1(scores: Sequence[TaskScore]) -> float:

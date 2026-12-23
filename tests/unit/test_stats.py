@@ -7,7 +7,7 @@ from hypothesis import given
 from hypothesis import strategies as st
 from pydantic import ValidationError
 
-from tryout.stats.bootstrap import bootstrap
+from tryout.stats.bootstrap import bootstrap, paired
 from tryout.stats.passk import Interval, TaskScore, cost_per_resolved, pass1, pass_at_k
 
 
@@ -171,3 +171,95 @@ def test_a_task_listed_twice_is_refused() -> None:
 def test_bootstrap_refuses_impossible_settings(bad: dict[str, float]) -> None:
     with pytest.raises(ValueError, match="alpha"):
         bootstrap(scores([0, 1]), pass1, **bad)  # type: ignore[arg-type]
+
+
+def side(solved: list[int], n: int = 1, *, repo: str = "a", start: int = 0) -> dict[str, TaskScore]:
+    ids = range(start, start + len(solved))
+    return {
+        s.task_id: s
+        for s in (score(c, n, task=f"{i:03}", repo=repo) for i, c in zip(ids, solved, strict=True))
+    }
+
+
+def test_paired_identical_is_zero_and_not_distinguishable() -> None:
+    a = side([0, 1, 2, 3, 3, 1, 0], 3)
+    result = paired(a, a, resamples=200)
+    assert (result.point, result.lo, result.hi) == (0, 0, 0)
+    assert (result.wins, result.ties, result.losses, result.n_tasks) == (0, 7, 0, 7)
+    assert not result.distinguishable
+    assert result.p_value == 1.0
+    assert result.wide.lo < 0 < result.wide.hi
+
+
+def test_wins_ties_losses_counts() -> None:
+    result = paired(side([3, 1, 0, 2], 3), side([0, 1, 2, 1], 3), resamples=50)
+    assert (result.wins, result.ties, result.losses) == (2, 1, 1)
+    assert result.point == pytest.approx((1 + 0 - 2 / 3 + 1 / 3) / 4)
+
+
+def test_equal_rates_from_different_numbers_of_runs_tie() -> None:
+    result = paired(side([1, 2], 2), side([2, 4], 4), resamples=50)
+    assert (result.wins, result.ties, result.losses) == (0, 2, 0)
+
+
+def test_three_wins_of_seven_are_too_few_to_tell() -> None:
+    """The percentile interval leaves zero out, yet two equal agents do this 1 time in 4."""
+    result = paired(side([1] * 3 + [0] * 4), side([0] * 7))
+    assert result.lo > 0
+    assert result.p_value == 0.25
+    assert not result.distinguishable
+
+
+@pytest.mark.parametrize(("wins", "distinguishable"), [(5, False), (6, True)])
+def test_six_tasks_must_differ(wins: int, distinguishable: bool) -> None:
+    result = paired(side([1] * wins), side([0] * wins), resamples=50)
+    assert (result.lo, result.hi) == (1, 1)
+    assert result.distinguishable is distinguishable
+    assert paired(side([0] * wins), side([1] * wins), resamples=50).distinguishable is (
+        distinguishable
+    )
+
+
+def test_a_stricter_alpha_needs_more_tasks() -> None:
+    a, b = side([1] * 7), side([0] * 7)
+    assert paired(a, b, resamples=50).distinguishable
+    assert not paired(a, b, resamples=50, alpha=0.01).distinguishable
+
+
+def test_rounding_does_not_make_a_difference() -> None:
+    """0.6 - 0.4 and 0.2 - 0.4 do not cancel exactly in floating point."""
+    a, b = side([3, 1] * 4, 5), side([2, 2] * 4, 5)
+    result = paired(a, b, resamples=50, alpha=0.9)
+    assert result.point == pytest.approx(0)
+    assert not result.distinguishable
+
+
+def test_tasks_only_one_side_ran_are_listed() -> None:
+    a = side([1, 0, 1]) | side([0, 0], 0, start=3)
+    b = side([1, 1, 0], start=1) | side([0], 0, start=4)
+    result = paired(a, b, resamples=50)
+    assert result.n_tasks == 2
+    assert result.only_a == ["a-000"]
+    assert result.only_b == ["a-003"]
+    assert result.neither == ["a-004"]
+
+
+def test_paired_gives_each_repo_equal_weight() -> None:
+    a = side([1] * 2) | side([0] * 8, repo="b")
+    b = side([0] * 2) | side([0] * 8, repo="b")
+    assert paired(a, b, resamples=50).point == 0.5
+
+
+def test_no_shared_task_is_an_error() -> None:
+    with pytest.raises(ValueError, match="no task"):
+        paired(side([1]), side([1], start=1))
+
+
+def test_the_two_sides_must_mean_the_same_task() -> None:
+    a = {"x": score(1)}
+    with pytest.raises(ValueError, match="x"):
+        paired(a, a)
+    here, there = side([1]), side([1])
+    there["a-000"] = there["a-000"].model_copy(update={"repo": "b"})
+    with pytest.raises(ValueError, match="a-000"):
+        paired(here, there)
