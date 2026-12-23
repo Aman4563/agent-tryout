@@ -43,9 +43,7 @@ class Run(NamedTuple):
         return "".join(e.output or "" for e in self.events if e.kind == "tool_result")
 
 
-def act(
-    make_sandbox: SandboxFactory, image: str, mode: str, folder: Path
-) -> tuple[Run, AgentSandbox]:
+def act(make_sandbox: SandboxFactory, image: str, mode: str, folder: Path) -> Run:
     """The fake agent's run, recorded as the grader wants it."""
     adapter = FakeAdapter()
     box = make_sandbox(cli_path=adapter.cli_path(), cli_mount=adapter.cli_mount)
