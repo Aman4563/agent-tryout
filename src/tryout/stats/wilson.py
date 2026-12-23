@@ -43,12 +43,13 @@ def rate_interval(scores: Sequence[TaskScore], *, alpha: float = 0.05) -> Interv
     return _pool([wilson(pass1(tasks), len(tasks), alpha) for tasks in by_repo(scores)])
 
 
-def cost_interval(scores: Sequence[TaskScore], *, alpha: float = 0.05) -> Interval:
-    """Cost per solved run. After no solved run at all, ``lo`` still says what is ruled out.
+def cost_by_rate(scores: Sequence[TaskScore], *, alpha: float = 0.05) -> Interval:
+    """Cost per solved run, if the spend per run is known and only the solve rate is uncertain.
 
-    The spend per run is taken as known and only the solve rate as uncertain. Tasks with more
-    runs weigh more, in the cost as in the interval. The ends of several repos are averaged,
-    which is too wide rather than too narrow.
+    After no solved run at all, ``lo`` still says what is ruled out. The spend does vary, so at
+    high rates this alone is far too narrow: ``cost_interval`` uses it together with resampling.
+    Tasks with more runs weigh more, in the cost as in the interval. The ends of several repos
+    are averaged, which is too wide rather than too narrow.
     """
     check_scores(scores)
     parts: list[Interval] = []

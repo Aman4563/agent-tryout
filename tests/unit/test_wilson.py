@@ -1,16 +1,22 @@
 """Intervals that hold with few tasks, and the exact test of two agents."""
 
 import math
+import runpy
 from fractions import Fraction
 from itertools import product
+from pathlib import Path
 
+import numpy as np
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
 from tests.unit.test_stats import score, scores
+from tryout.stats.bootstrap import bootstrap, cost_interval
 from tryout.stats.passk import cost_per_resolved, pass1
-from tryout.stats.wilson import cost_interval, difference_interval, rate_interval, sign_flip_p
+from tryout.stats.wilson import cost_by_rate, difference_interval, rate_interval, sign_flip_p
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_the_known_wilson_values() -> None:
@@ -67,6 +73,13 @@ def test_a_cost_interval_holds_the_cost_with_uneven_runs() -> None:
     assert interval.lo < interval.point < interval.hi
 
 
+def test_a_cost_interval_also_shows_how_much_the_spend_varies() -> None:
+    data = [score(1, task=str(i), cost=10.0**i) for i in range(5)]
+    drawn, interval = bootstrap(data, cost_per_resolved), cost_interval(data)
+    assert interval.lo == drawn.lo < cost_by_rate(data).lo
+    assert interval.hi == max(drawn.hi, cost_by_rate(data).hi)
+
+
 def test_a_cost_interval_needs_every_cost() -> None:
     with pytest.raises(ValueError, match="a-unknown"):
         cost_interval([score(1), score(1, task="unknown", cost=None)])
@@ -99,3 +112,14 @@ def test_sign_flip_weighs_repos_equally() -> None:
     assert sign_flip_p([[one], [-one, -one]]) == 1.0
     assert sign_flip_p([[one], [one, one]]) == 0.25
     assert sign_flip_p([[tie], [tie, tie]]) == 1.0
+
+
+def test_the_simulated_interval_is_the_one_from_resampling() -> None:
+    script = runpy.run_path(str(ROOT / "scripts" / "interval_coverage.py"))
+    for solved in ([0, 1, 3, 2, 0, 1, 3], [1] * 7, [0] * 13 + [3]):
+        drawn = bootstrap(scores(solved, 3), pass1)
+        lo, hi = script["percentile_ends"](np.array([solved]) * (script["GRID"] // 3))
+        # Chance can move an end by one step of the grid of possible means.
+        step = 1 / (3 * len(solved)) + 1e-9
+        assert lo[0] / script["GRID"] == pytest.approx(drawn.lo, abs=step)
+        assert hi[0] / script["GRID"] == pytest.approx(drawn.hi, abs=step)

@@ -13,8 +13,8 @@ from fractions import Fraction
 import numpy as np
 
 from tryout.config import BOOTSTRAP_SEED
-from tryout.stats.passk import Interval, TaskScore, by_repo
-from tryout.stats.wilson import difference_interval, sign_flip_p
+from tryout.stats.passk import Interval, TaskScore, by_repo, cost_per_resolved
+from tryout.stats.wilson import cost_by_rate, difference_interval, sign_flip_p
 
 
 def _percentile[T](
@@ -53,6 +53,23 @@ def bootstrap(
 ) -> Interval:
     """``stat`` for each repo, averaged with equal weight, and its percentile interval."""
     return _percentile(by_repo(scores), stat, resamples=resamples, seed=seed, alpha=alpha)
+
+
+def cost_interval(
+    scores: list[TaskScore],
+    *,
+    resamples: int = 10_000,
+    seed: int = BOOTSTRAP_SEED,
+    alpha: float = 0.05,
+) -> Interval:
+    """Cost per solved run, with the wider end of two intervals on each side.
+
+    Resampling misses how little is known when few or no runs solved a task, and the interval
+    from the solve rate misses how much the spend varies.
+    """
+    drawn = bootstrap(scores, cost_per_resolved, resamples=resamples, seed=seed, alpha=alpha)
+    rate = cost_by_rate(scores, alpha=alpha)
+    return Interval(point=drawn.point, lo=min(drawn.lo, rate.lo), hi=max(drawn.hi, rate.hi))
 
 
 class Paired(Interval):
