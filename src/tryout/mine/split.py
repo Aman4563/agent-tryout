@@ -329,6 +329,35 @@ def rebuilds_merge(repo: str, base: str, merge_sha: str, split: SplitResult) -> 
     return built == _git(repo, "rev-parse", f"{merge_sha}^{{tree}}")
 
 
+def patched_texts(repo: str, base: str, patch: str, paths: list[str]) -> dict[str, str]:
+    """The text of ``paths`` once ``patch`` is applied to ``base``, from the mirror of ``repo``."""
+    _check_sha(base)
+    with tempfile.TemporaryDirectory() as tmp:
+        objects = Path(tmp) / "objects"
+        objects.mkdir()
+        scratch = {
+            "GIT_INDEX_FILE": str(Path(tmp) / "index"),
+            "GIT_OBJECT_DIRECTORY": str(objects),
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES": f'"{mirror_path(repo) / "objects"}"',
+        }
+        _git(repo, "read-tree", base, extra=scratch)
+        apply = ("apply", "--cached", "--binary", "--whitespace=nowarn")
+        _git(repo, *apply, stdin=patch.encode(), extra=scratch)
+        return {path: _git(repo, "show", f":{path}", extra=scratch).decode() for path in paths}
+
+
+def files_at(repo: str, commit: str) -> list[str]:
+    """Every path of ``commit``, sorted."""
+    _check_sha(commit)
+    listing = _git(repo, "ls-tree", "-r", "-z", "--name-only", commit)
+    return sorted(listing.decode("utf-8", "surrogateescape").split("\0")[:-1])
+
+
+def file_at(repo: str, commit: str, path: str) -> str:
+    _check_sha(commit)
+    return _git(repo, "show", f"{commit}:{path}").decode()
+
+
 def has_colliding_paths(repo: str, commit: str) -> bool:
     """True when two paths of ``commit`` are one file on a disk that ignores case."""
     _check_sha(commit)

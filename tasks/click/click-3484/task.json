@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "click-3484",
+  "repo": "pallets/click",
+  "slug": "click",
+  "pr": 3484,
+  "issue": 3458,
+  "base_sha": "4b24a6c8f6658ef89fd6db4dcaf8ee88eef75dfa",
+  "merge_sha": "d42f15b71757de791a5781fb179fd972da9169f5",
+  "merged_at": "2026-05-21T15:20:36Z",
+  "issue_created_at": "2026-05-18T15:04:52Z",
+  "first_commit_at": "2026-05-19T23:43:26Z",
+  "statement": "get_parameter_source() returns None in 8.4\n\nStarting with 8.4, get_parameter_source() returns None.\n\nRepro:\n\n```python\nimport click\n\nclass Source(click.ParamType):\n    name = \"source\"\n    def convert(self, value, param, ctx):\n        return {'value': value, 'source': ctx.get_parameter_source(param.name)}\n\n@click.command\n@click.option('--default', type=Source(), default='/tmp/file')\n@click.option('--nodefault', type=Source())\ndef main(default, nodefault):\n    print(\"default:\", default)\n    print(\"nodefault:\", nodefault)\n\nif __name__ == '__main__':\n    main()\n```\n\nOutput:\n\n```console\n$ pip install click==8.4.0 -q\n$ python source.py                  \ndefault: {'value': '/tmp/file', 'source': None}\nnodefault: None\n$ python source.py --default cli --nodefault cli\ndefault: {'value': 'cli', 'source': None}\nnodefault: {'value': 'cli', 'source': None}\n\n$ pip install click==8.3.3 -q                   \n$ python source.py                              \ndefault: {'value': '/tmp/file', 'source': <ParameterSource.DEFAULT: 5>}\nnodefault: None\n$ python source.py --default cli --nodefault cli\ndefault: {'value': 'cli', 'source': <ParameterSource.COMMANDLINE: 2>}\nnodefault: {'value': 'cli', 'source': <ParameterSource.COMMANDLINE: 2>}\n```\n\nEnvironment:\n\n- Python version: 3.14.4 (seems to happen on all versions, on both macOS and Linux)\n- Click version: 8.4.0\n",
+  "interface_names": [],
+  "src_lines": 17,
+  "files": [
+    "src/click/core.py"
+  ],
+  "labels": {
+    "ai_coauthored": false,
+    "solution_in_statement": false,
+    "weak_tests": true,
+    "interface_note": false,
+    "hint": null
+  }
+}

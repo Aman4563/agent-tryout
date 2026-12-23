@@ -1,0 +1,16 @@
+diff --git a/src/click/core.py b/src/click/core.py
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -1083,7 +1083,11 @@
+         This is a low-level method called by :meth:`get_usage`.
+         """
+         pieces = self.collect_usage_pieces(ctx)
+-        formatter.write_usage(ctx.command_path, " ".join(pieces))
++        args = " ".join(pieces)
++        if args:
++            formatter.write_usage(ctx.command_path, args)
++        else:
++            formatter.write(_("Usage:") + f" {ctx.command_path}\n")
+ 
+     def collect_usage_pieces(self, ctx: Context) -> list[str]:
+         """Returns all the pieces that go into the usage line and returns

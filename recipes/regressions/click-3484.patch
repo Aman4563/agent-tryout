@@ -1,0 +1,12 @@
+diff --git a/src/click/core.py b/src/click/core.py
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -2625,6 +2625,8 @@
+                 )
+                 echo(style(message, fg="red"), err=True)
+ 
++            ctx.set_parameter_source(self.name, source)
++
+             # Process the value through the parameter's type.
+             try:
+                 value = self.process_value(ctx, value)

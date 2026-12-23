@@ -1,0 +1,12 @@
+diff --git a/src/click/core.py b/src/click/core.py
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -1625,6 +1625,8 @@
+         if subcommand_metavar is None:
+             if chain:
+                 subcommand_metavar = "COMMAND1 [ARGS]... [COMMAND2 [ARGS]...]..."
++                if invoke_without_command:
++                    subcommand_metavar = "[COMMAND1] [ARGS]... [COMMAND2 [ARGS]...]..."
+             else:
+                 subcommand_metavar = "COMMAND [ARGS]..."
+ 

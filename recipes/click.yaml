@@ -84,3 +84,217 @@ excluded_prs:
 hinted_prs:
   3235: Comments name the replaced streams as the cause and pass the real ones to pdb as a workaround.
   3482: A comment names the exact cause, a context manager that closes sys.stdout, but not the remedy.
+  3642: The issue links the exact line, shows it in a traceback and suggests to convert the type.
+dropped_by_review:
+  3493:
+    reason: issue_contains_fix
+    detail: >-
+      The issue on GitHub has a "Suggested fix" with a working change of one line. Our text has the
+      change removed but still names the line.
+# Pass and fail on the same code, so no task counts them, whatever its own runs say.
+unsteady_tests:
+  test_echo_via_pager: >-
+    Failed in 5 of 269 runs of the unchanged suite, with cat and with less as the pager. The case
+    "Exception in generator function argument" expects that the pager wrote nothing before click
+    ends it, which is a race.
+credit:
+  license: BSD-3-Clause
+  copyright: 2014 Pallets
+  license_file: LICENSE.txt
+# Hidden tests that ask for something found in neither the issue, the old code nor the note on
+# names, by exact id. checks/fairness-click.md explains the rule.
+set_aside:
+  3126:
+    "tests.test_shell_completion::test_fish_multiline_help_complete": >-
+      Wants one field per line in the output for fish and `_` for no help; the issue only asks that help of several lines works, which the old format allows too.
+    "tests.test_shell_completion::test_full_complete[fish-env4-plain\\na\\n_\\nplain\\nb\\nbee\\n]": >-
+      Wants one field per line in the output for fish and `_` for no help; the issue only asks that help of several lines works, which the old format allows too.
+    "tests.test_shell_completion::test_full_complete[fish-env5-plain\\nb\\nbee\\n]": >-
+      Wants one field per line in the output for fish and `_` for no help; the issue only asks that help of several lines works, which the old format allows too.
+    "tests.test_shell_completion::test_full_complete[fish-env6-plain\\nb\\nbee\\n]": >-
+      Wants one field per line in the output for fish and `_` for no help; the issue only asks that help of several lines works, which the old format allows too.
+  3225:
+    "tests.test_options::test_callable_flag_value_get_default_override[opt_params0-True-Class1]": >-
+      Wants `option.default` to stay `True`, which is one way to build the fix and is told nowhere.
+    "tests.test_options::test_callable_flag_value_get_default_override[opt_params1-True-upper]": >-
+      Wants `option.default` to stay `True`, which is one way to build the fix and is told nowhere.
+  3235:
+    "tests.test_testing::test_pdb_uses_real_streams": >-
+      Wants pdb to use exactly `sys.__stdin__` and `sys.__stdout__`; the issue leaves the way open, and its workarounds use the streams from before the runner started.
+  3239:
+    "tests.test_options::test_flag_value_and_default[opt_params49-args49-True]": >-
+      Wants `default=True` taken literally with `flag_value=False`; the issue also offers an error instead, and the maintainers' comments lean to that.
+    "tests.test_termui::test_flag_value_prompt[--flag-opt_params60-args60-[Y/n]--True]": >-
+      Wants `default=True` taken literally with `flag_value=False`; the issue also offers an error instead, and the maintainers' comments lean to that.
+    "tests.test_termui::test_flag_value_prompt[--flag-opt_params61-args61-[Y/n]-y-True]": >-
+      Wants `default=True` taken literally with `flag_value=False`; the issue also offers an error instead, and the maintainers' comments lean to that.
+    "tests.test_termui::test_flag_value_prompt[--flag-opt_params62-args62-[Y/n]-n-False]": >-
+      Wants `default=True` taken literally with `flag_value=False`; the issue also offers an error instead, and the maintainers' comments lean to that.
+  3328:
+    "tests.test_options::test_string_show_default_shows_custom_string_in_prompt": >-
+      Wants the text in parentheses; the issue shows the wanted prompt without them.
+    "tests.test_termui::test_string_show_default_in_prompt[default-is-none]": >-
+      Wants the text in parentheses; the issue shows the wanted prompt without them.
+    "tests.test_termui::test_string_show_default_in_prompt[default-is-unset]": >-
+      Wants the text in parentheses; the issue shows the wanted prompt without them.
+    "tests.test_termui::test_string_show_default_in_prompt[empty-string-is-falsy]": >-
+      Wants no default shown for an empty text; the issue says nothing about an empty text.
+    "tests.test_termui::test_string_show_default_in_prompt[numeric-default]": >-
+      Wants the text in parentheses; the issue shows the wanted prompt without them.
+    "tests.test_termui::test_string_show_default_in_prompt[simple-string]": >-
+      Wants the text in parentheses; the issue shows the wanted prompt without them.
+    "tests.test_termui::test_string_show_default_in_prompt[string-with-spaces]": >-
+      Wants the text in parentheses; the issue shows the wanted prompt without them.
+    "tests.test_termui::test_string_show_default_in_prompt[unicode]": >-
+      Wants the text in parentheses; the issue shows the wanted prompt without them.
+  3364:
+    "tests.test_defaults::test_default_map_nargs[default_map0-option_kwargs0-cli_args0-expected0]": >-
+      Wants a text split at spaces; the issue does not say how to split, and the old result it shows has one item per character.
+    "tests.test_defaults::test_default_map_nargs[default_map1-option_kwargs1-cli_args1-expected1]": >-
+      Wants a text split at spaces; the issue does not say how to split, and the old result it shows has one item per character.
+  3404:
+    "tests.test_options::test_bool_flag_group_competition[3403-reproducer-no-args]": >-
+      Wants the explicit `default=True` to win; the issue reports that result as the unwanted change, and the old commit does not behave as the issue says.
+    "tests.test_options::test_bool_flag_group_competition[both-explicit-defaults-last-wins-swapped]": >-
+      Wants the later of two explicit defaults to win, which is told nowhere.
+    "tests.test_options::test_bool_flag_group_competition[both-explicit-defaults-last-wins]": >-
+      Wants the later of two explicit defaults to win, which is told nowhere.
+    "tests.test_options::test_bool_flag_group_competition[explicit-default-none-three-state]": >-
+      Wants an explicit default to win over a missing one, `None` and internal markers included, which is told nowhere.
+    "tests.test_options::test_bool_flag_group_competition[explicit-default-true-on-negative]": >-
+      Wants the explicit `default=True` to win; the issue reports that result as the unwanted change, and the old commit does not behave as the issue says.
+    "tests.test_options::test_bool_flag_group_competition[three-flags-explicit-last]": >-
+      Wants the explicit `default=True` to win; the issue reports that result as the unwanted change, and the old commit does not behave as the issue says.
+    "tests.test_options::test_bool_flag_group_competition_with_envvar[1-args0-True]": >-
+      Wants an environment variable to win over another option's default, which the issue does not mention.
+    "tests.test_options::test_flag_group_competition_envvar_prefix_and_unset_default_map[unset-default-map-falls-through-to-explicit-default]": >-
+      Wants an explicit default to win over a missing one, `None` and internal markers included, which is told nowhere.
+    "tests.test_options::test_flag_group_competition_four_flags[four-flags-two-explicit-last-wins]": >-
+      Wants the later of two explicit defaults to win, which is told nowhere.
+    "tests.test_options::test_flag_group_competition_non_boolean[both-explicit-defaults-string-last-wins]": >-
+      Wants the later of two explicit defaults to win, which is told nowhere.
+    "tests.test_options::test_flag_group_competition_non_boolean[default-true-vs-empty-string-last-wins-swapped]": >-
+      Wants the later of two explicit defaults to win, which is told nowhere.
+    "tests.test_options::test_flag_group_competition_non_boolean[default-true-vs-empty-string-last-wins]": >-
+      Wants the later of two explicit defaults to win, which is told nowhere.
+    "tests.test_options::test_flag_group_competition_non_boolean[mixed-bool-and-string-last-wins-swapped]": >-
+      Wants the later of two explicit defaults to win, which is told nowhere.
+    "tests.test_options::test_flag_group_competition_non_boolean[mixed-bool-and-string-last-wins]": >-
+      Wants the later of two explicit defaults to win, which is told nowhere.
+    "tests.test_options::test_flag_group_unset_vs_none_vs_explicit[None-Sentinel.UNSET-args5-None]": >-
+      Wants an explicit default to win over a missing one, `None` and internal markers included, which is told nowhere.
+    "tests.test_options::test_flag_group_unset_vs_none_vs_explicit[None-True-args7-None]": >-
+      Wants the later of two explicit defaults to win, which is told nowhere.
+    "tests.test_options::test_flag_group_unset_vs_none_vs_explicit[True-None-args8-True]": >-
+      Wants the later of two explicit defaults to win, which is told nowhere.
+    "tests.test_options::test_flag_group_unset_vs_none_vs_explicit[True-Sentinel.UNSET-args2-True]": >-
+      Wants an explicit default to win over a missing one, `None` and internal markers included, which is told nowhere.
+  3434:
+    "tests.test_formatting::test_help_formatter_write_usage[empty-args-long-prog]": >-
+      Wants no second line after a long program name; the issue is only about a usage line that is missing.
+  3507:
+    "tests.test_commands::test_subcommand_metavar_marks_optional[True-True-[COMMAND1] [ARGS]... [COMMAND2 [ARGS]...]...]": >-
+      Wants one certain form for chained commands; the issue shows the form for a single command only.
+  3637:
+    "tests.test_shell_completion::test_full_complete[powershell-env7-plain\\na\\n_\\nplain\\nb\\nbee\\n]": >-
+      Wants one certain output format for PowerShell, which is told nowhere.
+    "tests.test_shell_completion::test_full_complete[powershell-env8-plain\\nb\\nbee\\n]": >-
+      Wants one certain output format for PowerShell, which is told nowhere.
+    "tests.test_shell_completion::test_powershell_format_completion_escapes_help": >-
+      Wants line breaks turned into spaces and `_` for no help, which is told nowhere.
+  3653:
+    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[prompt-no-color]": >-
+      Wants `prompt()` changed as well; the issue is about `confirm()` alone.
+  3678:
+    "tests.test_basic::test_param_named_help[argument]": >-
+      Wants the help option to be stored as `_click_default_help`, a name that is told nowhere.
+    "tests.test_basic::test_param_named_help[custom-flags]": >-
+      Wants the help option to be stored as `_click_default_help`, a name that is told nowhere.
+    "tests.test_basic::test_param_named_help[no-collision]": >-
+      Wants the help option to be stored as `_click_default_help`, a name that is told nowhere.
+    "tests.test_basic::test_param_named_help[option]": >-
+      Wants the help option to be stored as `_click_default_help`, a name that is told nowhere.
+    "tests.test_basic::test_param_squatting_help_option_name": >-
+      Wants a warning about the name `_click_default_help`, which is told nowhere.
+    "tests.test_info_dict::test_command[Command]": >-
+      Wants the help option to be stored as `_click_default_help`, a name that is told nowhere.
+    "tests.test_info_dict::test_command[Group]": >-
+      Wants the help option to be stored as `_click_default_help`, a name that is told nowhere.
+    "tests.test_info_dict::test_command[Nested Group]": >-
+      Wants the help option to be stored as `_click_default_help`, a name that is told nowhere.
+    "tests.test_info_dict::test_context": >-
+      Wants the help option to be stored as `_click_default_help`, a name that is told nowhere.
+    "tests.test_options::test_argument_sharing_param_name_warning": >-
+      Wants a new warning about an argument and an option of the same name, which the issue does not ask for.
+  3704:
+    "tests.test_deprecations::test_isolated_filesystem_deprecated": >-
+      Wants a deprecation warning; the issue is about threads, and its comments move the deprecation to another issue.
+  3769:
+    "tests.test_termui::test_progressbar_lands_on_final_position[iterate-25]": >-
+      Wants `bar.pos` to end at 20 as well; showing the full length once the bar is finished, as the percentage does, is what the issue asks for and leaves it at less.
+    "tests.test_termui::test_progressbar_lands_on_final_position[iterate-3]": >-
+      Wants `bar.pos` to end at 20 as well; showing the full length once the bar is finished, as the percentage does, is what the issue asks for and leaves it at less.
+    "tests.test_termui::test_progressbar_lands_on_final_position[iterate-7]": >-
+      Wants `bar.pos` to end at 20 as well; showing the full length once the bar is finished, as the percentage does, is what the issue asks for and leaves it at less.
+    "tests.test_termui::test_progressbar_lands_on_final_position[update-25]": >-
+      Wants `bar.pos` to end at 20 as well; showing the full length once the bar is finished, as the percentage does, is what the issue asks for and leaves it at less.
+    "tests.test_termui::test_progressbar_lands_on_final_position[update-3]": >-
+      Wants `bar.pos` to end at 20 as well; showing the full length once the bar is finished, as the percentage does, is what the issue asks for and leaves it at less.
+    "tests.test_termui::test_progressbar_lands_on_final_position[update-7]": >-
+      Wants `bar.pos` to end at 20 as well; showing the full length once the bar is finished, as the percentage does, is what the issue asks for and leaves it at less.
+  3818:
+    "tests.test_abort_interrupt::test_interrupt_while_exiting_after_success": >-
+      Wants exit code 0 and a second call of `sys.exit` after an interrupt during a normal exit, which is told nowhere.
+    "tests.test_abort_interrupt::test_interrupt_while_reporting_error": >-
+      Wants the error's own exit code after an interrupt during its message; ending as aborted is as good an answer to the issue.
+    "tests.test_abort_interrupt::test_late_interrupt_with_disabled_standalone_mode": >-
+      Wants a late interrupt to reach the caller as it is; turning it into `Abort` is as good an answer to the issue.
+  3896:
+    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[color-confirm]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[color-prompt]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-color-confirm]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-color-prompt]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-no-color-confirm]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-no-color-prompt]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[no-color-confirm]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[no-color-prompt]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_termui::test_tempfile_pager_handles_ansi[context preserves ansi]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_termui::test_tempfile_pager_handles_ansi[preserve ansi]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_termui::test_tempfile_pager_handles_ansi[strip ansi]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_color[False-None-None-False]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_color[False-context_settings2-None-False]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_color[False-context_settings4-None-False]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_color[False-context_settings6-True-True]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_color[False-context_settings8-False-False]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_color[True-None-None-True]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_color[True-context_settings3-None-True]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_color[True-context_settings5-None-True]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_color[True-context_settings7-True-True]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_color[True-context_settings9-False-False]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_duplicates_extra": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_override_command[100]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.
+    "tests.test_testing::test_context_settings_override_command[None]": >-
+      Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting.

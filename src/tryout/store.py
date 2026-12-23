@@ -54,6 +54,7 @@ def task_dir(task_id: str) -> Path:
 
 def write_task(task: TaskSpec, code_patch: str, test_patch: str) -> Path:
     """Write the task's files. A validation of other files than these is removed."""
+    refuse_frozen(task.id)
     folder = config.REPO_ROOT / "tasks" / task.slug / task.id
     files = {
         "task.json": task.model_dump_json(indent=2).encode("utf-8") + b"\n",
@@ -76,8 +77,33 @@ def read_task(task_id: str) -> tuple[TaskSpec, str, str]:
     return task, code, test
 
 
+def update_task(task: TaskSpec) -> None:
+    """Rewrite ``task.json`` alone, with what validation found out; the validation stays."""
+    refuse_frozen(task.id)
+    write_json_atomic(task_dir(task.id) / "task.json", task)
+
+
+class FrozenTaskError(RuntimeError):
+    """The task's files are frozen: results already rest on them."""
+
+
+def refuse_frozen(task_id: str) -> None:
+    path = config.REPO_ROOT / "tasks" / "frozen.json"
+    if path.is_file():
+        repos = json.loads(path.read_text(encoding="utf-8"))["repos"]
+        if any(task_id in (*r.get("task_ids", ()), *r["task_hashes"]) for r in repos):
+            raise FrozenTaskError(f"{task_id} is frozen and cannot be changed")
+
+
 def write_validation(v: Validation) -> None:
+    refuse_frozen(v.task_id)
     write_json_atomic(task_dir(v.task_id) / "validation.json", v)
+
+
+def write_timing(task_id: str, suite_seconds: float) -> None:
+    """The slowest run's seconds, beside the hashed files: they differ from run to run."""
+    data = json.dumps({"suite_seconds": round(suite_seconds, 1)}).encode() + b"\n"
+    write_bytes_atomic(task_dir(task_id) / "timing.json", data)
 
 
 def read_validation(task_id: str) -> Validation:

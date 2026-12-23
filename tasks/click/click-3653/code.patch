@@ -1,0 +1,48 @@
+diff --git a/CHANGES.md b/CHANGES.md
+index bed198daee309493b2284b68bcb7ebffdb5287ae..c47fbd2c5e2c45abb194c35b2fc8d4b190ca4d6d 100644
+--- a/CHANGES.md
++++ b/CHANGES.md
+@@ -6,6 +6,10 @@ Unreleased
+   Colorama is no longer a dependency and is not used. {issue}`2986` {pr}`3505`
+ - {class}`Argument` accepts a `help` parameter, and help output includes
+   a `Positional arguments` section when argument help is available. {issue}`2983` {pr}`3473`
++- `confirm()` and `prompt()` strip ANSI color and style codes from the
++  prompt when the output stream does not support them, matching `echo()`.
++  This stripping was lost in `8.4.0` when {pr}`2969` began writing the
++  prompt with `input()` directly. {issue}`3572` {pr}`3653`
+ - Fix test failures when using pytest >= 9.1. {pr}`3656`
+ 
+ ## Version 8.4.2
+diff --git a/src/click/termui.py b/src/click/termui.py
+index e5e9678c38aa2cda54871d21810a254b06a6f126..4780902e48f68723ebcee6e80ce489283235fc1b 100644
+--- a/src/click/termui.py
++++ b/src/click/termui.py
+@@ -11,6 +11,7 @@ from contextlib import AbstractContextManager
+ from contextlib import redirect_stdout
+ from gettext import gettext as _
+ 
++from . import _compat
+ from ._compat import isatty
+ from ._compat import strip_ansi
+ from .exceptions import Abort
+@@ -83,7 +84,20 @@ def hidden_prompt_func(prompt: str) -> str:
+ def _readline_prompt(func: t.Callable[[str], str], text: str, err: bool) -> str:
+     """Call a prompt function, passing the full prompt on non-Windows so
+     readline can handle line editing and cursor positioning correctly.
++
++    The prompt is handed to *func* (such as :func:`input`) rather than
++    written through :func:`echo`, so it has to strip ANSI color and style
++    codes itself when the destination stream does not support them. Without
++    this the prompt would keep codes that :func:`echo` removes from the
++    rest of the output.
+     """
++    stream = sys.stderr if err else sys.stdout
++
++    # Look up ``should_strip_ansi`` on the module so that ``CliRunner``,
++    # which patches it there during test isolation, is honored.
++    if _compat.should_strip_ansi(stream, resolve_color_default()):
++        text = strip_ansi(text)
++
+     if err:
+         with redirect_stdout(sys.stderr):
+             return func(text)

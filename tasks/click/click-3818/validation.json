@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "task_id": "click-3818",
+  "image_digest": "sha256:4a8770fcbd6bb8520e2340c42df0f1b582e4eb3084c32f3bf3190cb6290c4145",
+  "f2p": [
+    "tests.test_abort_interrupt::test_interrupt_while_reporting_abort[body-1]",
+    "tests.test_abort_interrupt::test_interrupt_while_reporting_abort[body-2]",
+    "tests.test_abort_interrupt::test_interrupt_while_reporting_abort[prompt-1]"
+  ],
+  "p2p": [
+    "tests.test_abort_interrupt::test_interrupt_while_reporting_abort[body-None]",
+    "tests.test_abort_interrupt::test_interrupt_while_reporting_abort[prompt-None]"
+  ],
+  "flaky_dropped": [],
+  "gold_resolves": true,
+  "empty_resolves": false,
+  "profile_ok": true,
+  "mutants": [
+    {
+      "path": "src/click/core.py",
+      "line": 1561,
+      "op": "integer",
+      "valid": true,
+      "caught": true
+    },
+    {
+      "path": "src/click/core.py",
+      "line": 1609,
+      "op": "equality",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/core.py",
+      "line": 1587,
+      "op": "return",
+      "valid": true,
+      "caught": false
+    }
+  ],
+  "status": "valid",
+  "drop_reason": null,
+  "drop_detail": null,
+  "set_aside": [
+    {
+      "test": "tests.test_abort_interrupt::test_interrupt_while_exiting_after_success",
+      "group": "f2p",
+      "reason": "Wants exit code 0 and a second call of `sys.exit` after an interrupt during a normal exit, which is told nowhere."
+    },
+    {
+      "test": "tests.test_abort_interrupt::test_interrupt_while_reporting_error",
+      "group": "f2p",
+      "reason": "Wants the error's own exit code after an interrupt during its message; ending as aborted is as good an answer to the issue."
+    },
+    {
+      "test": "tests.test_abort_interrupt::test_late_interrupt_with_disabled_standalone_mode",
+      "group": "p2p",
+      "reason": "Wants a late interrupt to reach the caller as it is; turning it into `Abort` is as good an answer to the issue."
+    }
+  ],
+  "incomplete_fix": {
+    "resolves": false,
+    "rejected_by_f2p": [
+      "tests.test_abort_interrupt::test_interrupt_while_reporting_abort[body-1]"
+    ],
+    "rejected_by_p2p": [],
+    "changed": 2
+  },
+  "regression": {
+    "resolves": true,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [],
+    "changed": 4
+  },
+  "tests": [
+    "tests/test_abort_interrupt.py"
+  ],
+  "not_loading_before": [],
+  "after_runs": 20,
+  "inputs": "a9879ce6841d1151485cec59397febf92f7edc57f540f7be11d5b0ee91019a61"
+}

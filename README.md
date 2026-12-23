@@ -39,11 +39,18 @@ The first repository is [pallets/click](https://github.com/pallets/click).
   reason for each of the other 168 is logged; most often the pull request changed no tests (88). Ten
   reasons and five task texts were checked against GitHub: the reasons were right and no text gave
   the fix away, but only 3 of the 5 fully covered what the hidden tests ask for.
-  The task files are not in the repository yet. [How it was checked](checks/m2-miner-click.md)
+  [How it was checked](checks/m2-miner-click.md)
 - **Environments.** All 23 starting commits have an image, 12 in total, built from the lockfile of
   that commit. click's own suite loads in every one, without a network: 1,365 tests pass at the
   oldest, 2,703 at the newest. One of click's tests has a race and fails now and then.
   [Per-commit results](checks/m3-click-builds.md)
+- **Validation.** `tryout validate` runs each task's hidden tests without the fix (2 runs) and
+  with it (20 runs), leaves out tests that are not steady, sets aside those that ask for more than
+  the issue tells, and tries an incomplete fix and small faults to see whether the tests notice. 7
+  of the 23 click tasks pass, fewer than the 10 aimed for, and 3 of the 7 have weak tests. Four of
+  the seven incomplete fixes (3482, 3484, 3642, 3653) score the same as no fix at all, so they add
+  little. The 7 are in `tasks/click/` in full; for the others only the result is kept. [Rules and
+  results](checks/m4-click-validation.md)
 - **Sandbox.** An agent's container has a read-only system, no capabilities, limits on memory,
   processors and processes, and one way out: a proxy that lets through named hosts only. A scripted
   stand-in for an agent runs through all of it in CI.
@@ -52,8 +59,7 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 
 ## What does not exist yet
 
-- Checking that each task's hidden tests fail before the fix and pass after it.
-- Running agents on the mined tasks, grading their patches, and the report. The commands `validate`,
+- Running agents on the mined tasks, grading their patches, and the report. The commands
   `freeze`, `run`, `grade`, `report`, `status` and `doctor` are listed but only say so.
 - Real agents. Adapters for three command-line agents are written and tested without an account;
   none has been confirmed in a real run.

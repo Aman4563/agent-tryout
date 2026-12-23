@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "id": "click-3434",
+  "repo": "pallets/click",
+  "slug": "click",
+  "pr": 3434,
+  "issue": 3360,
+  "base_sha": "63274a79d08fdc5c19220696144489f7144a8547",
+  "merge_sha": "3bb230dcd5d751f8605b46e9df5a541639d5fd4e",
+  "merged_at": "2026-05-16T15:53:40Z",
+  "issue_created_at": "2026-04-21T08:45:46Z",
+  "first_commit_at": "2026-05-16T06:19:58Z",
+  "statement": "Empty output from `HelpFormatter.write_usage` for a program without arguments\n\nIf no `args` are passed to `HelpFormatter.write_usage`, the Usage line is not printed.\n\n### Reproduction\n\n```python\nimport click\n\nf = click.HelpFormatter()\nf.write_usage(\"program\")\nprint(f.getvalue())\n```\n<!--\nDescribe how to replicate the bug.\n\nInclude a minimal reproducible example that demonstrates the bug.\nInclude the full traceback if there was an exception.\n-->\n\n### Expected output\n```\nUsage: program\n```\n\n### Actual output\n(an empty line)\n\n### Environment\n\n- Python version: 3.12.3\n- Click version: 8.3.1\n\n### Additional information\n\nWe use `click` for a CLI program with interactive mode. We are about to use `click.HelpFormatter` to print help for internal commands, some of which do not accept any arguments (`exit`, for example).\n\n---\nComment by @kdeldycke:\nLook somewhat related to an old edge-case about `write_usage` that was closed by the original author at: https://github.com/pallets/click/issues/1550 . Worth investigating I guess...",
+  "interface_names": [],
+  "src_lines": 8,
+  "files": [
+    "src/click/formatting.py"
+  ],
+  "labels": {
+    "ai_coauthored": false,
+    "solution_in_statement": false,
+    "weak_tests": false,
+    "interface_note": false,
+    "hint": null
+  }
+}

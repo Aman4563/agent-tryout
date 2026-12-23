@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "task_id": "click-3364",
+  "image_digest": "sha256:980c73abb6a90fb3d9dc2699b31ef384cc9c3a7250b8f924633e18e09435eceb",
+  "f2p": [],
+  "p2p": [
+    "tests.test_defaults::test_basic_defaults[0-type5-False-bool]",
+    "tests.test_defaults::test_basic_defaults[1.5-type2-1.5-str]",
+    "tests.test_defaults::test_basic_defaults[1.5-type3-1.5-float]",
+    "tests.test_defaults::test_basic_defaults[42-type0-42.0-float]",
+    "tests.test_defaults::test_basic_defaults[42-type1-42-int]",
+    "tests.test_defaults::test_basic_defaults[true-type4-True-bool]",
+    "tests.test_defaults::test_default_map_nargs[default_map2-option_kwargs2-cli_args2-expected2]",
+    "tests.test_defaults::test_default_map_nargs[default_map3-option_kwargs3-cli_args3-expected3]",
+    "tests.test_defaults::test_default_map_nargs[default_map4-option_kwargs4-cli_args4-expected4]",
+    "tests.test_defaults::test_default_map_source[args0-default_map0-cli-COMMANDLINE]",
+    "tests.test_defaults::test_default_map_source[args1-default_map1-mapped-DEFAULT_MAP]",
+    "tests.test_defaults::test_default_map_source[args2-default_map2-None-DEFAULT_MAP]",
+    "tests.test_defaults::test_default_map_source[args3-default_map3--DEFAULT_MAP]",
+    "tests.test_defaults::test_default_map_source[args4-default_map4-0-DEFAULT_MAP]",
+    "tests.test_defaults::test_default_map_source[args5-None-original-DEFAULT]",
+    "tests.test_defaults::test_default_map_with_callable_flag_value[None-args0-_Marker]",
+    "tests.test_defaults::test_default_map_with_callable_flag_value[None-args1-_Marker]",
+    "tests.test_defaults::test_default_map_with_callable_flag_value[default_map2-args2-from-map]",
+    "tests.test_defaults::test_default_map_with_callable_flag_value[default_map3-args3-lazy-map]",
+    "tests.test_defaults::test_default_map_with_callable_flag_value[default_map4-args4-None]",
+    "tests.test_defaults::test_default_map_with_callable_flag_value[default_map5-args5-_Marker]",
+    "tests.test_defaults::test_flag_default_map",
+    "tests.test_defaults::test_lookup_default_callable_in_default_map",
+    "tests.test_defaults::test_lookup_default_override_respected",
+    "tests.test_defaults::test_lookup_default_returns_hides_sentinel[None-anything-None]",
+    "tests.test_defaults::test_lookup_default_returns_hides_sentinel[default_map0-email-a@b.com]",
+    "tests.test_defaults::test_lookup_default_returns_hides_sentinel[default_map1-nonexistent-None]",
+    "tests.test_defaults::test_lookup_default_returns_hides_sentinel[default_map3-anything-None]",
+    "tests.test_defaults::test_lookup_default_returns_hides_sentinel[default_map4-key-None]",
+    "tests.test_defaults::test_lookup_default_returns_hides_sentinel[default_map5-key-0]",
+    "tests.test_defaults::test_lookup_default_returns_hides_sentinel[default_map6-key-]",
+    "tests.test_defaults::test_lookup_default_returns_hides_sentinel[default_map7-key-False]",
+    "tests.test_defaults::test_multiple_defaults",
+    "tests.test_defaults::test_multiple_flag_default",
+    "tests.test_defaults::test_nargs_plus_multiple",
+    "tests.test_defaults::test_shared_param_prefers_first_default",
+    "tests.test_defaults::test_unset_in_default_map"
+  ],
+  "flaky_dropped": [],
+  "gold_resolves": null,
+  "empty_resolves": null,
+  "profile_ok": null,
+  "mutants": [],
+  "status": "dropped",
+  "drop_reason": "tests_beyond_statement",
+  "drop_detail": null,
+  "set_aside": [
+    {
+      "test": "tests.test_defaults::test_default_map_nargs[default_map0-option_kwargs0-cli_args0-expected0]",
+      "group": "f2p",
+      "reason": "Wants a text split at spaces; the issue does not say how to split, and the old result it shows has one item per character."
+    },
+    {
+      "test": "tests.test_defaults::test_default_map_nargs[default_map1-option_kwargs1-cli_args1-expected1]",
+      "group": "f2p",
+      "reason": "Wants a text split at spaces; the issue does not say how to split, and the old result it shows has one item per character."
+    }
+  ],
+  "incomplete_fix": null,
+  "regression": null,
+  "tests": [
+    "tests/test_defaults.py"
+  ],
+  "not_loading_before": [],
+  "after_runs": 20,
+  "inputs": "0d47a6c0aab8b9146152d0f2eeb77a0e3a73cfb66b9e43364564d31fd7879a0b"
+}

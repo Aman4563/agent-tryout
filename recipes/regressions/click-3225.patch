@@ -1,0 +1,12 @@
+diff --git a/src/click/core.py b/src/click/core.py
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -2286,7 +2286,7 @@
+         ):
+             value = self.default
+ 
+-        if call and callable(value):
++        if call and callable(value) and not isinstance(value, type):
+             value = value()
+ 
+         return value

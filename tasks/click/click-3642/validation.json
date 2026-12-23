@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "task_id": "click-3642",
+  "image_digest": "sha256:988c88844bf92a587f07a38e943ee891e1d39fbf88573b5841ab8b580f8bc4f8",
+  "f2p": [
+    "tests.test_types::test_path_dash_no_byteswarning"
+  ],
+  "p2p": [
+    "tests.test_types::test_cast_multi_default[-1-None-None-expect6]",
+    "tests.test_types::test_cast_multi_default[2-False-None-None]",
+    "tests.test_types::test_cast_multi_default[2-False-default1-expect1]",
+    "tests.test_types::test_cast_multi_default[2-True-None-expect4]",
+    "tests.test_types::test_cast_multi_default[2-True-default5-expect5]",
+    "tests.test_types::test_cast_multi_default[None-True-None-expect2]",
+    "tests.test_types::test_cast_multi_default[None-True-default3-expect3]",
+    "tests.test_types::test_choice_get_invalid_choice_message",
+    "tests.test_types::test_file_error_surrogates",
+    "tests.test_types::test_file_surrogates[type0]",
+    "tests.test_types::test_file_surrogates[type1]",
+    "tests.test_types::test_float_range_no_clamp_open",
+    "tests.test_types::test_func_param_type_uses_value_error_message[-nope]",
+    "tests.test_types::test_func_param_type_uses_value_error_message[bad value: nope-bad value: nope]",
+    "tests.test_types::test_invalid_path_with_esc_sequence",
+    "tests.test_types::test_path_resolve_symlink",
+    "tests.test_types::test_path_surrogates",
+    "tests.test_types::test_path_type[None-a/b/c.txt]",
+    "tests.test_types::test_path_type[Path-expect3]",
+    "tests.test_types::test_path_type[bytes-a/b/c.txt]",
+    "tests.test_types::test_path_type[str-a/b/c.txt]",
+    "tests.test_types::test_range[type0-3-3]",
+    "tests.test_types::test_range[type1-5-5]",
+    "tests.test_types::test_range[type10-0.51-0.51]",
+    "tests.test_types::test_range[type11-1.49-1.49]",
+    "tests.test_types::test_range[type12--0.0-0.5]",
+    "tests.test_types::test_range[type13-inf-1.5]",
+    "tests.test_types::test_range[type2-100-100]",
+    "tests.test_types::test_range[type3-5-5]",
+    "tests.test_types::test_range[type4--100--100]",
+    "tests.test_types::test_range[type5--1-0]",
+    "tests.test_types::test_range[type6-6-5]",
+    "tests.test_types::test_range[type7-0-1]",
+    "tests.test_types::test_range[type8-5-4]",
+    "tests.test_types::test_range[type9-1.2-1.2]",
+    "tests.test_types::test_range_fail[type0-6-6 is not in the range 0<=x<=5.]",
+    "tests.test_types::test_range_fail[type1-4-4 is not in the range x>=5.]",
+    "tests.test_types::test_range_fail[type2-6-6 is not in the range x<=5.]",
+    "tests.test_types::test_range_fail[type3-0-0<x<=5]",
+    "tests.test_types::test_range_fail[type4-5-0<=x<5]",
+    "tests.test_types::test_range_fail[type5-0.5-x>0.5]",
+    "tests.test_types::test_range_fail[type6-1.5-x<1.5]"
+  ],
+  "flaky_dropped": [],
+  "gold_resolves": true,
+  "empty_resolves": false,
+  "profile_ok": true,
+  "mutants": [
+    {
+      "path": "src/click/types.py",
+      "line": 1108,
+      "op": "boolean_operator",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/types.py",
+      "line": 1108,
+      "op": "equality",
+      "valid": true,
+      "caught": false
+    },
+    {
+      "path": "src/click/types.py",
+      "line": 1108,
+      "op": "boolean_operator",
+      "valid": true,
+      "caught": false
+    }
+  ],
+  "status": "valid",
+  "drop_reason": null,
+  "drop_detail": null,
+  "set_aside": [],
+  "incomplete_fix": {
+    "resolves": false,
+    "rejected_by_f2p": [
+      "tests.test_types::test_path_dash_no_byteswarning"
+    ],
+    "rejected_by_p2p": [],
+    "changed": 0
+  },
+  "regression": {
+    "resolves": true,
+    "rejected_by_f2p": [],
+    "rejected_by_p2p": [],
+    "changed": 1
+  },
+  "tests": [
+    "tests/test_types.py"
+  ],
+  "not_loading_before": [],
+  "after_runs": 20,
+  "inputs": "5c8e1300b35ffeb6d4b25f89a79e5a33d916adfd42ca762b33dd5c3383161a31"
+}

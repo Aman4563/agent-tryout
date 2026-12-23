@@ -1,0 +1,14 @@
+diff --git a/src/click/_termui_impl.py b/src/click/_termui_impl.py
+--- a/src/click/_termui_impl.py
++++ b/src/click/_termui_impl.py
+@@ -439,7 +439,9 @@
+         # Split streams by capabilities rather than the abstract TextIO /
+         # BinaryIO annotations: buffered text streams can be unwrapped to bytes,
+         # while text-only streams are yielded as-is.
+-        if _has_binary_buffer(stream):
++        if stream is _default_text_stdout():
++            pass
++        elif _has_binary_buffer(stream):
+             # Text stream backed by a binary buffer.
+             stream = MaybeStripAnsi(stream.buffer, color=color, encoding=encoding)
+         elif isinstance(stream, t.BinaryIO):

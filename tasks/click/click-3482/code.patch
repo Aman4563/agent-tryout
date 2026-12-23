@@ -1,0 +1,54 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index c6407401374e0ea81c78b6e8276925f847b11112..45d5572111a1d519c93034d47aea5fcf2ff97b97 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -11,6 +11,7 @@ Unreleased
+ -   Shell completion of `Choice` `Enum` values produces a valid completion
+     result. :issue:`3015`
+ -   Fix empty byte-string handling in echo. :issue:`3487`
++-   Fix closed file error with `echo_via_pager`. :issue:`3449`
+ 
+ 
+ Version 8.4.0
+diff --git a/src/click/_termui_impl.py b/src/click/_termui_impl.py
+index 1d23026ed44bceb8a73371525aaf8895d7a6ec12..76113e9bb7c1771bdc615eaf4c65c9f7413b937c 100644
+--- a/src/click/_termui_impl.py
++++ b/src/click/_termui_impl.py
+@@ -606,15 +606,35 @@ def _tempfilepager(
+         os.unlink(f.name)
+ 
+ 
++class _SkipClose:
++    def __init__(self, stream: t.IO[t.Any]) -> None:
++        self.stream = stream
++
++    def __getattr__(self, name: str) -> t.Any:
++        return getattr(self.stream, name)
++
++    @property
++    def buffer(self) -> t.BinaryIO:
++        return _SkipClose(self.stream.buffer)  # type: ignore[attr-defined, return-value]
++
++    def close(self) -> None:
++        pass
++
++
+ @contextlib.contextmanager
+ def _nullpager(
+     stream: t.TextIO, color: bool | None = None
+ ) -> t.Iterator[tuple[t.TextIO, str, bool]]:
+-    """Simply print unformatted text.  This is the ultimate fallback."""
++    """Simply print unformatted text. This is the ultimate fallback. Don't close the
++    output stream in this case, since it's coming from elsewhere rather than our
++    internal helpers.
++    """
+     encoding = get_best_encoding(stream)
++
+     if color is None:
+         color = False
+-    yield stream, encoding, color
++
++    yield _SkipClose(stream), encoding, color  # type: ignore[misc]
+ 
+ 
+ class Editor:

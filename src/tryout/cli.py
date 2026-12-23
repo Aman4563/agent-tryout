@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated
@@ -37,7 +38,6 @@ def _stub(name: str, summary: str) -> None:
 
 
 for _name, _summary in (
-    ("validate", "Check that hidden tests fail before the fix and pass after it."),
     ("freeze", "Freeze a repo's validated tasks and record their hashes."),
     ("run", "Run a campaign's queued jobs in sandboxed containers."),
     ("grade", "Grade finished runs against the hidden tests."),
@@ -91,6 +91,54 @@ def build_command(
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
         typer.echo(f"tryout build: {e}", err=True)
         raise typer.Exit(1) from None
+
+
+@app.command("validate")
+def validate_command(
+    repo: Annotated[str, typer.Option("--repo", help="Recipe name, e.g. click.")],
+    task: Annotated[
+        list[str] | None, typer.Option("--task", help="One task id. Default: all of the repo.")
+    ] = None,
+    summary: Annotated[
+        bool, typer.Option("--summary", help="Only print the counts of what is validated.")
+    ] = False,
+    again: Annotated[
+        bool, typer.Option("--again", help="Also run tasks whose result is up to date.")
+    ] = False,
+    max_minutes: Annotated[
+        float | None, typer.Option(help="Start no further task after this time; exit 3.")
+    ] = None,
+) -> None:
+    """Check that hidden tests fail before the fix and pass after it."""
+    from tryout.env import validate
+    from tryout.store import task_dir
+
+    if summary:
+        for line in validate.summary(repo):
+            typer.echo(line)
+        return
+    # A dropped task may be kept as its validation alone, which leaves nothing to run.
+    ids = task or [i for i in validate.task_ids(repo) if (task_dir(i) / "task.json").is_file()]
+    started = time.monotonic()
+    failed = False
+    for index, task_id in enumerate(ids):
+        if max_minutes is not None and time.monotonic() - started >= max_minutes * 60:
+            typer.echo(f"out of time, {len(ids) - index} left")
+            raise typer.Exit(3)
+        try:
+            result, ran = validate.refresh(task_id, again)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
+            typer.echo(f"tryout validate: {task_id}: {e}", err=True)
+            failed = True
+            continue
+        note = "" if ran else " (up to date)"
+        typer.echo(
+            f"{task_id} {result.drop_reason or 'valid'} f2p={len(result.f2p)}"
+            f" p2p={len(result.p2p)} left_out={len(result.flaky_dropped)}"
+            f" set_aside={len(result.set_aside)}"
+            f"{note}"
+        )
+    raise typer.Exit(1 if failed else 0)
 
 
 secrets_app = typer.Typer(

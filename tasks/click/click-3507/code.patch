@@ -1,0 +1,54 @@
+diff --git a/CHANGES.rst b/CHANGES.rst
+index 2044927fcbda4846b2448969b39341bcd803037b..14f575ad50417dbf21d9605dad876865f253bf89 100644
+--- a/CHANGES.rst
++++ b/CHANGES.rst
+@@ -11,6 +11,9 @@ Unreleased
+     :issue:`3043` :pr:`3504` :pr:`3508`
+ -   Deprecated commands and options with empty or missing help text no longer
+     render a stray leading space before the ``(DEPRECATED)`` label. :pr:`3509`
++-   A :class:`Group` with ``invoke_without_command=True`` marks its subcommand as
++    optional in the usage help, showing ``[COMMAND]`` instead of ``COMMAND``.
++    :issue:`3059` :pr:`3507`
+ 
+ 
+ Version 8.4.1
+diff --git a/docs/documentation.md b/docs/documentation.md
+index 0004efd13959439093f063d9c48a2038139297f3..73a0ea75f1b670d43571ba255aba526c32b831d6 100644
+--- a/docs/documentation.md
++++ b/docs/documentation.md
+@@ -310,6 +310,14 @@ The default placeholder variable ([meta variable](https://en.wikipedia.org/wiki/
+ 
+ ```
+ 
++```{admonition} Optional elements are bracketed
++:class: note
++
++   The usage line follows a consistent convention: an element is optional when it is enclosed in square brackets and required when it appears outside them. A required argument appears as `FOO` and an optional one as `[FOO]`, with a variadic argument adding a trailing `...` (so `[FOO]...`). A single pair of brackets can group several tokens, so a chained group renders an extra command and its arguments as one optional, repeatable unit: `[COMMAND2 [ARGS]...]...`. A {class}`Group` that can run without naming a subcommand (`invoke_without_command=True`) also brackets the leading command, showing `[COMMAND]` instead of `COMMAND`. The `[OPTIONS]` placeholder is always bracketed, since adding options is itself optional.
++
++   This mirrors the conventional utility-argument syntax for optional arguments and operands ([POSIX §12.1](https://pubs.opengroup.org/onlinepubs/9699919799/basedefs/V1_chap12.html), [`man-pages(7)`](https://man7.org/linux/man-pages/man7/man-pages.7.html)), where a bracketed expression followed by `...` denotes zero or more occurrences. A subcommand name is a positional operand, so Click brackets it under the same rule.
++```
++
+ ## Help Parameter Customization
+ 
+ Help parameters are automatically added by Click for any command. The default is `--help` but can be overridden by the context setting {attr}`~Context.help_option_names`. Click also performs automatic conflict resolution on the default help parameter, so if a command itself implements a parameter named `help` then the default help will not be run.
+diff --git a/src/click/core.py b/src/click/core.py
+index f104fee7478a75771d1e7586a4b53d627ca550d0..b422bd49f2b381bb29fb0009de78340bff234290 100644
+--- a/src/click/core.py
++++ b/src/click/core.py
+@@ -1623,8 +1623,15 @@ class Group(Command):
+         self.invoke_without_command = invoke_without_command
+ 
+         if subcommand_metavar is None:
++            # When the group can run without a subcommand, the leading command
++            # token is optional, so wrap it in brackets to reflect that.
+             if chain:
+-                subcommand_metavar = "COMMAND1 [ARGS]... [COMMAND2 [ARGS]...]..."
++                if invoke_without_command:
++                    subcommand_metavar = "[COMMAND1] [ARGS]... [COMMAND2 [ARGS]...]..."
++                else:
++                    subcommand_metavar = "COMMAND1 [ARGS]... [COMMAND2 [ARGS]...]..."
++            elif invoke_without_command:
++                subcommand_metavar = "[COMMAND] [ARGS]..."
+             else:
+                 subcommand_metavar = "COMMAND [ARGS]..."
+ 
