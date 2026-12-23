@@ -226,10 +226,19 @@ def test_a_stricter_alpha_needs_more_tasks() -> None:
     assert not paired(a, b, resamples=50, alpha=0.01).distinguishable
 
 
+def test_six_wins_and_a_loss_are_not_enough() -> None:
+    """The percentile interval leaves zero out, yet equal agents do this 1 time in 8."""
+    result = paired(side([1] * 6 + [0]), side([0] * 6 + [1]))
+    assert result.lo > 0
+    assert result.p_value == 0.125
+    assert not result.distinguishable
+
+
 def test_rounding_does_not_make_a_difference() -> None:
-    """0.2 + 0.4 - 0.6 is 6e-17 in floating point, so a mean of zero can come out above it."""
-    a, b = side([1, 2, 0] * 3, 5), side([0, 0, 3] * 3, 5)
-    results = [paired(a, b, resamples=25, alpha=0.99, seed=seed) for seed in range(40)]
+    """0.2 + 0.4 - 0.6 is 6e-17 in floating point, so an end at zero can come out above it."""
+    a, b = side([1, 2] * 6 + [0], 5), side([0] * 12 + [3], 5)
+    results = [paired(a, b, resamples=25, seed=seed) for seed in range(300)]
+    assert results[0].p_value < 0.05
     almost_zero = [result for result in results if 0 < result.lo < 1e-9]
     assert almost_zero
     assert not any(result.distinguishable for result in almost_zero)

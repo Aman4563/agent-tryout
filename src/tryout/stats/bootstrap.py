@@ -107,8 +107,9 @@ def paired(
 ) -> Paired:
     """Compare two agents on the tasks that both ran; no such task raises ``ValueError``.
 
-    ``distinguishable`` needs an interval without zero and enough tasks that differ. Ties do not
-    count towards those: they say nothing about which agent is ahead.
+    ``distinguishable`` needs an interval without zero and a ``p_value`` of at most ``alpha``,
+    because with few tasks the interval leaves zero out too often. The second is out of reach
+    with fewer than ``tasks_that_must_differ`` tasks that have a winner.
     """
     for task_id, score in [*a.items(), *b.items()]:
         if score.task_id != task_id:
@@ -135,6 +136,7 @@ def paired(
     )
     wins = sum(d > 0 for group in exact for d in group)
     losses = sum(d < 0 for group in exact for d in group)
+    p_value = sign_flip_p(exact)
     # A mean of zero can come out as 1e-17.
     leaves_zero_out = interval.lo > 1e-9 or interval.hi < -1e-9
     return Paired(
@@ -145,8 +147,8 @@ def paired(
         ties=len(both) - wins - losses,
         losses=losses,
         n_tasks=len(both),
-        distinguishable=leaves_zero_out and wins + losses >= tasks_that_must_differ(alpha),
-        p_value=sign_flip_p(exact),
+        distinguishable=leaves_zero_out and p_value <= alpha,
+        p_value=p_value,
         wide=difference_interval(groups, alpha=alpha),
         only_a=sorted(ran_a - ran_b),
         only_b=sorted(ran_b - ran_a),

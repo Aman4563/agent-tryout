@@ -21,7 +21,7 @@ the whole experiment. These are the shares that did.
 - **Two equal agents are called different too often by the percentile interval alone:** in up to 14%
   of cases with 6 or 7 tasks, instead of 5%. Asking for 6 tasks with a winner brings that to 4% when
   both ran a task equally often, but leaves 13% at 5 runs against 3. Asking for p <= 0.05 as well
-  brings it to 4%.
+  brings it to 4%, so `distinguishable` asks for both.
 
 ## Recommendation
 
@@ -29,13 +29,14 @@ the whole experiment. These are the shares that did.
 |---|---|---|
 | Solve rate | `rate_interval` | `bootstrap(scores, pass1)` |
 | Cost per solved run | `cost_interval` | `bootstrap(scores, cost_per_resolved)` |
-| "A is ahead of B" | `distinguishable` and `p_value` of at most 0.05 | `distinguishable` alone |
+| "A is ahead of B" | `distinguishable` | a percentile interval without zero |
 | Range of the difference | `wide` | `lo` and `hi` |
 
 **The smallest number of tasks is 6, and they must have a winner.** Two equal agents give all of m
 such tasks to the same side with a chance of 2 / 2^m. That is 6.3% for 5 tasks and 3.1% for 6, so with
 fewer than 6 no result is rare enough. `distinguishable` is false below that. Ties do not count: 3
-wins and 4 ties in 7 tasks give a percentile interval above zero, but p = 0.25.
+wins and 4 ties in 7 tasks give a percentile interval above zero, but p = 0.25. One loss can also
+spoil it: 6 wins and 1 loss give p = 0.125.
 
 6 is the least that can work, not enough to work well. With 3 runs each and a true gap of 40 points
 (0.7 against 0.3), 7 tasks show it in 19% to 37% of cases, 14 in 62% to 91% and 20 in 84% to 98%. With
