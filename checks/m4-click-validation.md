@@ -1,15 +1,34 @@
 # Validation of the click tasks
 
-Run on 2026-12-23. **Of 23 mined tasks, 9 are valid and 14 are dropped.** 10 of the 14 because all
-their fixed tests ask for more than was told, 2 because the tests let an incomplete fix pass, 1 because
-its issue contains the fix, and 1 because no test turns from failing to passing. For all 9 the fix
-resolves the task, no fix does not, and the two containers agree. The table is at the end.
+Run on 2026-12-23. **Of 23 mined tasks, 7 are valid and 16 are dropped. The aim was at least 10, and
+it is missed.** 10 of the 16 are dropped because all their fixed tests ask for more than was told, 4
+because the tests let an incomplete fix pass, 1 because its issue contains the fix, and 1 because no
+test turns from failing to passing. For all 7 the fix resolves the task, no fix does not, and the
+two containers agree. 3 of the 7 are marked as having weak tests, so 4 remain without them. The
+table is at the end.
 
-`tryout validate --repo click` proves for each mined task that its hidden tests fail before the
-fix and pass after it. The rules below were written before the validation runs, and before any
-coding agent saw a task. The first version dropped a whole task for one unfair test; that was changed,
-also before the runs, to setting the single test aside. In doubt a task or a test is left out: a wrong one would spoil every
-comparison made with it, a missing one only makes the set smaller.
+`tryout validate --repo click` proves for each mined task that its hidden tests fail before the fix
+and pass after it. In doubt a task or a test is left out: a wrong one would spoil every comparison
+made with it, a missing one only makes the set smaller.
+
+## When the rules were made
+
+**No coding agent had run on any task when any of these rules was written or changed.** But not all
+rules came before the validation runs, so some were written with results in view:
+
+- *Before the runs:* the numbers of runs, the rule for tests that are not steady, dropping a task
+  with no test that turns, the faults, and setting aside tests that ask for more than was told. That
+  last rule first dropped the whole task; it was changed to single tests before the full runs, after
+  one quick look at each task to get the exact names of its tests.
+- *After the first full run (2026-12-23, 04:47 to 05:14 IST):* one more test was set aside, in 3653,
+  and an incomplete fix was added for that task. This was finished at 12:02 the same day.
+- *After that, following an independent review:* an incomplete fix is now tried on every task, not
+  only on those that lost tests; what counts as one is written down; a fix that breaks something
+  else gives a label; and it is said that tests that passed before count when such a change is
+  judged. These changes dropped 3225 and 3781 and marked 3484 and 3818 as weak; 3642 was marked
+  before. One test in 3637 had been set aside by mistake and counts again; that task stays dropped.
+
+No rule was moved to reach 10 tasks. The changes after the runs took the number from 9 to 7.
 
 ## How a task is tested
 
@@ -20,10 +39,11 @@ comparison made with it, a missing one only makes the set smaller.
 - **Before:** two runs. **After:** 3 runs, then 17 more.
 - A test counts as *fixed* if it fails or errors in both runs before and passes in all 20 after. It
   counts as *kept working* if it passes in all 22. Test ids are stored exactly as the JUnit file
-  gives them (`tests.test_core::test_name[case]`), and an id that is missing from a run did not pass.
-- If a test file does not load before the fix, its tests did not pass before. pytest runs nothing
-  at all when one of several files does not load, so then each file is run alone, and the others
-  are judged by what they do. Any other run that cannot be used drops the task.
+  gives them (`tests.test_core::test_name[case]`), and an id that is missing from a run did not
+  pass.
+- If a test file does not load before the fix, its tests did not pass before. pytest runs nothing at
+  all when one of several files does not load, so then each file is run alone, and the others are
+  judged by what they do. Any other run that cannot be used drops the task.
 - One more run each with the fix and with no fix must resolve and not resolve the task.
 - The older versions of the test files must give the same outcomes in the agent's container as in
   the test container.
@@ -35,9 +55,9 @@ comparison made with it, a missing one only makes the set smaller.
 A test is left out of a task if any of these holds:
 
 1. its runs disagree in that task, in any of the 22 runs;
-2. it was ever seen both to pass and to fail on the same code, in any task or in any recorded run
-   of the unchanged suite. It is then listed under `unsteady_tests` in the recipe with its counts,
-   and all its cases are left out of every task.
+2. it was ever seen both to pass and to fail on the same code, in any task or in any recorded run of
+   the unchanged suite. It is then listed under `unsteady_tests` in the recipe with its counts, and
+   all its cases are left out of every task.
 
 The second part is there because repeating cannot do the job alone. `test_echo_via_pager` failed in
 5 of 269 runs, 1.9%. Three runs would show that only once in 18 times, 20 runs about once in 3, and
@@ -49,56 +69,80 @@ What is left over: a test that passed all 20 runs with the fix may still fail up
 ## Tests that ask for more than was told
 
 Each new or changed test is read against the issue text, the code at the base commit and the note on
-names. One that asks for something found in none of these is set aside: a name, a text, a format or a
-value that the pull request chose, a behavior the issue does not ask for or leaves open, something the
-issue contradicts, or one particular way to build the fix. Doubt counts as unfair.
+names. One that asks for something found in none of these is set aside: a name, a text, a format or
+a value that the pull request chose, a behavior the issue does not ask for or leaves open, something
+the issue contradicts, or one particular way to build the fix. Doubt counts as unfair.
 
-- Tests set aside don't decide whether a task is solved. They stay in `validation.json` with a sentence
-  each, so that results can also be told with them counted.
+- Tests set aside don't decide whether a task is solved. They stay in `validation.json` with a
+  sentence each, so that results can also be told with them counted.
 - If no fixed test is left, the task is dropped as `tests_beyond_statement`.
-- If some are left, or a test file for type checkers is not run, the rest must still tell a whole fix from half of one: the most obvious incomplete fix,
-  in `recipes/partial-fixes/`, must not resolve the task. Tests that passed before count here too. If it does, the task is dropped as
-  `tests_do_not_pin_fix`.
 - A task whose issue contains a working fix is dropped as `issue_contains_fix`. One whose issue only
   points at the line stays, with a label.
 
 The tests, the two readings behind the list and the ways to fix that were tried are in
 [fairness-click.md](fairness-click.md).
 
+## Changes that are not the whole fix
+
+Two kinds are tried, and judged as an agent's answer would be: by all tests that decide, new and
+old.
+
+- **An incomplete fix**, in `recipes/partial-fixes/`: after it, the issue's own complaint still
+  happens for something the issue names. Every task needs one. If it passes, the tests would pay for
+  work that was not done, and the task is dropped as `tests_do_not_pin_fix`.
+- **A regression**, in `recipes/regressions/`: it cures the complaint but breaks something else that
+  worked. If it passes, the task stays and is marked as having weak tests. Every suite misses some,
+  and the label shows where.
+
+A change that alters only annotations, comments, docstrings or imports is refused, since no test
+here could see it. So is a run that cannot be used: it says nothing about the tests.
+`validation.json` keeps which tests turned each change down. Results are to be shown with and
+without the weak tasks.
+
 ## Results
 
-"Fixed" and "kept working" are the tests that decide. "Not steady" is `test_echo_via_pager` in all its
-cases, by its record; no other test disagreed with itself in any run. "Faults caught" is of the
+"Fixed" and "kept working" are the tests that decide. "Not steady" is `test_echo_via_pager` in all
+its cases, by its record; no other test disagreed with itself in any run. "Faults caught" is of the
 one-line faults put into the fix. "None" means that the fix has no line that such a fault fits.
 
-| Pull request | Result | Fixed | Kept working | Set aside | Not steady | Faults caught | Incomplete fix | Labels |
-|---|---|---|---|---|---|---|---|---|
-| [3126](https://github.com/pallets/click/pull/3126) | dropped: `tests_beyond_statement` | 0 | 49 | 4 | 0 |  |  |  |
-| [3225](https://github.com/pallets/click/pull/3225) | valid | 5 | 577 | 2 | 0 | 4 of 6 | turned down |  |
-| [3235](https://github.com/pallets/click/pull/3235) | dropped: `tests_beyond_statement` | 0 | 28 | 1 | 0 |  |  |  |
-| [3239](https://github.com/pallets/click/pull/3239) | dropped: `tests_beyond_statement` | 0 | 732 | 4 | 0 |  |  |  |
-| [3328](https://github.com/pallets/click/pull/3328) | dropped: `tests_beyond_statement` | 0 | 736 | 8 | 0 |  |  |  |
-| [3364](https://github.com/pallets/click/pull/3364) | dropped: `tests_beyond_statement` | 0 | 37 | 2 | 0 |  |  |  |
-| [3404](https://github.com/pallets/click/pull/3404) | dropped: `tests_beyond_statement` | 0 | 619 | 18 | 0 |  |  |  |
-| [3434](https://github.com/pallets/click/pull/3434) | valid | 6 | 28 | 1 | 0 | none | turned down | no fault to try |
-| [3482](https://github.com/pallets/click/pull/3482) | valid | 1 | 255 | 0 | 0 | 1 of 2 |  | hint |
-| [3484](https://github.com/pallets/click/pull/3484) | valid | 3 | 680 | 0 | 0 | none |  | no fault to try |
-| [3493](https://github.com/pallets/click/pull/3493) | dropped: `issue_contains_fix` | 1 | 86 | 0 | 60 | none |  |  |
-| [3507](https://github.com/pallets/click/pull/3507) | valid | 1 | 187 | 1 | 0 | none | turned down | no fault to try |
-| [3637](https://github.com/pallets/click/pull/3637) | dropped: `tests_do_not_pin_fix` | 54 | 0 | 4 | 0 | 0 of 3 | resolves |  |
-| [3642](https://github.com/pallets/click/pull/3642) | valid | 1 | 42 | 0 | 0 | 0 of 3 |  | weak tests, hint |
-| [3653](https://github.com/pallets/click/pull/3653) | valid | 1 | 219 | 1 | 0 | none | turned down | no fault to try |
-| [3678](https://github.com/pallets/click/pull/3678) | dropped: `tests_beyond_statement` | 0 | 766 | 10 | 0 |  |  |  |
-| [3704](https://github.com/pallets/click/pull/3704) | dropped: `tests_beyond_statement` | 0 | 333 | 1 | 0 |  |  |  |
-| [3769](https://github.com/pallets/click/pull/3769) | dropped: `tests_beyond_statement` | 0 | 231 | 6 | 0 |  |  |  |
-| [3781](https://github.com/pallets/click/pull/3781) | valid | 1 | 258 | 0 | 0 | none | turned down | no fault to try |
-| [3818](https://github.com/pallets/click/pull/3818) | valid | 3 | 2 | 3 | 0 | 1 of 3 | turned down |  |
-| [3858](https://github.com/pallets/click/pull/3858) | dropped: `tests_do_not_pin_fix` | 1 | 8 | 0 | 0 | 0 of 8 | resolves |  |
-| [3896](https://github.com/pallets/click/pull/3896) | dropped: `tests_beyond_statement` | 0 | 305 | 24 | 0 |  |  |  |
-| [3929](https://github.com/pallets/click/pull/3929) | dropped: `no_f2p` | 0 | 0 | 0 | 0 |  |  |  |
+| Pull request | Result | Fixed | Kept working | Set aside | Not steady | Faults caught | Incomplete fix | Regression | Labels |
+|---|---|---|---|---|---|---|---|---|---|
+| [3126](https://github.com/pallets/click/pull/3126) | dropped: `tests_beyond_statement` | 0 | 49 | 4 | 0 |  |  |  |  |
+| [3225](https://github.com/pallets/click/pull/3225) | dropped: `tests_do_not_pin_fix` | 5 | 577 | 2 | 0 | 4 of 6 | passes | turned down |  |
+| [3235](https://github.com/pallets/click/pull/3235) | dropped: `tests_beyond_statement` | 0 | 28 | 1 | 0 |  |  |  |  |
+| [3239](https://github.com/pallets/click/pull/3239) | dropped: `tests_beyond_statement` | 0 | 732 | 4 | 0 |  |  |  |  |
+| [3328](https://github.com/pallets/click/pull/3328) | dropped: `tests_beyond_statement` | 0 | 736 | 8 | 0 |  |  |  |  |
+| [3364](https://github.com/pallets/click/pull/3364) | dropped: `tests_beyond_statement` | 0 | 37 | 2 | 0 |  |  |  |  |
+| [3404](https://github.com/pallets/click/pull/3404) | dropped: `tests_beyond_statement` | 0 | 619 | 18 | 0 |  |  |  |  |
+| [3434](https://github.com/pallets/click/pull/3434) | valid | 6 | 28 | 1 | 0 | none | turned down | turned down | no fault to try |
+| [3482](https://github.com/pallets/click/pull/3482) | valid | 1 | 255 | 0 | 0 | 1 of 2 | turned down | turned down | hint |
+| [3484](https://github.com/pallets/click/pull/3484) | valid | 3 | 680 | 0 | 0 | none | turned down | passes | **weak tests**, no fault to try |
+| [3493](https://github.com/pallets/click/pull/3493) | dropped: `issue_contains_fix` | 1 | 86 | 0 | 60 | none |  |  |  |
+| [3507](https://github.com/pallets/click/pull/3507) | valid | 1 | 187 | 1 | 0 | none | turned down | turned down | no fault to try |
+| [3637](https://github.com/pallets/click/pull/3637) | dropped: `tests_do_not_pin_fix` | 55 | 0 | 3 | 0 | 0 of 3 | passes |  |  |
+| [3642](https://github.com/pallets/click/pull/3642) | valid | 1 | 42 | 0 | 0 | 0 of 3 | turned down | passes | **weak tests**, hint |
+| [3653](https://github.com/pallets/click/pull/3653) | valid | 1 | 219 | 1 | 0 | none | turned down | turned down | no fault to try |
+| [3678](https://github.com/pallets/click/pull/3678) | dropped: `tests_beyond_statement` | 0 | 766 | 10 | 0 |  |  |  |  |
+| [3704](https://github.com/pallets/click/pull/3704) | dropped: `tests_beyond_statement` | 0 | 333 | 1 | 0 |  |  |  |  |
+| [3769](https://github.com/pallets/click/pull/3769) | dropped: `tests_beyond_statement` | 0 | 231 | 6 | 0 |  |  |  |  |
+| [3781](https://github.com/pallets/click/pull/3781) | dropped: `tests_do_not_pin_fix` | 1 | 258 | 0 | 0 | none | passes |  |  |
+| [3818](https://github.com/pallets/click/pull/3818) | valid | 3 | 2 | 3 | 0 | 1 of 3 | turned down | passes | **weak tests** |
+| [3858](https://github.com/pallets/click/pull/3858) | dropped: `tests_do_not_pin_fix` | 1 | 8 | 0 | 0 | 0 of 8 | passes |  |  |
+| [3896](https://github.com/pallets/click/pull/3896) | dropped: `tests_beyond_statement` | 0 | 305 | 24 | 0 |  |  |  |  |
+| [3929](https://github.com/pallets/click/pull/3929) | dropped: `no_f2p` | 0 | 0 | 0 | 0 |  |  |  |  |
 
-How strict the tests are is less sure for some tasks: 3642 is marked weak, because its one test only
-looks for a warning, and in 5 tasks there was no fault to try. In 3482, 3507, 3642, 3653 and
-3781 a single fixed test decides.
+"Passes" means that the tests let the change through. An empty field was not tried: most tasks were
+dropped before, and dropped tasks need no regression.
+
+**New tests and old ones.** In all 7 valid tasks at least one new or changed test turns the
+incomplete fix down, so all 7 remain if only those count. That rests on incomplete fixes chosen
+after the first runs. The changes tried first for 3225, 3507 and 3653 are now listed as regressions,
+and only tests that passed before the fix notice them. So those tests guard what already worked,
+there and in 3434 and 3482; no new test notices any of the regressions.
+
+**How sure this is.** 3484, 3642 and 3818 are weak: a change that cures the complaint and breaks
+something else passes all their tests. In 4 of the 7 there was no line to put a fault into: 3434,
+3484, 3507 and 3653. In 3482, 3507, 3642 and 3653 a single fixed test decides. One incomplete fix
+and one regression per task show what the tests miss there, not all that they miss.
 
 A dropped task is kept here as its `validation.json` alone, without the issue text and the patches.

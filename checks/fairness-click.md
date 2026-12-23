@@ -27,7 +27,7 @@ Written down before a second reader's answers were opened and before the validat
 | 3704 | `test_isolated_filesystem_deprecated` | The issue is about threads; the comments move the deprecation to another issue |
 | 3769 | `test_progressbar_lands_on_final_position` | Besides `20/20` it wants `bar.pos == 20`. The percentage, which the issue names as the example, is right because it looks at `finished`; the same fix for the position leaves `pos` at 14 |
 | 3818 | `test_interrupt_while_reporting_error`; `test_interrupt_while_exiting_after_success` | Which exit code wins after a late interrupt is not said, nor that `sys.exit` is called twice |
-| 3896 | every case that passes `context_settings` | The parameter's name is told nowhere |
+| 3896 | every case that passes `context_settings` | They pass it to `invoke()`. The issue knows the name only as the command's own setting, and `invoke()` has no such parameter |
 
 Fair in all tests: 3434, 3482, 3484, 3493, 3642, 3653, 3781, 3858. Two of these go a little beyond the
 words of the issue, but follow from the code: `prompt` shares the helper that `confirm` uses (3653),
@@ -84,27 +84,48 @@ A name that the tests need is given to the agent if the output of the tests befo
 |---|---|---|---|
 | 3637 | `PowerShellComplete` | Yes, it is the import that fails | None: the output format is still told nowhere |
 | 3678 | `_click_default_help` | No, the test compares it with another name | The tests stay set aside |
-| 3896 | `context_settings` | No, the error is about an argument, not a missing name | The tests stay set aside |
+| 3896 | `context_settings`, as a parameter of `invoke()` | No, the error is about an argument, not a missing name | The tests stay set aside |
 
-## What is left must tell a whole fix from half of one
+## The tests must tell a whole fix from half of one
 
-For each task that lost a test and has others left, the most obvious incomplete fix is in
-`recipes/partial-fixes/`. The task only stays if the remaining tests turn that down. 3781 and 3858
-count too: their files for type checkers are not run.
+After an **incomplete fix** the issue's own complaint still happens for something the issue names. One
+is tried on every task that has tests left, from `recipes/partial-fixes/`. The task only stays if the
+tests turn it down.
 
 | Pull request | The incomplete fix | Fixed tests that fail | Kept-working tests that fail | Task |
 |---|---|---|---|---|
-| 3225 | Don't call a default that is a class; other callables still are, and a class given as the default no longer is | 0 of 5 | 6 of 577 | stays |
-| 3434 | Print the program name but leave a space after it | 6 of 6 | 0 of 28 | stays |
-| 3507 | Put the brackets always, also where a command is needed | 0 of 1 | 1 of 187 | stays |
-| 3637 | Print a script for PowerShell, but no completions | 0 of 54 | 0 of 0 | dropped |
-| 3653 | Always take the colors out in `confirm`, also when they are wanted | 0 of 1 | 1 of 219 | stays |
-| 3781 | Allow a path in the type of the argument only | 1 of 1 | 0 of 258 | stays |
+| 3225 | Leave out the call only for a class that comes from `flag_value`; a function named there is still called | 0 of 5 | 0 of 577 | dropped |
+| 3434 | Print the line for a command's own help only; `write_usage` called directly, as in the issue, still prints an empty line | 4 of 6 | 0 of 28 | stays |
+| 3482 | Keep the pager from closing the stream it is given, but not the wrapper around it that takes the colors out | 1 of 1 | 0 of 255 | stays |
+| 3484 | Tell the callback the source early, but not for a default | 3 of 3 | 0 of 680 | stays |
+| 3507 | Mark the command as optional only in groups that take several commands | 1 of 1 | 0 of 187 | stays |
+| 3637 | Print a script for PowerShell, but no completions | 0 of 55 | 0 of 0 | dropped |
+| 3642 | Swap the order of the two comparisons | 1 of 1 | 0 of 42 | stays |
+| 3653 | Take the colors out in `confirm` only if the context turns colors off | 1 of 1 | 0 of 219 | stays |
+| 3781 | Accept a path when running, but leave the type of the argument, which is the complaint, as it was | 0 of 1 | 0 of 258 | dropped |
 | 3818 | Guard only the message `Aborted!` | 1 of 3 | 0 of 2 | stays |
 | 3858 | Let `click.Path` take a type argument, but don't derive it from `path_type` | 0 of 1 | 0 of 8 | dropped |
 
-In 3225, 3507 and 3653 only tests that passed before turn the incomplete fix down: it does what the issue
-asks and breaks something else. The fixed tests of these three do not tell it from the whole fix.
+After a **regression**, from `recipes/regressions/`, the complaint is gone but something else that
+worked is not. If the tests miss it, the task stays and is marked as weak.
+
+| Pull request | The change that breaks something | Fixed tests that fail | Kept-working tests that fail | Verdict |
+|---|---|---|---|---|
+| 3225 | Never call a default that is a class, also one given as `default` | 0 of 5 | 6 of 577 | noticed |
+| 3434 | Print the name with no space after it for arguments either | 0 of 6 | 23 of 28 | noticed |
+| 3482 | Never take the colors out for standard output | 0 of 1 | 1 of 255 | noticed |
+| 3484 | Set the source early and never restore it when the option loses to another | 0 of 3 | 0 of 680 | tests are weak |
+| 3507 | Put the brackets always, also where a command is needed | 0 of 1 | 1 of 187 | noticed |
+| 3642 | Never treat the value as a dash | 0 of 1 | 0 of 42 | tests are weak |
+| 3653 | Always take the colors out in `confirm`, also when they are wanted | 0 of 1 | 1 of 219 | noticed |
+| 3818 | Leave with code 1 from inside, also when the caller asked for the exception | 0 of 3 | 0 of 2 | tests are weak |
+
+3225 was dropped by its incomplete fix, which leaves plain functions called as before. A comment in its
+issue names them, but every test that counts uses a class. In 3781 the complaint is about the
+type that a type checker sees, and no test here can see that; the same holds for 3858.
+
+The regressions of 3225, 3507 and 3653 were first taken for incomplete fixes. They are not: the complaint is gone after
+them. Each of the three then got a real one.
 
 ## Hints in the issue text
 
