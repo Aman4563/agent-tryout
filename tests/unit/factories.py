@@ -184,7 +184,8 @@ def grading() -> Grading:
     return Grading(
         schema_version=1,
         run_id="click-3012.claude-sonnet-high.s1.a1",
-        resolved=False,
+        verdict="not_solved",
+        review=[],
         f2p_passed=0,
         f2p_total=1,
         p2p_failed=[],
@@ -194,8 +195,7 @@ def grading() -> Grading:
         collection_error=False,
         failure_mode="gate_fail",
         process=process(),
-        regrade_agrees=None,
-        manual_review=False,
+        unstable=False,
     )
 
 

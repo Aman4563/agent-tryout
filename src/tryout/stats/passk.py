@@ -10,25 +10,43 @@ from typing import Self
 
 from pydantic import ConfigDict, Field, model_validator
 
-from tryout.schema import Strict
+from tryout.schema import Strict, Verdict
 
 
 class TaskScore(Strict):
-    """One agent's usable runs on one task. ``n`` is 0 when none of its runs was usable."""
+    """One agent's usable runs on one task. ``n`` is 0 when none of its runs was usable.
+
+    ``unread`` has no default: whoever builds a score has to say how many of its runs pass the
+    tests and wait for a person. They are among ``n`` and never among ``c``."""
 
     task_id: str
     repo: str
     n: int = Field(ge=0)
     c: int = Field(ge=0)  # the runs that solved the task
+    unread: int = Field(ge=0)
     # The sum over the n runs; None if the cost of any of them is unknown.
     cost_usd: float | None = Field(ge=0, allow_inf_nan=False)
     wall_s: float = Field(ge=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _solved_at_most_all(self) -> Self:
-        if self.c > self.n:
-            raise ValueError(f"{self.c} solved of {self.n} runs")
+        if self.c + self.unread > self.n:
+            raise ValueError(f"{self.c} solved and {self.unread} unread of {self.n} runs")
         return self
+
+    @classmethod
+    def of(
+        cls,
+        task_id: str,
+        repo: str,
+        verdicts: Sequence[Verdict],
+        cost_usd: float | None,
+        wall_s: float,
+    ) -> Self:
+        """The score of runs with these verdicts."""
+        solved, unread = verdicts.count("solved"), verdicts.count("unread")
+        return cls(task_id=task_id, repo=repo, n=len(verdicts), c=solved, unread=unread,
+                   cost_usd=cost_usd, wall_s=wall_s)  # fmt: skip
 
 
 class Interval(Strict):

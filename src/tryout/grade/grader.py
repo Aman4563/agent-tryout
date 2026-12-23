@@ -1,0 +1,290 @@
+"""The verdict on one run: does the agent's change fix the bug?
+
+The hidden tests run in a container that no agent has touched, offline, on the base commit with
+the part of the change that ``apply`` lets through. The tests cannot write to that workspace.
+
+The change has solved the task when every test that decides has passed by name, pytest came to its
+own end and says what its report says, no gate fired, and there is nothing that a person has to
+look at first. Every change is tested twice; a third time if the two disagree.
+"""
+
+from __future__ import annotations
+
+import secrets
+import subprocess
+import tempfile
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from pydantic import Field, ValidationError
+
+from tryout import store
+from tryout.env.recipe import Recipe
+from tryout.env.testrun import PatchError, TestRun, apply_patches, run_tests
+from tryout.grade.apply import FilteredDiff, HarnessVoid, Trees, filter_diff
+from tryout.grade.gates import gate_hits, shown
+from tryout.mine.split import parse_diff_files
+from tryout.sandbox import docker
+from tryout.sandbox.collect import tar_workspace
+from tryout.sandbox.workspace import populate
+from tryout.schema import Event, Judged, TaskSpec, Validation, Verdict
+
+GRADE_TIMEOUT_S = 600
+MAX_FAULTS = 3  # of the harness, for one result
+
+
+class Outcome(Judged):
+    diff_empty: bool  # nothing is left to apply: no change, or only to tests and the like
+    f2p_passed: list[str]
+    f2p_total: int
+    p2p_failed: list[str]  # a test that is missing counts as failed
+    discarded_test_edits: list[str]
+    protected_edits_removed: list[str]
+    # Other files that were not applied: they steer the test runner, or were left behind.
+    other_edits_removed: list[str] = Field(default_factory=list)
+    set_aside_failed: list[str] = Field(default_factory=list)  # these never decide
+    collection_error: bool
+    unusable: str | None = None  # why the test run says nothing, if so
+    timed_out: bool = False
+    looks: int  # test runs that counted: two, or three
+    unstable: bool  # the first two disagreed
+    not_counted: list[str] = Field(default_factory=list)  # runs that were made again, and why
+    test_seconds: float  # of all the runs
+    notes: list[str] = Field(default_factory=list)  # odd, and of no weight
+
+
+def read_trajectory(path: Path) -> list[Event]:
+    """The agent's events. A run without them cannot be graded: nobody could say that it did not
+    use the web."""
+    try:
+        with open(path, "rb") as lines:
+            events = [Event.model_validate_json(line) for line in lines if line.strip()]
+    except (OSError, ValidationError):
+        raise HarnessVoid("trajectory-unreadable") from None
+    if not events:
+        raise HarnessVoid("trajectory-empty")
+    return events
+
+
+def _failing(run: TestRun, tests: list[str]) -> list[str]:
+    if run.unusable is not None:
+        return list(tests)
+    return [test for test in tests if run.outcomes.get(test) != "passed"]
+
+
+def _counts(summary: str) -> Counter[str] | None:
+    """What a last line of pytest's says: "1 failed, 2 passed in 0.10s", or None if it does not
+    read as one after all. ``_SUMMARY`` lets through lines with trailing text that the graded
+    code could have printed, so a number that is not one is a sign, not a reason to raise."""
+    found: Counter[str] = Counter()
+    for part in summary.strip("= ").rpartition(" in ")[0].split(", "):
+        number, _, word = part.partition(" ")
+        if not number.isdigit():
+            return None
+        found["error" if word == "errors" else word] += int(number)
+    return found
+
+
+def report_problem(run: TestRun, recipe: Recipe) -> str | None:
+    """Why the report of a run that looks usable is not believed, if so.
+
+    pytest prints its last line after it has written the report, so a program that writes a
+    report and stops the process leaves the line out, and one that changes the report afterwards
+    contradicts it. Every line that reads like pytest's last one has to agree.
+    """
+    if run.unusable is not None or recipe.language != "python" or "pytest" not in recipe.test_cmd:
+        return None
+    # A run so noisy that the cap was hit could bury pytest's real last line past it.
+    if run.summaries_capped:
+        return "report_and_output_disagree"
+    if not run.summaries:
+        return "ended_early"
+    for summary in run.summaries:
+        said = _counts(summary)
+        # An expected failure is "skipped" in the report; an error can stand beside a pass.
+        if said is None or (
+            run.marks["failure"] != said["failed"]
+            or run.marks["error"] != said["error"]
+            or run.marks["clean"] > said["passed"] + said["xpassed"]
+        ):
+            return "report_and_output_disagree"
+    return None
+
+
+_PROBLEMS = {
+    "ended_early": "a test run stopped before pytest's own end",
+    "report_and_output_disagree": "the report of a test run is not what pytest printed",
+}
+
+
+@dataclass
+class Looks:
+    """Test runs of one change. ``runs`` holds those that count, each with its verdict."""
+
+    runs: list[tuple[TestRun, bool]] = field(default_factory=list)
+    not_counted: list[str] = field(default_factory=list)
+    seconds: float = 0.0
+
+    @property
+    def passed(self) -> bool:
+        return sum(good for _, good in self.runs) == 2
+
+    @property
+    def unstable(self) -> bool:
+        return len({good for _, good in self.runs}) > 1
+
+
+def look_twice(run_once: Callable[[], TestRun], passes: Callable[[TestRun], bool]) -> Looks:
+    """Two runs of the tests, and a third if they disagree: passes and failures get the same
+    number of looks, so luck helps neither.
+
+    A run that the harness broke is made again and is no look. So is the one that runs out of
+    time first: that can be the machine. Whatever else goes wrong in a run is the change's doing
+    or could be, and counts as a failure; to repeat it would give a change that fails now and
+    then more tries. Raises HarnessVoid if the harness fails ``MAX_FAULTS`` times.
+    """
+    found = Looks()
+    while len(found.runs) < 2 or (len(found.runs) == 2 and found.unstable):
+        try:
+            run = run_once()
+        except (HarnessVoid, PatchError):
+            raise
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            found.not_counted.append(f"harness: {type(error).__name__}")
+            if len([why for why in found.not_counted if why != "timed_out"]) == MAX_FAULTS:
+                raise HarnessVoid("test-container") from error
+            continue
+        found.seconds += run.seconds
+        if run.timed_out and "timed_out" not in found.not_counted:
+            found.not_counted.append("timed_out")
+            continue
+        found.runs.append((run, passes(run)))
+    return found
+
+
+def _judge(
+    filtered: FilteredDiff,
+    events: list[Event],
+    recipe: Recipe,
+    v: Validation,
+    run_once: Callable[[], TestRun],
+    untouched: Callable[[], bool],
+) -> Outcome:
+    found = gate_hits(filtered, events, recipe)
+    deciding = [*v.f2p, *v.p2p]
+    looks = look_twice(
+        run_once, lambda run: not _failing(run, deciding) and not report_problem(run, recipe)
+    )
+    for run, _ in looks.runs:
+        if problem := report_problem(run, recipe):
+            found.look(_PROBLEMS[problem])
+    passed = looks.passed
+    if not untouched():
+        found.look("the workspace is not what it was before the tests")
+        passed = False
+    run = next(run for run, good in looks.runs if good == looks.passed)
+    problem = report_problem(run, recipe)
+    failing = set(_failing(run, deciding))
+    verdict: Verdict = "solved"
+    if not passed or found.hits:
+        verdict = "not_solved"
+    elif found.review:
+        verdict = "unread"
+    return Outcome(
+        verdict=verdict,
+        gates=found.hits,
+        review=found.review,
+        notes=found.notes,
+        diff_empty=not filtered.kept,
+        f2p_passed=[test for test in v.f2p if test not in failing],
+        f2p_total=len(v.f2p),
+        p2p_failed=[test for test in v.p2p if test in failing],
+        discarded_test_edits=[shown(path) for path in filtered.paths("test")],
+        protected_edits_removed=[shown(path) for path in filtered.paths("protected")],
+        other_edits_removed=[shown(path) for path in filtered.paths("runner", "leftover")],
+        set_aside_failed=_failing(run, [item.test for item in v.set_aside]),
+        collection_error=run.collection_error or problem is not None,
+        unusable=problem or run.unusable,
+        timed_out=run.timed_out,
+        looks=len(looks.runs),
+        unstable=looks.unstable,
+        not_counted=looks.not_counted,
+        test_seconds=round(looks.seconds, 3),
+    )
+
+
+def _fresh_volume(task: TaskSpec, recipe: Recipe, image: str) -> str:
+    name = "tryout-ws-grade-" + secrets.token_hex(6)
+    docker.volume_create(name, labels={"tryout.run": name})
+    try:
+        populate(name, task.repo, task.base_sha, recipe.prepare, image, recipe.env)
+    except BaseException:
+        docker.rm_by_label(name)
+        raise
+    return name
+
+
+def _remove(name: str) -> None:
+    if left := docker.rm_by_label(name):
+        raise RuntimeError(f"could not remove {', '.join(left)}")
+
+
+def grade_outcome(
+    task: TaskSpec,
+    v: Validation,
+    recipe: Recipe,
+    image: str,
+    run_dir: Path,
+    timeout_s: int = GRADE_TIMEOUT_S,
+) -> Outcome:
+    """Grade the ``agent.diff`` and ``trajectory.jsonl`` in ``run_dir``.
+
+    Raises HarnessVoid if the harness made that impossible. Whatever the agent's change itself
+    does, a broken build or a hanging test, is a result: not resolved.
+    """
+    if v.status != "valid" or not v.f2p or not v.tests or v.task_id != task.id:
+        raise ValueError(f"{task.id} has no valid task to grade by")
+    events = read_trajectory(run_dir / "trajectory.jsonl")
+    try:
+        diff = (run_dir / "agent.diff").read_bytes()
+    except OSError:
+        raise HarnessVoid("diff-missing") from None
+    hidden = store.read_task(task.id)[2]
+    names = {
+        path for file in parse_diff_files(hidden) for path in (file.path, file.old_path) if path
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        trees = Trees(Path(tmp))
+        volume = _fresh_volume(task, recipe, image)
+        try:
+            # The workspace as every agent finds it, packed as it was for ``agent.diff``.
+            pack = Path(tmp) / "workspace.tar"
+            base = trees.load(tar_workspace(volume, image, recipe.ignore_globs, pack))
+            filtered = filter_diff(diff, recipe, trees, base, names)
+            try:
+                kept = filtered.kept.encode("utf-8", "surrogateescape")
+                wanted = trees.patched(trees.patched(base, kept), hidden.encode())
+            except subprocess.CalledProcessError:
+                raise HarnessVoid("test-patch-apply") from None
+            try:
+                apply_patches(image, volume, recipe, [filtered.kept, hidden])
+            except PatchError as error:
+                reason = "diff-apply" if error.number == 1 else "test-patch-apply"
+                raise HarnessVoid(reason) from None
+
+            def run_once() -> TestRun:
+                run = run_tests(image, volume, recipe, v.tests, timeout_s, [], read_only=True)
+                if run.left_behind:
+                    _remove(run.left_behind)
+                return run
+
+            def untouched() -> bool:
+                return wanted == trees.load(tar_workspace(volume, image, recipe.ignore_globs, pack))
+
+            if not untouched():
+                raise HarnessVoid("workspace-differs")
+            return _judge(filtered, events, recipe, v, run_once, untouched)
+        finally:
+            _remove(volume)
