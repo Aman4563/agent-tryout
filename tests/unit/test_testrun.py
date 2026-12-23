@@ -51,7 +51,7 @@ class Harness:
 
     def _run(self, args: list[str], **kw: Any) -> subprocess.CompletedProcess[bytes]:
         self.calls.append((args, kw.get("input")))
-        if "apply" in args and self.apply_code and kw["input"] == b"bad":
+        if args[-1] == testrun._APPLY and self.apply_code and kw["input"] == b"bad":
             raise subprocess.CalledProcessError(self.apply_code, args, stderr=b"does not apply")
         if args[0] == "rm":
             return subprocess.CompletedProcess(args, self.rm_code, b"", b"")
@@ -104,10 +104,10 @@ def test_the_container_is_offline_and_hardened_like_the_agents(harness: Harness)
 
 def test_patches_go_in_order_through_stdin_and_empty_ones_are_skipped(harness: Harness) -> None:
     harness.go(patches=["first", "", "caf\u00e9", b"caf\xe9".decode("utf-8", "surrogateescape")])
-    applied = [(args, data) for args, data in harness.calls if "apply" in args]
+    applied = [(args, data) for args, data in harness.calls if args[-1] == testrun._APPLY]
     assert [data for _, data in applied] == [b"first", "caf\u00e9".encode(), b"caf\xe9"]
     for args, _ in applied:
-        assert args[-3:] == ["apply", "--binary", "-"]
+        assert args[-3:-1] == ["sh", "-c"]
         assert args[:3] == docker.EXEC_AS_AGENT and "-i" in args
 
 
@@ -217,3 +217,17 @@ def test_a_container_that_died_is_no_test_result(harness: Harness) -> None:
     harness.xml, harness.running = None, b"false\n"
     with pytest.raises(RuntimeError, match="container"):
         harness.go()
+
+
+def test_attributes_do_not_change_what_a_patch_writes(tmp_path: Path) -> None:
+    """The script that applies a patch, on this machine's git."""
+    git = ["git", "-c", "init.defaultBranch=main"]
+    subprocess.run([*git, "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitattributes").write_text("* text eol=crlf working-tree-encoding=UTF-16\n")
+    patch = (
+        "diff --git a/x.py b/x.py\nnew file mode 100644\n--- /dev/null\n+++ b/x.py\n"
+        "@@ -0,0 +1 @@\n+x = 1\n"
+    )
+    script = ["sh", "-c", testrun._APPLY]
+    subprocess.run(script, cwd=tmp_path, input=patch.encode(), check=True)
+    assert (tmp_path / "x.py").read_bytes() == b"x = 1\n"

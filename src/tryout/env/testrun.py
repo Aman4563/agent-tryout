@@ -30,7 +30,13 @@ from tryout.sandbox.container import HARDENING, HOME, NO_IPV6, WORKSPACE
 JUNIT = "/tmp/junit.xml"  # noqa: S108 (a tmpfs inside the container)
 TAIL_BYTES = 16 * 1024
 _CHUNK = 1 << 16
-_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+# A .gitattributes in the workspace could change what git writes: line ends, encodings. The diffs
+# are made without attributes, so they are applied without them; this file outranks all others.
+_APPLY = """
+attributes='* !text !eol !crlf !ident !filter !working-tree-encoding'
+mkdir -p .git/info && echo "$attributes" > .git/info/attributes || exit 125
+exec git apply --binary -
+"""
 
 
 Unusable = Literal[
@@ -79,13 +85,10 @@ def _require_running(container: str) -> None:
 
 
 def _apply(container: str, patch: str, number: int, count: int) -> None:
-    # A .gitattributes in the workspace could change what git writes: line ends, encodings. The
-    # diffs are made without attributes too.
-    argv = [*docker.EXEC_AS_AGENT, "-i", "-e", f"GIT_ATTR_SOURCE={_EMPTY_TREE}"]
-    argv += ["-w", WORKSPACE, container]
+    argv = [*docker.EXEC_AS_AGENT, "-i", "-w", WORKSPACE, container, "sh", "-c", _APPLY]
     data = patch.encode("utf-8", "surrogateescape")  # the way a diff's other bytes are read
     try:
-        docker.run([*argv, "git", "apply", "--binary", "-"], input=data)
+        docker.run(argv, input=data)
     except subprocess.CalledProcessError as error:
         detail = (error.stderr or b"").decode("utf-8", "replace").strip()
         _require_running(container)
