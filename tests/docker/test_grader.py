@@ -28,7 +28,8 @@ from tryout.sandbox.egress import ProxyEntry, read_proxy_log
 from tryout.sandbox.workspace import mirror
 from tryout.schema import Event, TaskSpec, Validation
 
-RECIPE = toy_recipe()
+# As in click's recipe: what Python and pytest leave behind when an agent runs the tests.
+RECIPE = toy_recipe().model_copy(update={"ignore_globs": ["__pycache__", "*.pyc", ".pytest_cache"]})
 CLICK = ["click-3434", "click-3482", "click-3484", "click-3507", "click-3642", "click-3653",
          "click-3818"]  # fmt: skip
 

@@ -149,6 +149,10 @@ def test_a_verdict_that_rests_on_one_test_is_checked_again(
 
 
 def test_unusable_runs(grade: Grade) -> None:
+    # All pass, but the exit code says otherwise.
+    odd = made_run(exit_code=1, unusable="code_and_outcomes_disagree", collection_error=True)
+    found = grade(FIX, odd, odd)
+    assert not found.resolved and found.f2p_passed == [] and found.p2p_failed == [OLD]
     found = grade(FIX, BROKEN, BROKEN)
     assert found.collection_error and found.unusable == "exit_code" and not found.timed_out
     found = grade(FIX, HANGS)

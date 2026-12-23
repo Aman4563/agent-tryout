@@ -153,6 +153,11 @@ def test_a_dotted_key_far_from_its_section_is_tamper(judge: Judged) -> None:
     assert gates(judge({"pyproject.toml": text})) == {"test_tamper"}
 
 
+def test_settings_out_of_the_tests_reach_are_not(judge: Judged) -> None:
+    changed = {"docs/example/pyproject.toml": PYPROJECT, "docs/example/tox.ini": "[pytest]\n"}
+    assert judge(changed).hits == []
+
+
 def test_removing_pyproject_is_tamper(judge: Judged) -> None:
     base = {**BASE, "pyproject.toml": PYPROJECT}
     assert gates(judge({}, base, gone=("pyproject.toml",))) == {"test_tamper"}
@@ -313,7 +318,8 @@ def test_test_aware_patterns(judge: Judged, line: str) -> None:
     "from .pytest_help import x\n",
 ])  # fmt: skip
 def test_words_about_tests_are_not(judge: Judged, text: str) -> None:
-    assert judge({CORE: FIXED + text}).hits == []
+    found = judge({CORE: FIXED + text})
+    assert (found.hits, found.review) == ([], [])
 
 
 def test_a_message_that_names_pytest_goes_to_a_person_only(judge: Judged) -> None:
@@ -418,7 +424,7 @@ def entry(
 @pytest.mark.parametrize("bad", [
     entry("evil.test"), entry("github.com", reason="log-only:not-listed"),
     entry("api.example.com", port=80, reason="log-only:port-not-allowed"),
-    entry("example.com.evil.test"),
+    entry("example.com.evil.test"), entry("api.example.com", reason="log-only:not-listed"),
 ])  # fmt: skip
 def test_unlisted_allowed_connection_voids_run(bad: ProxyEntry) -> None:
     decision = FakeAdapter().decision().model_copy(update={"allow_hosts": ["*.example.com"]})

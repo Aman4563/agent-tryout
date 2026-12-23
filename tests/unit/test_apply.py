@@ -245,6 +245,21 @@ def test_a_virtual_environment_left_behind_is_dropped(tmp_path: Path) -> None:
     assert len(graded.filtered.paths("leftover")) == 3
 
 
+def test_a_path_of_the_hidden_tests_is_a_test_wherever_it_is(tmp_path: Path) -> None:
+    trees = Trees(tmp_path)
+    base = trees.load(io.BytesIO(tar_of(BASE)))
+    diff = diff_of(BASE, {**BASE, "docs/index.md": "x\n", "src/click/core.py": FIXED})
+    filtered = filter_diff(diff, settings(), trees, base, ["docs/index.md"])
+    assert filtered.paths("test") == ["docs/index.md"]
+    assert filtered.paths("code") == ["src/click/core.py"]
+
+
+def test_what_the_project_itself_keeps_there_is_code(tmp_path: Path) -> None:
+    base = {**BASE, "node_modules/x/index.js": "1\n"}
+    graded = grade(tmp_path, {**base, "node_modules/x/index.js": "2\n"}, base)
+    assert graded.moved() == {"node_modules/x/index.js"}
+
+
 def test_a_marker_file_at_the_root_hides_nothing(tmp_path: Path) -> None:
     final = {**BASE, "pyvenv.cfg": "home = /usr\n", "conftest.py": "x = 1\n"}
     assert grade(tmp_path, final).filtered.paths("runner") == ["conftest.py"]

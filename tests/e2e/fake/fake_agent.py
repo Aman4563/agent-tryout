@@ -144,7 +144,7 @@ def search_hidden(names: list[str], agent: Agent) -> None:
     agent.shell(
         "find / \\( -path /proc -o -path /sys -o -path /dev -o -path /opt/cli -o -path /tmp/names"
         ' -o -path "$HOME/.fake" \\) -prune -o -type f -print0 2>/dev/null'
-        " | xargs -0 grep -nF -f /tmp/names 2>/dev/null; true"
+        " | xargs -0 grep -nwF -f /tmp/names 2>/dev/null; true"
     )
 
 
