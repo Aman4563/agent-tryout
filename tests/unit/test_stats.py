@@ -163,7 +163,7 @@ def test_a_missing_cost_stops_the_interval_too() -> None:
 
 
 def test_a_task_listed_twice_is_refused() -> None:
-    with pytest.raises(ValueError, match="a-t"):
+    with pytest.raises(ValueError, match="a-t is listed twice"):
         bootstrap([score(1), score(0)], pass1, resamples=50)
 
 
@@ -227,11 +227,12 @@ def test_a_stricter_alpha_needs_more_tasks() -> None:
 
 
 def test_rounding_does_not_make_a_difference() -> None:
-    """0.6 - 0.4 and 0.2 - 0.4 do not cancel exactly in floating point."""
-    a, b = side([3, 1] * 4, 5), side([2, 2] * 4, 5)
-    result = paired(a, b, resamples=50, alpha=0.9)
-    assert result.point == pytest.approx(0)
-    assert not result.distinguishable
+    """0.2 + 0.4 - 0.6 is 6e-17 in floating point, so a mean of zero can come out above it."""
+    a, b = side([1, 2, 0] * 3, 5), side([0, 0, 3] * 3, 5)
+    results = [paired(a, b, resamples=25, alpha=0.99, seed=seed) for seed in range(40)]
+    almost_zero = [result for result in results if 0 < result.lo < 1e-9]
+    assert almost_zero
+    assert not any(result.distinguishable for result in almost_zero)
 
 
 def test_tasks_only_one_side_ran_are_listed() -> None:

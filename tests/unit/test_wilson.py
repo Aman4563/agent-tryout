@@ -44,8 +44,12 @@ def test_more_runs_of_the_same_tasks_do_not_narrow_the_interval() -> None:
 def test_repos_count_equally_and_agreeing_tasks_still_leave_doubt() -> None:
     interval = rate_interval(scores([1] * 10) + scores([0] * 40, repo="b"))
     assert interval.point == 0.5
-    assert interval.lo < 0.4
-    assert interval.hi > 0.53
+    solved, failed = rate_interval(scores([1] * 10)), rate_interval(scores([0] * 40))
+    assert interval.lo == pytest.approx(0.5 - (1 - solved.lo) / 2)
+    assert interval.hi == pytest.approx(0.5 + failed.hi / 2)
+    both = rate_interval(scores([0, 1] * 5) + scores([0, 1] * 5, repo="b"))
+    alone = rate_interval(scores([0, 1] * 5))
+    assert both.hi - 0.5 == pytest.approx((alone.hi - 0.5) / math.sqrt(2))
 
 
 def test_a_task_without_runs_is_refused() -> None:
@@ -77,7 +81,22 @@ def test_a_cost_interval_also_shows_how_much_the_spend_varies() -> None:
     data = [score(1, task=str(i), cost=10.0**i) for i in range(5)]
     drawn, interval = bootstrap(data, cost_per_resolved), cost_interval(data)
     assert interval.lo == drawn.lo < cost_by_rate(data).lo
-    assert interval.hi == max(drawn.hi, cost_by_rate(data).hi)
+    assert interval.hi == drawn.hi > cost_by_rate(data).hi
+
+
+def test_a_cost_interval_also_shows_how_little_a_few_solves_say() -> None:
+    data = scores([1] * 7)
+    drawn, interval = bootstrap(data, cost_per_resolved), cost_interval(data)
+    assert (drawn.lo, drawn.hi) == (1, 1)
+    assert interval.hi == pytest.approx((7 + 1.959964**2) / 7, abs=1e-6)
+
+
+def test_many_runs_of_one_task_do_not_count_as_many_tasks() -> None:
+    even = cost_by_rate([score(1, 2, cost=2.0), score(1, 2, task="u", cost=2.0)])
+    uneven = cost_by_rate([score(1, 2, cost=2.0), score(50, 100, task="u", cost=100.0)])
+    assert uneven.point == even.point == 2.0
+    assert uneven.lo < even.lo
+    assert uneven.hi > even.hi
 
 
 def test_a_cost_interval_needs_every_cost() -> None:
@@ -111,6 +130,8 @@ def test_sign_flip_weighs_repos_equally() -> None:
     one, tie = Fraction(1), Fraction(0)
     assert sign_flip_p([[one], [-one, -one]]) == 1.0
     assert sign_flip_p([[one], [one, one]]) == 0.25
+    assert sign_flip_p([[one], [-one, tie]]) == 0.5 * 2
+    assert sign_flip_p([[one], [one, -one]]) == 0.75
     assert sign_flip_p([[tie], [tie, tie]]) == 1.0
 
 
