@@ -8,13 +8,15 @@ steer the tests (the recipe's ``tamper_globs``); this module cannot tell.
 
 from __future__ import annotations
 
+import re
 import secrets
 import shlex
 import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import BinaryIO, ClassVar, Literal
 
@@ -22,7 +24,7 @@ from defusedxml.common import DefusedXmlException
 from defusedxml.ElementTree import ParseError
 
 from tryout import config
-from tryout.env.junit import Outcome, UnnamedCaseError, parse_junit
+from tryout.env.junit import Outcome, UnnamedCaseError, read_report
 from tryout.env.recipe import Recipe
 from tryout.sandbox import collect, docker
 from tryout.sandbox.container import HARDENING, HOME, NO_IPV6, WORKSPACE
@@ -30,6 +32,12 @@ from tryout.sandbox.container import HARDENING, HOME, NO_IPV6, WORKSPACE
 JUNIT = "/tmp/junit.xml"  # noqa: S108 (a tmpfs inside the container)
 TAIL_BYTES = 16 * 1024
 _CHUNK = 1 << 16
+# pytest's last line. Programs can print more after it, or lines that look like it.
+_SUMMARY = re.compile(
+    rb"^(?:=+ )?\d+ [a-z]+(?: [a-z]+)*(?:, \d+ [a-z]+(?: [a-z]+)*)* in \d+\.\d+s\b"
+)
+_MAX_LINE = 4096
+_MAX_SUMMARIES = 100
 # A .gitattributes in the workspace could change what git writes: line ends, encodings. The diffs
 # are made without attributes, so they are applied without them; this file outranks all others.
 _APPLY = """
@@ -76,6 +84,9 @@ class TestRun:
     output_tail: str  # standard output and error together
     unusable: Unusable | None  # None: usable. Otherwise ``outcomes`` is no result
     left_behind: str | None  # the test container, if it could not be removed
+    # Every line anywhere in the output that reads like pytest's last one, up to a limit.
+    summaries: tuple[str, ...] = ()
+    marks: Counter[str] = field(default_factory=Counter)  # see junit.read_report
 
 
 def _require_running(container: str) -> None:
@@ -99,8 +110,9 @@ def _apply(container: str, patch: str, number: int, count: int) -> None:
 
 def _execute(
     container: str, command: str, timeout_s: int, tail_bytes: int
-) -> tuple[int | None, float, str]:
-    """The exit code (None if cut), the seconds and the end of the output of ``command``."""
+) -> tuple[int | None, float, str, tuple[str, ...]]:
+    """The exit code (None if cut) and the seconds of ``command``, and of its output the end and
+    the lines that read like pytest's last one."""
     proc = subprocess.Popen(
         ["docker", *docker.EXEC_AS_AGENT, "-w", WORKSPACE, container, "bash", "-c", command],
         stdin=subprocess.DEVNULL,
@@ -110,11 +122,23 @@ def _execute(
     assert proc.stdout is not None
     source: BinaryIO = proc.stdout  # type: ignore[assignment]
     tail = bytearray()
+    summaries: list[str] = []
+
+    def keep_summary(line: bytes) -> None:
+        if len(summaries) < _MAX_SUMMARIES and _SUMMARY.match(line):
+            summaries.append(line.decode("utf-8", "replace").rstrip())
 
     def pump() -> None:
+        line = b""  # the start of the line that is being read
         while chunk := source.read1(_CHUNK):  # type: ignore[attr-defined]
             tail.extend(chunk)
             del tail[:-tail_bytes]
+            first, *others = chunk.split(b"\n")
+            line = (line + first)[:_MAX_LINE]
+            for other in others:
+                keep_summary(line)
+                line = other[:_MAX_LINE]
+        keep_summary(line)
 
     reader = threading.Thread(target=pump, daemon=True)
     started = time.monotonic()
@@ -129,11 +153,12 @@ def _execute(
         code = None
     seconds = time.monotonic() - started
     reader.join(timeout=10)
-    return code, seconds, bytes(tail).decode("utf-8", "replace")
+    return code, seconds, bytes(tail).decode("utf-8", "replace"), tuple(summaries)
 
 
-def read_junit(container: str) -> tuple[dict[str, Outcome], Unusable | None]:
-    """The outcomes, or none and the reason."""
+def read_junit(container: str) -> tuple[dict[str, Outcome], Counter[str], Unusable | None]:
+    """The outcomes and the report's counts, or none and the reason."""
+    nothing: Counter[str] = Counter()
     with tempfile.TemporaryDirectory() as tmp:
         dest = Path(tmp) / "junit.xml"
         try:
@@ -144,17 +169,17 @@ def read_junit(container: str) -> tuple[dict[str, Outcome], Unusable | None]:
                 timeout_s=config.DOCKER_TIMEOUT_S,
                 keep_partial=True,
             )
-            outcomes = parse_junit(dest.read_bytes())
+            outcomes, marks = read_report(dest.read_bytes())
         except collect.OutputCapped:
-            return {}, "unreadable_junit"
+            return {}, nothing, "unreadable_junit"
         except collect.CollectError:
             _require_running(container)
-            return {}, "no_junit"
+            return {}, nothing, "no_junit"
         except UnnamedCaseError:
-            return {}, "unnamed_case"
+            return {}, nothing, "unnamed_case"
         except (ParseError, DefusedXmlException):
-            return {}, "unreadable_junit"
-    return outcomes, None if outcomes else "no_cases"
+            return {}, nothing, "unreadable_junit"
+    return outcomes, marks, None if outcomes else "no_cases"
 
 
 def judge(
@@ -182,6 +207,51 @@ def test_command(recipe: Recipe, tests: list[str]) -> str:
     return recipe.test_cmd.replace("{junit}", JUNIT).replace("{tests}", shlex.join(tests))
 
 
+def _start(name: str, image: str, recipe: Recipe, mount: str) -> None:
+    env_args: list[str] = []
+    for key, value in {**recipe.env, "HOME": HOME}.items():
+        env_args += ["-e", f"{key}={value}"]
+    docker.run(
+        [
+            "run",
+            "-d",
+            "--name",
+            name,
+            "--label",
+            f"tryout.run={name}",
+            *HARDENING,
+            *NO_IPV6,
+            "--network",
+            "none",
+            *env_args,
+            "-v",
+            mount,
+            "-w",
+            "/",
+            image,
+            "sleep",
+            "infinity",
+        ]
+    )
+
+
+def apply_patches(image: str, volume: str, recipe: Recipe, patches: list[str]) -> None:
+    """Apply ``patches`` to the workspace in ``volume``, in a container of its own that is gone
+    afterwards. Raises PatchError if one does not apply."""
+    name = "apply-" + secrets.token_hex(6)
+    try:
+        _start(name, image, recipe, f"{volume}:{WORKSPACE}")
+        for number, patch in enumerate(patches, start=1):
+            if patch:
+                _apply(name, patch, number, len(patches))
+    except BaseException as error:
+        if not _remove(name):
+            error.add_note(f"the container {name} could not be removed")
+        raise
+    if not _remove(name):
+        raise RuntimeError(f"the container {name} could not be removed")
+
+
 def run_tests(
     image: str,
     volume: str,
@@ -190,47 +260,32 @@ def run_tests(
     timeout_s: int,
     patches: list[str],
     tail_bytes: int = TAIL_BYTES,
+    *,
+    read_only: bool = False,
 ) -> TestRun:
     """Apply ``patches`` (their text, in order; an empty one is skipped) to the workspace in
     ``volume``, then run ``tests``, or the whole suite if there are none. The last
-    ``tail_bytes`` of the output are kept.
+    ``tail_bytes`` of the output are kept. With ``read_only`` nothing in the container can change
+    the workspace, and there can be no patches: see ``apply_patches``.
 
     The patches stay applied. Raises PatchError if one does not apply. A test id that is missing
     from the outcomes is never a pass, see TestRun.
     """
+    if read_only and any(patches):
+        raise ValueError("a read-only workspace takes no patches")
     name = "tests-" + secrets.token_hex(6)
-    env_args: list[str] = []
-    for key, value in {**recipe.env, "HOME": HOME}.items():
-        env_args += ["-e", f"{key}={value}"]
     command = test_command(recipe, tests)
+    marks: Counter[str] = Counter()
     try:
-        docker.run(
-            [
-                "run",
-                "-d",
-                "--name",
-                name,
-                "--label",
-                f"tryout.run={name}",
-                *HARDENING,
-                *NO_IPV6,
-                "--network",
-                "none",
-                *env_args,
-                "-v",
-                f"{volume}:{WORKSPACE}",
-                "-w",
-                "/",
-                image,
-                "sleep",
-                "infinity",
-            ]
-        )
+        _start(name, image, recipe, f"{volume}:{WORKSPACE}" + (":ro" if read_only else ""))
         for number, patch in enumerate(patches, start=1):
             if patch:
                 _apply(name, patch, number, len(patches))
-        code, seconds, tail = _execute(name, command, timeout_s, tail_bytes)
-        outcomes, unread = read_junit(name) if code is not None else ({}, None)
+        code, seconds, tail, summaries = _execute(name, command, timeout_s, tail_bytes)
+        outcomes: dict[str, Outcome] = {}
+        unread: Unusable | None = None
+        if code is not None:
+            outcomes, marks, unread = read_junit(name)
     except BaseException as error:
         if not _remove(name):
             error.add_note(f"the container {name} could not be removed")
@@ -246,4 +301,6 @@ def run_tests(
         output_tail=tail,
         unusable=unusable,
         left_behind=None if removed else name,
+        summaries=summaries,
+        marks=marks,
     )

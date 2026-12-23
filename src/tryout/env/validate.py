@@ -362,7 +362,7 @@ def _profiles_agree(bench: Bench) -> bool:
                     ["bash", "-c", test_command(recipe, files)], out, err, None,
                     timeout_s=recipe.suite_timeout_s,
                 )  # fmt: skip
-        outcomes, unread = read_junit(box.agent)
+        outcomes, _, unread = read_junit(box.agent)
     finally:
         box.stop()
         left = docker.rm_by_label(volume)

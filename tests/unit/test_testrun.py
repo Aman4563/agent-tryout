@@ -213,6 +213,36 @@ def test_only_the_end_of_the_output_is_kept(harness: Harness) -> None:
     assert len(tail) <= testrun.TAIL_BYTES
 
 
+def test_pytests_last_line_is_found_anywhere_in_the_output(harness: Harness) -> None:
+    end = b"==== 1 failed, 2 passed, 1 warning in 61.20s (0:01:01) ====\n"
+    harness.output = b"x\n" + end + b"later\n" * 100_000 + b"3 passed in 0.03s"
+    found = harness.go()
+    assert found.summaries == (end.decode().strip(), "3 passed in 0.03s")
+    assert "failed" not in found.output_tail
+    assert found.marks == {"clean": 1}
+    for other in (b"x 1 passed in 0.1s\n", b"5 passed\n", b"y" * 500_000 + b"1 passed in 0.1s"):
+        harness.output = other
+        assert harness.go().summaries == ()
+
+
+def test_tests_on_a_read_only_workspace(harness: Harness) -> None:
+    harness.go(read_only=True)
+    argv = harness.calls[0][0]
+    assert [argv[i + 1] for i, a in enumerate(argv) if a == "-v"] == ["vol:/workspace:ro"]
+    with pytest.raises(ValueError, match="read-only"):
+        harness.go(read_only=True, patches=["x"])
+
+
+def test_patches_are_applied_in_a_container_that_is_gone_before_the_tests(harness: Harness) -> None:
+    testrun.apply_patches("img", "vol", recipe(), ["first", "", "second"])
+    applied = [data for args, data in harness.calls if args[-1] == testrun._APPLY]
+    assert applied == [b"first", b"second"] and harness.command == []
+    assert harness.calls[0][0][:2] == ["run", "-d"] and harness.calls[-1][0][:2] == ["rm", "-f"]
+    harness.rm_code = 1
+    with pytest.raises(RuntimeError, match="could not be removed"):
+        testrun.apply_patches("img", "vol", recipe(), [])
+
+
 def test_a_container_that_died_is_no_test_result(harness: Harness) -> None:
     harness.xml, harness.running = None, b"false\n"
     with pytest.raises(RuntimeError, match="container"):
