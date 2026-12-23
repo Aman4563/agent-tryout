@@ -43,10 +43,9 @@
     "tests.test_defaults::test_unset_in_default_map"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.0,
-  "gold_resolves": false,
-  "empty_resolves": false,
-  "profile_ok": false,
+  "gold_resolves": null,
+  "empty_resolves": null,
+  "profile_ok": null,
   "mutants": [],
   "status": "dropped",
   "drop_reason": "tests_beyond_statement",
@@ -63,11 +62,12 @@
       "reason": "Wants a text split at spaces; the issue does not say how to split, and the old result it shows has one item per character."
     }
   ],
-  "partial_resolves": null,
+  "incomplete_fix": null,
+  "regression": null,
   "tests": [
     "tests/test_defaults.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "cd1fe6200e49cccbdc18080d4f5e95b1eadcb7a3395d215a96bde1ed2b1f6ded"
+  "inputs": "0d47a6c0aab8b9146152d0f2eeb77a0e3a73cfb66b9e43364564d31fd7879a0b"
 }

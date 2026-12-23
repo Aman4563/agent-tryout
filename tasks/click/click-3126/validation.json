@@ -55,10 +55,9 @@
     "tests.test_shell_completion::test_zsh_full_complete_with_colons[env2-plain\\nc\\\\:d\\ncee:dee\\nplain\\nc:e\\n_\\n]"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.0,
-  "gold_resolves": false,
-  "empty_resolves": false,
-  "profile_ok": false,
+  "gold_resolves": null,
+  "empty_resolves": null,
+  "profile_ok": null,
   "mutants": [],
   "status": "dropped",
   "drop_reason": "tests_beyond_statement",
@@ -85,11 +84,12 @@
       "reason": "Wants one field per line in the output for fish and `_` for no help; the issue only asks that help of several lines works, which the old format allows too."
     }
   ],
-  "partial_resolves": null,
+  "incomplete_fix": null,
+  "regression": null,
   "tests": [
     "tests/test_shell_completion.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "99962319cfd24634913ef1f6a0c57f3d37ef37434b9a0b2d6ac9d220066f3403"
+  "inputs": "f6f6783d15925482f247155ad0552c5cf7f45dbddb3059c4c222c9854c90ba05"
 }

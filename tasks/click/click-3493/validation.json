@@ -155,7 +155,6 @@
     "tests.test_utils::test_echo_via_pager[test9-cat]",
     "tests.test_utils::test_echo_via_pager[test9-less]"
   ],
-  "suite_seconds": 1.4,
   "gold_resolves": true,
   "empty_resolves": false,
   "profile_ok": true,
@@ -164,11 +163,12 @@
   "drop_reason": "issue_contains_fix",
   "drop_detail": "The issue on GitHub has a \"Suggested fix\" with a working change of one line. Our text has the change removed but still names the line.",
   "set_aside": [],
-  "partial_resolves": null,
+  "incomplete_fix": null,
+  "regression": null,
   "tests": [
     "tests/test_utils.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "e91adb9f56a4c99c24505f2b38659878e61e401fa9a5ab098a43ed1c5187ccab"
+  "inputs": "b42631c8de5020869ea25dec8abf24f72c24791a9e134df9526a28da419974f7"
 }

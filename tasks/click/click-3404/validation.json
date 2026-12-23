@@ -625,10 +625,9 @@
     "tests.test_options::test_winstyle_options"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 1.8,
-  "gold_resolves": false,
-  "empty_resolves": false,
-  "profile_ok": false,
+  "gold_resolves": null,
+  "empty_resolves": null,
+  "profile_ok": null,
   "mutants": [],
   "status": "dropped",
   "drop_reason": "tests_beyond_statement",
@@ -725,11 +724,12 @@
       "reason": "Wants an explicit default to win over a missing one, `None` and internal markers included, which is told nowhere."
     }
   ],
-  "partial_resolves": null,
+  "incomplete_fix": null,
+  "regression": null,
   "tests": [
     "tests/test_options.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "3f0579e060310b3e577d3550158a84029de0c95a5a36fe3af567aec8fb7b5cac"
+  "inputs": "1c2421900e6a3a77b7cc4c5c2c6c0866a227972c9cd844d0b4f780e04ff8c3ad"
 }

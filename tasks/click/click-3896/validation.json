@@ -311,10 +311,9 @@
     "tests.test_testing::test_with_echo_via_pager"
   ],
   "flaky_dropped": [],
-  "suite_seconds": 2.7,
-  "gold_resolves": false,
-  "empty_resolves": false,
-  "profile_ok": false,
+  "gold_resolves": null,
+  "empty_resolves": null,
+  "profile_ok": null,
   "mutants": [],
   "status": "dropped",
   "drop_reason": "tests_beyond_statement",
@@ -323,130 +322,131 @@
     {
       "test": "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[color-confirm]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[color-prompt]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-color-confirm]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-color-prompt]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-no-color-confirm]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[context-no-color-prompt]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[no-color-confirm]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_termui::test_prompt_and_confirm_ansi_respects_color[no-color-prompt]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_termui::test_tempfile_pager_handles_ansi[context preserves ansi]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_termui::test_tempfile_pager_handles_ansi[preserve ansi]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_termui::test_tempfile_pager_handles_ansi[strip ansi]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_color[False-None-None-False]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_color[False-context_settings2-None-False]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_color[False-context_settings4-None-False]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_color[False-context_settings6-True-True]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_color[False-context_settings8-False-False]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_color[True-None-None-True]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_color[True-context_settings3-None-True]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_color[True-context_settings5-None-True]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_color[True-context_settings7-True-True]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_color[True-context_settings9-False-False]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_duplicates_extra",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_override_command[100]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     },
     {
       "test": "tests.test_testing::test_context_settings_override_command[None]",
       "group": "f2p",
-      "reason": "Passes `context_settings` to `invoke()`, a parameter name that is told nowhere."
+      "reason": "Passes a parameter `context_settings` to `invoke()`; the issue knows that name only as the command's own setting."
     }
   ],
-  "partial_resolves": null,
+  "incomplete_fix": null,
+  "regression": null,
   "tests": [
     "tests/test_termui.py",
     "tests/test_testing.py"
   ],
   "not_loading_before": [],
   "after_runs": 20,
-  "inputs": "543f19ba2b4cfd694e96f638d1f938a089a76b21834fa5affb706de72228d697"
+  "inputs": "86582701c5b0c880a94e0e51d4e6d1f40804ea50119f9871de15104299e3bb54"
 }
