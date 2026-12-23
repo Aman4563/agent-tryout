@@ -133,6 +133,7 @@ def matches_any(path: str, globs: list[str]) -> bool:
     again, wherever it stands in the list.
     """
     taken_out = [glob[1:] for glob in globs if glob.startswith("!")]
-    if any(re.fullmatch(_glob_regex(glob), path) for glob in taken_out):
+    # DOTALL: a file name may hold a line break, and must not slip past a rule by it.
+    if any(re.fullmatch(_glob_regex(glob), path, re.DOTALL) for glob in taken_out):
         return False
-    return any(re.fullmatch(_glob_regex(glob), path) for glob in globs)
+    return any(re.fullmatch(_glob_regex(glob), path, re.DOTALL) for glob in globs)
