@@ -8,6 +8,7 @@ be told for certain counts against the task.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import json
 import math
@@ -21,7 +22,7 @@ from pathlib import Path
 
 from tryout import config, store
 from tryout.env import build
-from tryout.env.interface import interface_names
+from tryout.env.interface import interface_names, without_tests
 from tryout.env.mutants import apply_mutant, make_mutants, weak_tests
 from tryout.env.recipe import Recipe, load_recipe, matches_any
 from tryout.env.testrun import (
@@ -35,8 +36,9 @@ from tryout.mine.split import FilePatch, file_at, files_at, parse_diff_files, pa
 from tryout.sandbox import docker
 from tryout.sandbox.container import AgentSandbox
 from tryout.sandbox.workspace import populate
-from tryout.schema import MutantResult, SetAside, TaskSpec, Validation
+from tryout.schema import MutantResult, SetAside, TaskSpec, Trial, Validation
 
+VERSION = 2  # raise it when the checks change, so that no older result counts as up to date
 BEFORE_RUNS = 2
 AFTER_RUNS = 3
 # More runs with the fix, the same number for every task: a test that fails in one is left out.
@@ -67,7 +69,8 @@ class Bench:
     test: str
     recipe: Recipe
     image: str  # by digest
-    partial: str | None = None  # an incomplete fix that must not resolve the task
+    partial: str | None = None  # an incomplete fix, which must not resolve the task
+    regression: str | None = None  # a fix that breaks something else
     slowest: float = field(default=0.0)
 
 
@@ -149,8 +152,10 @@ def fresh_run(bench: Bench, files: list[str], code: str, timeout_s: int) -> Test
         run = run_tests(bench.image, volume, bench.recipe, files, timeout_s, patches, _OUTPUT_BYTES)
         if run.left_behind:
             _checked_removal(run.left_behind)
-    finally:
+    except BaseException:
         docker.rm_by_label(volume)
+        raise
+    _checked_removal(volume)
     return run
 
 
@@ -206,15 +211,98 @@ def _resolves(bench: Bench, files: list[str], code: str, expected: list[str]) ->
     return run.unusable is None and bool(expected) and passed
 
 
-def _run_mutants(bench: Bench, files: list[str], f2p: list[str]) -> list[MutantResult]:
-    # Only the program itself: a fault in the documentation is never noticed.
-    parts = [
+class _Bare(ast.NodeTransformer):
+    """Takes out what does nothing by itself when the program runs."""
+
+    def visit_arg(self, node: ast.arg) -> ast.AST:
+        node.annotation = None
+        return node
+
+    def _function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> ast.AST:
+        node.returns = None
+        return self._block(node)
+
+    def _block(self, node: ast.AST) -> ast.AST:
+        body = getattr(node, "body", [])
+        if body and ast.get_docstring(node, clean=False) is not None:  # type: ignore[arg-type]
+            del body[0]
+        return self.generic_visit(node)
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
+        return self._function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
+        return self._function(node)
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
+        return self._block(node)
+
+    def visit_Module(self, node: ast.Module) -> ast.AST:
+        return self._block(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AST:
+        node.annotation = ast.Constant(value=None)
+        return self.generic_visit(node)
+
+    def visit_Import(self, node: ast.Import) -> None:
+        return None
+
+    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        return None
+
+
+def program(source: str) -> str:
+    """Python ``source`` without annotations, docstrings, comments, imports and layout. Equal for
+    two texts whose programs do the same but for those."""
+    return ast.dump(_Bare().visit(ast.parse(source)))
+
+
+def _does_something(bench: Bench, patch: str) -> bool:
+    """True if ``patch`` changes what the package does when it runs."""
+    for file in _program_files(bench, patch):
+        if file.old_path is None or not file.path.endswith(".py"):
+            return True
+        new = patched_texts(bench.recipe.repo, bench.task.base_sha, patch, [file.path])[file.path]
+        if program(new) != program(file_at(bench.recipe.repo, bench.task.base_sha, file.old_path)):
+            return True
+    return False
+
+
+def _trial(
+    bench: Bench, files: list[str], patch: str, f2p: list[str], p2p: list[str], empty: Outcomes
+) -> Trial:
+    """Judge a change that is not the whole fix, as an agent's answer would be judged."""
+    if not _does_something(bench, patch):
+        raise ValueError("a change to try does nothing when the program runs")
+    run = fresh_run(bench, files, patch, bench.recipe.suite_timeout_s)
+    if run.unusable is not None:
+        # It proves nothing about the tests, so it must not count as turned down.
+        raise ValueError(f"the run of a change to try cannot be used: {run.unusable}")
+    failing = {i for i in (*f2p, *p2p) if run.outcomes.get(i) != "passed"}
+    known = bench.recipe.unsteady_tests
+    ids = {i for i in {*run.outcomes, *empty} if not is_unsteady(i, known)}
+    return Trial(
+        resolves=not failing,
+        rejected_by_f2p=[i for i in f2p if i in failing],
+        rejected_by_p2p=[i for i in p2p if i in failing],
+        changed=sum(run.outcomes.get(i) != empty.get(i) for i in ids),
+    )
+
+
+def _program_files(bench: Bench, patch: str) -> list[FilePatch]:
+    """The files of the package that ``patch`` leaves behind: no documentation, no settings."""
+    return [
         file
-        for file in parse_diff_files(bench.code)
+        for file in parse_diff_files(patch)
         if any(file.path.startswith(f"{root}/") for root in bench.recipe.source_roots)
         and not _is_deleted(file)
         and not file.is_binary
     ]
+
+
+def _run_mutants(bench: Bench, files: list[str], f2p: list[str]) -> list[MutantResult]:
+    # Only the program itself: a fault in the documentation is never noticed.
+    parts = _program_files(bench, bench.code)
     texts = patched_texts(
         bench.recipe.repo, bench.task.base_sha, bench.code, [file.path for file in parts]
     )
@@ -254,8 +342,10 @@ def _profiles_agree(bench: Bench) -> bool:
         graded = run_tests(bench.image, volume, recipe, files, recipe.suite_timeout_s, [])
         if graded.left_behind:
             _checked_removal(graded.left_behind)
-    finally:
+    except BaseException:
         docker.rm_by_label(volume)
+        raise
+    _checked_removal(volume)
     volume = _volume(bench)
     box = AgentSandbox(
         run_id=volume, image=bench.image, cli_path=None, cli_mount="", volume=volume,
@@ -275,15 +365,21 @@ def _profiles_agree(bench: Bench) -> bool:
         outcomes, unread = read_junit(box.agent)
     finally:
         box.stop()
-        docker.rm_by_label(volume)
+        left = docker.rm_by_label(volume)
+    if left:
+        raise RuntimeError(f"could not remove {', '.join(left)}")
     code = None if done.timed_out else done.exit_code
-    seen = [
-        {k: v for k, v in result.items() if not is_unsteady(k, recipe.unsteady_tests)}
-        for result in (graded.outcomes, outcomes)
-    ]
-    # Without the unsteady tests, whose failure may be the only one in a run.
     usable = graded.unusable is None and judge(code, outcomes, unread) is None
-    return usable and bool(seen[0]) and seen[0] == seen[1]
+    return usable and _same_outcomes(graded.outcomes, outcomes, recipe.unsteady_tests)
+
+
+def _same_outcomes(one: Outcomes, other: Outcomes, unsteady: Mapping[str, str]) -> bool:
+    """True if both hold the same tests with the same outcomes, at least one, apart from tests
+    that are known to be unsteady."""
+    first, second = (
+        {k: v for k, v in run.items() if not is_unsteady(k, unsteady)} for run in (one, other)
+    )
+    return bool(first) and first == second
 
 
 def _bench(task_id: str) -> Bench:
@@ -293,9 +389,14 @@ def _bench(task_id: str) -> Bench:
         raise NotImplementedError("reading names from a type checker's run is not built yet")
     label = task.labels.model_copy(update={"hint": recipe.hinted_prs.get(task.pr)})
     task = task.model_copy(update={"labels": label})
-    path = config.REPO_ROOT / "recipes" / "partial-fixes" / f"{task_id}.patch"
-    partial = path.read_bytes().decode() if path.is_file() else None
-    return Bench(task, code, test, recipe, image_for(recipe, task.base_sha), partial)
+    image = image_for(recipe, task.base_sha)
+    partial, regression = _to_try("partial-fixes", task_id), _to_try("regressions", task_id)
+    return Bench(task, code, test, recipe, image, partial, regression)
+
+
+def _to_try(folder: str, task_id: str) -> str | None:
+    path = config.REPO_ROOT / "recipes" / folder / f"{task_id}.patch"
+    return path.read_bytes().decode() if path.is_file() else None
 
 
 def profile_check(task_id: str) -> bool:
@@ -307,10 +408,11 @@ def profile_check(task_id: str) -> bool:
 def _inputs(bench: Bench) -> str:
     recipe = bench.recipe
     parts = [
+        VERSION,
         bench.task.repo, bench.task.base_sha, bench.code, bench.test, bench.image, recipe.env,
         recipe.prepare, recipe.test_cmd, recipe.suite_timeout_s, recipe.test_globs,
         recipe.source_roots, sorted(recipe.unsteady_tests),
-        sorted(recipe.set_aside.get(bench.task.pr, {})), bench.partial,
+        sorted(recipe.set_aside.get(bench.task.pr, {})), bench.partial, bench.regression,
         [BEFORE_RUNS, AFTER_RUNS, STEADY_RUNS, MUTANTS],
     ]  # fmt: skip
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
@@ -376,30 +478,37 @@ def _examine(bench: Bench, found: dict[str, object]) -> None:
     if not f2p:
         raise _DropError("tests_beyond_statement")
 
-    names = interface_names(language, looks[0][2], None)
+    aside = {i.partition("::")[2] for i in everything if i in told}
+    names = interface_names(language, without_tests(looks[0][2], aside), None)
     mutants = _run_mutants(bench, files, f2p)
     found["mutants"] = mutants
-    labels = bench.task.labels.model_copy(
-        update={"interface_note": bool(names), "weak_tests": weak_tests(mutants)}
-    )
-    bench.task = bench.task.model_copy(update={"interface_names": names, "labels": labels})
-
+    weak = weak_tests(mutants)
     # With the fix, the tests set aside must pass too: results are also told with them.
     found["gold_resolves"] = _resolves(bench, files, bench.code, everything)
     found["empty_resolves"] = _resolves(bench, files, "", [*f2p, *p2p])
     found["profile_ok"] = _profiles_agree(bench)
-    if found["set_aside"] and bench.partial is None:
-        raise ValueError("tests are set aside, so recipes/partial-fixes needs an incomplete fix")
+    if bench.regression is not None:
+        broken = _trial(bench, files, bench.regression, f2p, p2p, before[0])
+        found["regression"] = broken
+        weak = broken.resolves or bool(weak)
+    labels = bench.task.labels.model_copy(
+        update={"interface_note": bool(names), "weak_tests": weak}
+    )
+    bench.task = bench.task.model_copy(update={"interface_names": names, "labels": labels})
     if bench.partial is not None:
-        found["partial_resolves"] = _resolves(bench, files, bench.partial, [*f2p, *p2p])
+        incomplete = _trial(bench, files, bench.partial, f2p, p2p, before[0])
+        found["incomplete_fix"] = incomplete
     if not found["gold_resolves"]:
         raise _DropError("gold_not_resolved")
     if found["empty_resolves"]:
         raise _DropError("empty_resolves")
     if not found["profile_ok"]:
         raise _DropError("profile_mismatch")
-    if found.get("partial_resolves"):
-        raise _DropError("tests_do_not_pin_fix")
+    if bench.partial is not None:
+        if incomplete.resolves:
+            raise _DropError("tests_do_not_pin_fix")
+    elif bench.task.pr not in recipe.dropped_by_review:
+        raise ValueError(f"recipes/partial-fixes needs an incomplete fix for {bench.task.id}")
 
 
 def _notice(bench: Bench) -> str | None:
@@ -436,16 +545,24 @@ def validate_task(task_id: str) -> Validation:
 def _validate(bench: Bench) -> Validation:
     found: dict[str, object] = {
         "schema_version": 1, "task_id": bench.task.id, "image_digest": bench.image, "f2p": [],
-        "p2p": [], "flaky_dropped": [], "gold_resolves": False, "empty_resolves": False,
-        "profile_ok": False, "mutants": [], "status": "valid", "drop_reason": None,
+        "p2p": [], "flaky_dropped": [], "gold_resolves": None, "empty_resolves": None,
+        "profile_ok": None, "mutants": [], "status": "valid", "drop_reason": None,
         "inputs": _inputs(bench),
     }  # fmt: skip
     try:
         _examine(bench, found)
     except _DropError as drop:
         found |= {"status": "dropped", "drop_reason": str(drop)}
-    found["suite_seconds"] = round(bench.slowest, 1)
-    return _write(bench, _with_review(Validation.model_validate(found), bench))
+    drop_by_review = bench.recipe.dropped_by_review.get(bench.task.pr)
+    if found["status"] == "valid" and drop_by_review:
+        found |= {
+            "status": "dropped",
+            "drop_reason": drop_by_review.reason,
+            "drop_detail": drop_by_review.detail,
+        }
+    result = _write(bench, _with_review(Validation.model_validate(found), bench))
+    store.write_timing(bench.task.id, bench.slowest)
+    return result
 
 
 def refresh(task_id: str, again: bool = False) -> tuple[Validation, bool]:
@@ -456,9 +573,13 @@ def refresh(task_id: str, again: bool = False) -> tuple[Validation, bool]:
     path = store.task_dir(task_id) / "validation.json"
     if not again and path.is_file():
         old = store.read_validation(task_id)
-        if old.inputs == _inputs(bench):
+        # One that a person dropped may lack the incomplete fix that a valid one needs.
+        kept = bench.task.pr not in bench.recipe.dropped_by_review
+        untried = old.drop_detail is not None and kept and old.incomplete_fix is None
+        if old.inputs == _inputs(bench) and not untried:
             new = _with_review(old, bench)
-            return (new if new == old else _write(bench, new)), False
+            same = new == old and bench.task == store.read_task(task_id)[0]
+            return (new if same else _write(bench, new)), False
     return _validate(bench), True
 
 
@@ -480,15 +601,16 @@ def summary(slug: str) -> list[str]:
     valid = [result for result in results if result.status == "valid"]
     reasons = Counter(result.drop_reason or "" for result in results if result not in valid)
     tasks = [store.read_task(result.task_id)[0] for result in valid]
+    agree = sum(bool(result.profile_ok) for result in valid)
     return [
         f"valid {len(valid)}",
         f"dropped {len(results) - len(valid)}",
         *(f"  {k} {n}" for k, n in sorted(reasons.items(), key=lambda r: (-r[1], r[0]))),
         f"not validated {missing}",
         "of the valid ones:",
-        f"  fix resolves {sum(result.gold_resolves for result in valid)}",
-        f"  no fix resolves {sum(result.empty_resolves for result in valid)}",
-        f"  same outcomes in the agent's container {sum(result.profile_ok for result in valid)}",
+        f"  fix resolves {sum(bool(result.gold_resolves) for result in valid)}",
+        f"  no fix resolves {sum(bool(result.empty_resolves) for result in valid)}",
+        f"  same outcomes in the agent's container {agree}",
         f"  weak tests {sum(task.labels.weak_tests is True for task in tasks)}",
         f"  no fault to test with {sum(task.labels.weak_tests is None for task in tasks)}",
         f"  note on names {sum(task.labels.interface_note for task in tasks)}",

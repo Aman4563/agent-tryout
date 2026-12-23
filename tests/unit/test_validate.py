@@ -113,11 +113,22 @@ Play = Callable[[str, list[str], int], TestRun]
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(config, "REPO_ROOT", tmp_path)
     store.write_task(factories.task(), CODE, TEST)
+    to_try(tmp_path, "partial-fixes", HALF)
     return tmp_path
 
 
+HALF = "half a fix\n"
+BREAKS = "a fix that breaks something\n"
+
+
+def to_try(root: Path, folder: str, patch: str, task_id: str = "click-3012") -> None:
+    path = root / "recipes" / folder / f"{task_id}.patch"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(patch)
+
+
 class Bench:
-    """Answers each run by its kind: before, after, empty (no fix) or mutant."""
+    """Answers each run by its kind: before (no fix), after, half, breaks or mutant."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.runs: list[tuple[str, list[str]]] = []
@@ -125,11 +136,14 @@ class Bench:
         self.play: Play = lambda kind, files, n: (
             ran({FIX: "failed", OLD: "passed"})
             if kind == "before"
-            else ran({FIX: "failed" if kind == "mutant" else "passed", OLD: "passed"})
+            else ran({FIX: "passed" if kind == "after" else "failed", OLD: "passed"})
         )
         self.profile = True
         monkeypatch.setattr(validate, "load_recipe", lambda slug: self.recipe)
-        monkeypatch.setattr(validate, "image_for", lambda recipe, sha: "sha256:" + "c" * 64)
+        self.image = "sha256:" + "c" * 64
+        self.codes: list[str] = []
+        monkeypatch.setattr(validate, "image_for", lambda recipe, sha: self.image)
+        monkeypatch.setattr(validate, "_does_something", lambda bench, patch: True)
         monkeypatch.setattr(validate, "fresh_run", self._run)
         monkeypatch.setattr(validate, "_profiles_agree", lambda bench: self.profile)
         monkeypatch.setattr(
@@ -137,7 +151,9 @@ class Bench:
         )
 
     def _run(self, bench: Any, files: list[str], code: str, timeout_s: int) -> TestRun:
-        kind = "before" if not code else "after" if code == CODE else "mutant"
+        known = {"": "before", CODE: "after", HALF: "half", BREAKS: "breaks"}
+        kind = known.get(code, "mutant")
+        self.codes.append(code)
         self.runs.append((kind, files))
         return self.play(kind, files, sum(k == kind for k, _ in self.runs))
 
@@ -168,7 +184,7 @@ def test_a_good_task_is_valid_and_its_files_say_so(bench: Bench) -> None:
 
 def test_mutants_that_nothing_notices_make_the_tests_weak(bench: Bench) -> None:
     bench.play = lambda kind, files, n: ran(
-        {FIX: "failed" if kind == "before" else "passed", OLD: "passed"}
+        {FIX: "failed" if kind in ("before", "half") else "passed", OLD: "passed"}
     )
     validate.validate_task(ID)
     assert store.read_task(ID)[0].labels.weak_tests is True
@@ -207,6 +223,8 @@ def test_drops(bench: Bench, kind: str, answer: TestRun, reason: str) -> None:
     bench.play = lambda k, files, n: answer if k == kind else good(k, files, n)
     result = validate.validate_task(ID)
     assert (result.status, result.drop_reason) == ("dropped", reason)
+    never = (result.gold_resolves, result.empty_resolves, result.profile_ok, result.incomplete_fix)
+    assert never == (None, None, None, None), "not made, which is not the same as failed"
     assert store.read_validation(ID) == result
 
 
@@ -288,15 +306,14 @@ def unfair(bench: Bench, root: Path) -> Bench:
 
     bench.play = play
     bench.recipe = recipe(set_aside={3012: {MORE: "Wants a name that is told nowhere."}})
-    folder = root / "recipes/partial-fixes"
-    folder.mkdir(parents=True)
-    (folder / f"{ID}.patch").write_text("half a fix\n")
     return bench
 
 
 def test_a_test_set_aside_stays_listed_and_does_not_decide(unfair: Bench) -> None:
     result = validate.validate_task(ID)
-    assert (result.status, result.partial_resolves) == ("valid", False)
+    assert result.status == "valid"
+    assert result.incomplete_fix is not None
+    assert result.incomplete_fix.rejected_by_f2p == [FIX], "not the one set aside"
     assert (result.f2p, result.p2p) == ([FIX], [OLD])
     assert [item.model_dump() for item in result.set_aside] == [
         {"test": MORE, "group": "f2p", "reason": "Wants a name that is told nowhere."}
@@ -309,27 +326,275 @@ def test_with_only_such_tests_nothing_is_left_to_check(unfair: Bench) -> None:
     assert (result.drop_reason, len(result.set_aside)) == ("tests_beyond_statement", 2)
 
 
-def test_the_rest_must_turn_down_a_partial_fix(unfair: Bench) -> None:
-    good = unfair.play
-    unfair.play = lambda kind, files, n: (
-        ran({FIX: "passed", MORE: "failed", OLD: "passed"})
-        if kind == "mutant"
-        else good(kind, files, n)
-    )
+def answer(bench: Bench, kind: str, reply: Callable[[int], TestRun]) -> None:
+    good = bench.play
+    bench.play = lambda k, files, n: reply(n) if k == kind else good(k, files, n)
+
+
+def test_the_tests_must_turn_down_an_incomplete_fix(unfair: Bench) -> None:
+    answer(unfair, "half", lambda n: ran({FIX: "passed", MORE: "failed", OLD: "passed"}))
     result = validate.validate_task(ID)
-    assert (result.drop_reason, result.partial_resolves) == ("tests_do_not_pin_fix", True)
+    assert result.drop_reason == "tests_do_not_pin_fix"
+    assert result.incomplete_fix is not None and result.incomplete_fix.resolves
+    assert result.incomplete_fix.changed == 1
 
 
-def test_no_task_loses_a_test_without_a_partial_fix_to_try(unfair: Bench, root: Path) -> None:
+def test_a_test_that_passed_before_may_turn_it_down(bench: Bench) -> None:
+    answer(bench, "half", lambda n: ran({FIX: "passed", OLD: "failed"}))
+    result = validate.validate_task(ID)
+    assert result.status == "valid" and result.incomplete_fix is not None
+    trial = result.incomplete_fix
+    assert (trial.rejected_by_f2p, trial.rejected_by_p2p, trial.changed) == ([], [OLD], 2)
+
+
+def test_every_valid_task_needs_an_incomplete_fix(bench: Bench, root: Path) -> None:
     (root / f"recipes/partial-fixes/{ID}.patch").unlink()
     with pytest.raises(ValueError, match="incomplete fix"):
         validate.validate_task(ID)
+    bench.recipe = recipe(dropped_by_review=DROP)
+    assert validate.validate_task(ID).drop_reason == "issue_contains_fix"
+    bench.recipe = recipe()
+    with pytest.raises(ValueError, match="incomplete fix"):
+        validate.refresh(ID)
+
+
+@pytest.mark.parametrize(("folder", "patch"), [("partial-fixes", HALF), ("regressions", BREAKS)])
+def test_an_unusable_trial_is_an_error_and_no_verdict(
+    bench: Bench, root: Path, folder: str, patch: str
+) -> None:
+    to_try(root, folder, patch)
+    kind = "half" if patch == HALF else "breaks"
+    answer(bench, kind, lambda n: unusable("exit_code", 2))
+    with pytest.raises(ValueError, match="cannot be used"):
+        validate.validate_task(ID)
+    assert not (store.task_dir(ID) / "validation.json").exists()
+
+
+def test_a_change_that_does_nothing_is_refused(
+    bench: Bench, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(validate, "_does_something", lambda bench, patch: False)
+    with pytest.raises(ValueError, match="does nothing"):
+        validate.validate_task(ID)
+
+
+@pytest.mark.parametrize(("missed", "weak"), [(True, True), (False, False)])
+def test_a_missed_regression_makes_the_tests_weak(
+    bench: Bench, root: Path, missed: bool, weak: bool
+) -> None:
+    to_try(root, "regressions", BREAKS)
+    answer(bench, "breaks", lambda n: ran({FIX: "passed", OLD: "passed" if missed else "failed"}))
+    result = validate.validate_task(ID)
+    assert result.status == "valid" and result.regression is not None
+    assert (result.regression.resolves, result.regression.rejected_by_p2p) == (
+        missed,
+        [] if missed else [OLD],
+    )
+    assert store.read_task(ID)[0].labels.weak_tests is weak
+
+
+def test_a_regression_that_is_seen_does_not_hide_faults_that_are_not(
+    bench: Bench, root: Path
+) -> None:
+    to_try(root, "regressions", BREAKS)
+    answer(bench, "mutant", lambda n: ran({FIX: "passed", OLD: "passed"}))
+    validate.validate_task(ID)
+    assert store.read_task(ID)[0].labels.weak_tests is True
+
+
+def test_the_fix_must_also_pass_the_tests_set_aside(unfair: Bench) -> None:
+    last = validate.AFTER_RUNS + validate.STEADY_RUNS + 1
+    whole = {FIX: "passed", MORE: "passed", OLD: "passed"}
+    answer(unfair, "after", lambda n: ran({**whole, MORE: "failed"} if n == last else whole))
+    result = validate.validate_task(ID)
+    assert (result.gold_resolves, result.drop_reason) == (False, "gold_not_resolved")
+
+
+def test_an_unusable_run_resolves_nothing(bench: Bench) -> None:
+    last = validate.AFTER_RUNS + validate.STEADY_RUNS + 1
+    whole = {FIX: "passed", OLD: "passed"}
+    answer(
+        bench,
+        "after",
+        lambda n: ran(whole, exit_code=3, unusable="exit_code") if n == last else ran(whole),
+    )
+    assert validate.validate_task(ID).drop_reason == "gold_not_resolved"
+
+
+@pytest.mark.parametrize("code", [1, 3, 137, None])
+def test_a_load_error_excuses_only_the_exit_code_that_goes_with_it(
+    bench: Bench, code: int | None
+) -> None:
+    lost = {"::tests.test_core": "error"}
+    answer(bench, "before", lambda n: unusable("exit_code", code, **lost))
+    assert validate.validate_task(ID).drop_reason == "before_unusable"
+
+
+def test_a_fault_that_breaks_the_run_is_caught(bench: Bench) -> None:
+    whole = {FIX: "passed", OLD: "passed"}
+    answer(bench, "mutant", lambda n: ran(whole, exit_code=None, unusable="timed_out"))
+    result = validate.validate_task(ID)
+    assert result.mutants and all(mutant.caught for mutant in result.mutants)
+
+
+def test_faults_are_put_into_the_package_only(bench: Bench) -> None:
+    outside = "".join(
+        f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1,2 @@\n"
+        " x\n+a = 1 == 1\n"
+        for path in ("docs/conf.py", "src/click_other/m.py")
+    )
+    store.write_task(factories.task(), outside, TEST)
+    bench.play = lambda kind, files, n: ran(
+        {FIX: "failed" if kind in ("before", "half") else "passed", OLD: "passed"}
+    )
+    good = bench.play
+    bench.play = lambda kind, files, n: good(
+        "after" if bench.codes[-1] == outside else kind, files, n
+    )
+    result = validate.validate_task(ID)
+    assert (result.status, result.mutants) == ("valid", [])
+    assert store.read_task(ID)[0].labels.weak_tests is None
 
 
 def test_a_misspelled_id_is_not_passed_over(unfair: Bench) -> None:
     unfair.recipe = recipe(set_aside={3012: {"tests.test_core::test_mor": "Told nowhere."}})
     with pytest.raises(ValueError, match="test_mor"):
         validate.validate_task(ID)
+
+
+# --- what a result rests on ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["incomplete fix", "regression", "set aside", "unsteady", "image", "version", "env"],
+)
+def test_a_result_is_old_once_anything_it_rests_on_changes(
+    bench: Bench, root: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    validate.validate_task(ID)
+    assert validate.refresh(ID)[1] is False
+    if change == "incomplete fix":
+        to_try(root, "partial-fixes", HALF + "\n")
+    elif change == "regression":
+        to_try(root, "regressions", BREAKS)
+    elif change == "set aside":
+        bench.recipe = recipe(set_aside={3012: {OLD: "Told nowhere."}})
+    elif change == "unsteady":
+        bench.recipe = recipe(unsteady_tests={"test_other": "Seen to fail."})
+    elif change == "image":
+        bench.image = "sha256:" + "d" * 64
+    elif change == "version":
+        monkeypatch.setattr(validate, "VERSION", validate.VERSION + 1)
+    else:
+        bench.recipe = recipe(env={"B": "2"})
+    assert validate.refresh(ID)[1] is True
+
+
+def test_a_new_hint_reaches_the_task_without_a_run(bench: Bench) -> None:
+    validate.validate_task(ID)
+    runs = len(bench.runs)
+    bench.recipe = recipe(hinted_prs={3012: "Names the line."})
+    assert validate.refresh(ID)[1] is False
+    labels = store.read_task(ID)[0].labels
+    assert (labels.hint, labels.weak_tests, len(bench.runs)) == ("Names the line.", False, runs)
+
+
+def test_the_time_is_not_in_the_hashed_files(bench: Bench) -> None:
+    validate.validate_task(ID)
+    assert b"seconds" not in (store.task_dir(ID) / "validation.json").read_bytes()
+    assert json.loads((store.task_dir(ID) / "timing.json").read_text()) == {"suite_seconds": 2.0}
+    assert "timing.json" not in store.TASK_FILES
+
+
+def test_names_only_a_test_set_aside_needs_are_not_told(unfair: Bench) -> None:
+    text = (
+        "____ test_more ____\nE  AttributeError: module 'click' has no attribute 'secret'\n"
+        "____ test_fix ____\nE  AttributeError: module 'click' has no attribute 'open'\n"
+        "=== short test summary info ===\n"
+        "FAILED tests/test_core.py::test_more - AttributeError: has no attribute 'secret'\n"
+    )
+    outcomes = {FIX: "failed", MORE: "failed", OLD: "passed"}
+    answer(unfair, "before", lambda n: ran(outcomes, output_tail=text))
+    validate.validate_task(ID)
+    assert store.read_task(ID)[0].interface_names == ["open"]
+
+
+# --- what a patch does when the program runs ------------------------------------------------
+
+PROGRAM = "def f(x: int = 1) -> str:\n    return str(x)\n"
+
+
+@pytest.mark.parametrize(
+    ("changed", "same"),
+    [
+        ("def f(x: float = 1) -> bytes:\n    return str(x)\n", True),
+        (
+            '"""Doc."""\nimport os\n\n\ndef f(x=1):\n    """Doc."""\n    return str(x)  # why\n',
+            True,
+        ),
+        ("def f(x: int = 2) -> str:\n    return str(x)\n", False),
+        ("def f(x: int = 1) -> str:\n    return repr(x)\n", False),
+    ],
+)
+def test_annotations_and_words_change_no_program(changed: str, same: bool) -> None:
+    assert (validate.program(changed) == validate.program(PROGRAM)) is same
+
+
+@pytest.mark.parametrize(
+    ("path", "new", "does"),
+    [
+        ("src/click/core.py", "x: int = 1\n", False),
+        ("src/click/core.py", "x = 2\n", True),
+        ("docs/conf.py", "x = 2\n", False),
+    ],
+)
+def test_only_a_changed_program_does_something(
+    root: Path, monkeypatch: pytest.MonkeyPatch, path: str, new: str, does: bool
+) -> None:
+    monkeypatch.setattr(validate, "file_at", lambda *a: "x: str = 1\n")
+    monkeypatch.setattr(validate, "patched_texts", lambda *a: {path: new})
+    one = validate.Bench(factories.task(), CODE, TEST, recipe(), "image")
+    assert validate._does_something(one, patch_of(path)) is does
+
+
+# --- containers -----------------------------------------------------------------------------
+
+
+def test_the_two_containers_must_agree_on_every_steady_test() -> None:
+    same = validate._same_outcomes
+    assert same({"a::b": "passed"}, {"a::b": "passed"}, {})
+    assert not same({"a::b": "passed"}, {"a::b": "failed"}, {})
+    assert not same({"a::b": "passed", "a::c": "passed"}, {"a::b": "passed"}, {})
+    assert not same({}, {}, {})
+    assert same(
+        {"a::b": "passed", "a::c": "passed"}, {"a::b": "passed", "a::c": "failed"}, {"c": "x"}
+    )
+
+
+def test_new_test_files_leave_the_first_old_ones_to_compare(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old = [f"tests/test_{name}.py" for name in "abcd"]
+    monkeypatch.setattr(validate, "files_at", lambda *a: ["src/test_x.py", "tests/data.py", *old])
+    new_file = TEST.replace("--- a/tests/test_core.py", "--- /dev/null").replace(
+        "\n---", "\nnew file mode 100644\n---", 1
+    )
+    one = validate.Bench(factories.task(), CODE, new_file, recipe(), "image")
+    assert validate._profile_files(one) == old[:3]
+    changed = validate.Bench(factories.task(), CODE, TEST, recipe(), "image")
+    assert validate._profile_files(changed) == ["tests/test_core.py"]
+
+
+@pytest.mark.parametrize("stuck", ["tests-left", "volume"])
+def test_what_cannot_be_removed_is_an_error(monkeypatch: pytest.MonkeyPatch, stuck: str) -> None:
+    left = "tests-left" if stuck == "tests-left" else None
+    monkeypatch.setattr(validate, "_volume", lambda bench: "volume")
+    monkeypatch.setattr(validate, "run_tests", lambda *a: ran({}, left_behind=left))
+    monkeypatch.setattr(validate.docker, "rm_by_label", lambda name: [name] * (name == stuck))
+    one = validate.Bench(factories.task(), CODE, TEST, recipe(), "image")
+    with pytest.raises(RuntimeError, match=stuck):
+        validate.fresh_run(one, ["tests/test_core.py"], "", 60)
 
 
 # --- a file that does not load before the fix -----------------------------------------------
@@ -347,7 +612,7 @@ def test_a_file_that_does_not_load_says_nothing_about_the_others(bench: Bench, r
         if "tests/test_core.py" in files:
             if kind == "before":
                 return load_error
-            outcomes = {FIX: "passed", OLD: "passed"}
+            outcomes = {FIX: "failed" if kind == "half" else "passed", OLD: "passed"}
         if "tests/test_other.py" in files:
             outcomes[OTHER] = "passed"
         return ran(outcomes)
@@ -372,6 +637,8 @@ def test_validate_refuses_frozen_task(bench: Bench, root: Path) -> None:
         store.write_validation(factories.validation())
     with pytest.raises(store.FrozenTaskError):
         store.update_task(factories.task())
+    with pytest.raises(store.FrozenTaskError):
+        store.write_task(factories.task(), CODE, TEST)
 
 
 @pytest.mark.parametrize(
@@ -379,7 +646,10 @@ def test_validate_refuses_frozen_task(bench: Bench, root: Path) -> None:
     [
         {"gold_resolves": False}, {"empty_resolves": True}, {"profile_ok": False}, {"f2p": []},
         {"status": "dropped"},
-        {"set_aside": [{"test": "a::b", "group": "f2p", "reason": "Told nowhere."}]},
+        {"incomplete_fix": None},
+        {"empty_resolves": None},
+        {"incomplete_fix": {"resolves": True, "rejected_by_f2p": [], "rejected_by_p2p": [],
+                            "changed": 1}},
     ],
 )  # fmt: skip
 def test_no_file_can_call_a_task_valid_that_failed_a_check(change: dict[str, Any]) -> None:
@@ -419,6 +689,7 @@ def test_the_command_stops_in_time(bench: Bench) -> None:
 
 def test_one_broken_task_does_not_stop_the_others(bench: Bench) -> None:
     store.write_task(factories.task(3013), CODE, TEST)
+    to_try(config.REPO_ROOT, "partial-fixes", HALF, "click-3013")
     good = bench.play
     calls = []
 

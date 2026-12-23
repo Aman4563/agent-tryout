@@ -136,7 +136,7 @@ def validate_command(
             f"{task_id} {result.drop_reason or 'valid'} f2p={len(result.f2p)}"
             f" p2p={len(result.p2p)} left_out={len(result.flaky_dropped)}"
             f" set_aside={len(result.set_aside)}"
-            f" {result.suite_seconds}s{note}"
+            f"{note}"
         )
     raise typer.Exit(1 if failed else 0)
 

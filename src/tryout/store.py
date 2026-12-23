@@ -54,6 +54,7 @@ def task_dir(task_id: str) -> Path:
 
 def write_task(task: TaskSpec, code_patch: str, test_patch: str) -> Path:
     """Write the task's files. A validation of other files than these is removed."""
+    refuse_frozen(task.id)
     folder = config.REPO_ROOT / "tasks" / task.slug / task.id
     files = {
         "task.json": task.model_dump_json(indent=2).encode("utf-8") + b"\n",
@@ -97,6 +98,12 @@ def refuse_frozen(task_id: str) -> None:
 def write_validation(v: Validation) -> None:
     refuse_frozen(v.task_id)
     write_json_atomic(task_dir(v.task_id) / "validation.json", v)
+
+
+def write_timing(task_id: str, suite_seconds: float) -> None:
+    """The slowest run's seconds, beside the hashed files: they differ from run to run."""
+    data = json.dumps({"suite_seconds": round(suite_seconds, 1)}).encode() + b"\n"
+    write_bytes_atomic(task_dir(task_id) / "timing.json", data)
 
 
 def read_validation(task_id: str) -> Validation:

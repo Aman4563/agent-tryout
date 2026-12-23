@@ -58,6 +58,17 @@ class SetAside(Strict):
     reason: str
 
 
+class Trial(Strict):
+    """How the tests that decide judged a change that is not the whole fix."""
+
+    resolves: bool
+    rejected_by_f2p: list[str]
+    rejected_by_p2p: list[str]
+    # Of all tests run, how many end otherwise than without any change. Zero is no proof that the
+    # change does nothing: a task with one new test shows only pass or fail.
+    changed: int
+
+
 class Validation(Strict):
     schema_version: Literal[1]
     task_id: str
@@ -65,18 +76,21 @@ class Validation(Strict):
     f2p: list[str]
     p2p: list[str]
     flaky_dropped: list[str]
-    suite_seconds: float
-    gold_resolves: bool
-    empty_resolves: bool
-    profile_ok: bool
+    # None: the task was dropped before this check.
+    gold_resolves: bool | None
+    empty_resolves: bool | None
+    profile_ok: bool | None
     mutants: list[MutantResult]
     status: Literal["valid", "dropped"]
     drop_reason: str | None
     drop_detail: str | None = None  # the reason in words, where a person gave it
     set_aside: list[SetAside] = Field(default_factory=list)
-    # Whether the most obvious incomplete fix resolves the task. Made for a task that lost tests,
-    # whose remaining ones must still tell it from a whole fix.
-    partial_resolves: bool | None = None
+    # A change that leaves the issue's own complaint standing for something the issue names. The
+    # task is dropped if it resolves it.
+    incomplete_fix: Trial | None = None
+    # A change that cures the complaint and breaks something that worked. If it resolves the task,
+    # the tests are weak.
+    regression: Trial | None = None
     tests: list[str] = Field(default_factory=list)  # the test files that were run
     not_loading_before: list[str] = Field(default_factory=list)  # those that need the fix to load
     after_runs: int = 0  # how often the tests ran with the fix
@@ -84,10 +98,11 @@ class Validation(Strict):
 
     @model_validator(mode="after")
     def _valid_means_checked(self) -> Self:
-        checked = self.gold_resolves and not self.empty_resolves and self.profile_ok
+        checked = self.gold_resolves and self.empty_resolves is False and self.profile_ok
         if self.status == "valid" and not (checked and self.f2p and self.drop_reason is None):
             raise ValueError(f"{self.task_id} cannot be valid: a check failed or was not made")
-        if self.status == "valid" and self.set_aside and self.partial_resolves is not False:
+        incomplete = self.incomplete_fix
+        if self.status == "valid" and (incomplete is None or incomplete.resolves):
             raise ValueError(f"{self.task_id} cannot be valid: no incomplete fix was turned down")
         if self.status == "dropped" and not self.drop_reason:
             raise ValueError(f"{self.task_id} is dropped without a reason")
