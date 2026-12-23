@@ -48,7 +48,8 @@ class Graded:
     def files(self) -> dict[str, bytes]:
         """What stands in the container once the kept patch is applied."""
         entries = self.trees.entries(self.tree)
-        return {path: self.trees.read(entry.blob) for path, entry in entries.items()}
+        contents = self.trees.read(entry.blob for entry in entries.values())
+        return {path: contents[entry.blob] for path, entry in entries.items()}
 
     def moved(self) -> set[str]:
         """The paths that the kept patch changes, by git's own account."""
@@ -257,7 +258,8 @@ def test_an_empty_diff(tmp_path: Path) -> None:
 @pytest.mark.parametrize("diff", [
     b"not a diff",
     diff_of({"other.py": "a\n"}, {"other.py": "b\n"}),
-    b"diff --git a/../x b/../x\nnew file mode 100644\n--- /dev/null\n+++ b/../x\n@@ -0,0 +1 @@\n+x\n",
+    b"diff --git a/../x b/../x\nnew file mode 100644\n--- /dev/null\n+++ b/../x\n"
+    b"@@ -0,0 +1 @@\n+x\n",
 ])  # fmt: skip
 def test_a_diff_that_is_not_of_this_base_voids_the_run(tmp_path: Path, diff: bytes) -> None:
     trees = Trees(tmp_path)

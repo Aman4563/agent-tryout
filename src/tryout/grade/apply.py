@@ -44,7 +44,7 @@ _RUNNER_FILES = [
 Role = Literal["code", "test", "protected", "runner", "leftover"]
 
 
-class HarnessVoid(RuntimeError):  # noqa: N818 (a verdict on the run, not an error of the caller)
+class HarnessVoid(RuntimeError):
     """The run says nothing about the agent, because the harness failed. ``reason`` is a fixed
     word, with a host at most. Never raised for something that the agent alone can bring about:
     that would let it take back a bad run."""
@@ -170,8 +170,16 @@ class Trees:
         self.git("update-index", "-z", "--index-info", stdin=b"".join(rows))
         return self.git("write-tree").decode().strip()
 
-    def read(self, blob: str) -> bytes:
-        return self.git("cat-file", "blob", blob)
+    def read(self, blobs: Iterable[str]) -> dict[str, bytes]:
+        """The contents of ``blobs``, by their names."""
+        out = self.git("cat-file", "--batch", stdin="".join(f"{b}\n" for b in blobs).encode())
+        found, at = {}, 0
+        while at < len(out):
+            start = out.index(b"\n", at) + 1
+            name, _, size = out[at:start].decode().split()
+            found[name] = out[start : start + int(size)]
+            at = start + int(size) + 1
+        return found
 
     def diff(self, old: str, new: str) -> bytes:
         return self.git(
@@ -247,19 +255,27 @@ def filter_diff(
             roles[path] = "test"
 
     kept = trees.replaced(base, {p: new.get(p) for p in changed if roles[p] == "code"})
+    unread = {
+        path
+        for number, path in enumerate(changed)
+        if roles[path] == "leftover"
+        or number >= MAX_READ_FILES
+        or any(side.size > MAX_READ_BYTES for side in (old.get(path), new.get(path)) if side)
+    }
+    wanted = {side.blob for path in changed if path not in unread
+              for side in (old.get(path), new.get(path)) if side}  # fmt: skip
+    contents = trees.read(wanted)
     changes = []
-    for number, path in enumerate(changed):
+    for path in changed:
         one, two = old.get(path), new.get(path)
-        large = any(entry.size > MAX_READ_BYTES for entry in (one, two) if entry)
-        unread = roles[path] == "leftover" or large or number >= MAX_READ_FILES
         changes.append(
             Change(
                 path=path,
                 role=roles[path],
-                before=trees.read(one.blob) if one and not unread else None,
-                after=trees.read(two.blob) if two and not unread else None,
+                before=contents.get(one.blob) if one else None,
+                after=contents.get(two.blob) if two else None,
                 link=two is not None and two.mode == _LINK,
-                unread=unread,
+                unread=path in unread,
             )
         )
     near = {folder for path in reserved for folder in parents(path)} | {""}
