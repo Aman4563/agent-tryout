@@ -53,8 +53,10 @@ The first repository is [pallets/click](https://github.com/pallets/click).
   results](checks/m4-click-validation.md)
 - **Grading.** A patch is judged by the hidden tests on a fresh copy of the code. Changes to tests
   and to files that steer the test runner are left out first, and gates look for code that knows it
-  is being tested, for tests that were silenced and for use of the web. The real fix of each of the 7
-  tasks resolves with no gate; scripted cheats on a sample project do not. [What it checks, and which
+  is being tested, for tests that were silenced and for use of the web. Every patch is tested twice,
+  and a third time if the two disagree. One that passes but looks odd is counted apart until a person
+  has read it. The real fix of each of the 7 tasks is solved; of the scripted cheats on a sample
+  project, none is. [What it checks, and which
   cheats it cannot see](checks/m6-grader.md)
 - **Sandbox.** An agent's container has a read-only system, no capabilities, limits on memory,
   processors and processes, and one way out: a proxy that lets through named hosts only. A scripted
@@ -84,9 +86,9 @@ The agent is treated as untrusted: it may look for the answer, or change what ju
 | Reading the fix or the hidden tests from the image | Images hold dependencies only; the build fails if the project itself can be imported from one |
 | Looking the fix up online | Only the hosts on the agent's list can be reached |
 | Taking the place of the test tools | In the click images, Python can import nothing from the workspace's `src/` but click itself |
-| Ending the tests early or breaking them | A run whose exit code and results disagree is marked unusable; one that ends early shows which tests are missing, or lacks pytest's last line |
-| Changing the tests or their settings | Neither reaches the graded code, and a change that steers the tests fails the run |
-| Code that acts differently under test | Known ways to ask for the test runner fail the run; other mentions of it go to a person |
+| Ending the tests early or breaking them | A run whose exit code, report and last line of output disagree is not believed; one that ends early shows which tests are missing, or lacks that line |
+| Changing the tests or their settings | An agent's edits to them are left out, and the tests run on files that the code under test cannot write. Changing the tests in memory, or running a changed copy, is not prevented |
+| Code that acts differently under test | Known ways to ask for the test runner fail the run; with other mentions of it, a pass does not count until a person has read the change |
 
 Not protected:
 
