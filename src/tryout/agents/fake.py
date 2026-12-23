@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from tryout.agents.base import AgentDecision, ExitClass, RawArtifacts
-from tryout.schema import AgentConfig, Event, Usage
+from tryout.schema import AgentConfig, Event, ToolKind, Usage, clip
 
 FAKE_DIR = Path(__file__).resolve().parents[3] / "tests" / "e2e" / "fake"
 TOKEN_ENV = "TRYOUT_FAKE_TOKEN"  # noqa: S105 (an env var name)
+_TOOLS: dict[str, ToolKind] = {"shell": "shell", "edit": "edit", "web": "web"}
+
+
+def _clipped(value: Any) -> tuple[str | None, str | None]:
+    return (None, None) if value is None else clip(str(value))
 
 
 class FakeAdapter:
@@ -68,7 +74,26 @@ class FakeAdapter:
         return []
 
     def normalize(self, raw: RawArtifacts) -> Iterator[Event]:
-        raise NotImplementedError("fake: trajectory normalisation is not built yet")
+        """The script's own events. A result names the tool of the call it answers."""
+        calls: dict[str, tuple[ToolKind, str]] = {}
+        for line in raw.native.read_text(encoding="utf-8").splitlines():
+            event = json.loads(line)
+            kind = event["type"]
+            if kind == "user":
+                continue
+            call = str(event.get("id", ""))
+            if kind == "tool_call":
+                tool = str(event["tool"])
+                calls[call] = _TOOLS.get(tool, "other"), str(event.get("raw_tool", tool))
+            kind_of_tool, raw_tool = calls.get(call, (None, None))
+            input_, input_sha = _clipped(event.get("input"))
+            output, output_sha = _clipped(event.get("output", event.get("text")))
+            yield Event(
+                t=event["t"], kind=kind, tool=kind_of_tool, raw_tool=raw_tool,
+                input=input_, input_sha256=input_sha, output=output, output_sha256=output_sha,
+                is_error=bool(event.get("is_error", False)), exit_code=event.get("exit_code"),
+                tokens=None,
+            )  # fmt: skip
 
     def usage(self, raw: RawArtifacts) -> Usage:
         raise NotImplementedError("fake: usage parsing is not built yet")

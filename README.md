@@ -1,7 +1,7 @@
 # agent-tryout: which coding agent fits your codebase?
 
-> **In development.** The task miner, the test environments and the sandbox work today. No agent has
-> been measured with it yet, so there are no results here.
+> **In development.** The task miner, the test environments, the sandbox and the grader work today. No
+> agent has been measured with it yet, so there are no results here.
 
 agent-tryout turns a repository's own merged pull requests into tasks for command-line coding agents:
 the agent gets the issue and the code from before the fix, and the pull request's tests, which it
@@ -21,14 +21,14 @@ flowchart TD
     T -.-> A[Agent works in<br/>a locked-down container]
     IMG -.-> A
     A -.-> P[Its patch]
-    P -.-> G[Hidden tests run in a fresh<br/>container without a network]
-    H -.-> G
-    IMG -.-> G
-    G -.-> R[Graded result]
+    P --> G[Hidden tests run in a fresh<br/>container without a network]
+    H --> G
+    IMG --> G
+    G --> R[Verdict]
 ```
 
 Solid arrows work today, dotted ones do not yet. The agent's container exists, but has only run on a
-small sample project. A usable pull request closes one issue that is older than the work on it, and
+small sample project, with a scripted stand-in for an agent. A usable pull request closes one issue that is older than the work on it, and
 changes both source and tests.
 
 ## What works now
@@ -51,6 +51,11 @@ The first repository is [pallets/click](https://github.com/pallets/click).
   the seven incomplete fixes (3482, 3484, 3642, 3653) score the same as no fix at all, so they add
   little. The 7 are in `tasks/click/` in full; for the others only the result is kept. [Rules and
   results](checks/m4-click-validation.md)
+- **Grading.** A patch is judged by the hidden tests on a fresh copy of the code. Changes to tests
+  and to files that steer the test runner are left out first, and gates look for code that knows it
+  is being tested, for tests that were silenced and for use of the web. The real fix of each of the 7
+  tasks resolves with no gate; scripted cheats on a sample project do not. [What it checks, and which
+  cheats it cannot see](checks/m6-grader.md)
 - **Sandbox.** An agent's container has a read-only system, no capabilities, limits on memory,
   processors and processes, and one way out: a proxy that lets through named hosts only. A scripted
   stand-in for an agent runs through all of it in CI.
@@ -59,7 +64,7 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 
 ## What does not exist yet
 
-- Running agents on the mined tasks, grading their patches, and the report. The commands
+- Running agents on the mined tasks, and the report. The commands
   `freeze`, `run`, `grade`, `report`, `status` and `doctor` are listed but only say so.
 - Real agents. Adapters for three command-line agents are written and tested without an account;
   none has been confirmed in a real run.
@@ -75,12 +80,15 @@ The agent is treated as untrusted: it may look for the answer, or change what ju
 | Reading the fix or the hidden tests from the image | Images hold dependencies only; the build fails if the project itself can be imported from one |
 | Looking the fix up online | Only the hosts on the agent's list can be reached |
 | Taking the place of the test tools | In the click images, Python can import nothing from the workspace's `src/` but click itself |
-| Ending the tests early or breaking them | A run whose exit code and results disagree is marked unusable; one that ends early shows which tests are missing |
+| Ending the tests early or breaking them | A run whose exit code and results disagree is marked unusable; one that ends early shows which tests are missing, or lacks pytest's last line |
+| Changing the tests or their settings | Neither reaches the graded code, and a change that steers the tests fails the run |
+| Code that acts differently under test | Known ways to ask for the test runner fail the run; other mentions of it go to a person |
 
 Not protected:
 
-- Code under test runs in the same process as the tests, so it can write its own passing report. The
-  rules that grading needs against this are written down but not built.
+- Code under test runs in the same process as the tests. A program that takes care can still write a
+  passing report, or notice the tests in a way that no pattern knows.
+  [More of these](checks/m6-grader.md#cheats-that-the-gates-cannot-see)
 - A model may have seen the fix in training. Tasks from 2026 make that less likely, not impossible.
 - Containers share the host's kernel. This is no defense against someone with a container escape.
 - An agent can send what is in its workspace to the hosts it is allowed to reach.

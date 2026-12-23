@@ -94,3 +94,15 @@ jobs:
       - run: uv sync --frozen
       - name: Build click at five commits and run its suite in each image
         run: uv run pytest -s tests/docker/test_build_click.py -m "docker and network"
+
+  click-grading:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.9"
+      - run: uv sync --frozen
+      - name: Grade the real fix and an incomplete one of every valid click task
+        run: uv run pytest -s tests/docker/test_grader.py -m network
