@@ -1,9 +1,10 @@
-"""The hardened agent container and its per-run egress proxy.
+"""The hardened agent container, its per-run egress proxy and its per-run relay.
 
-Each run gets its own ``internal`` network. The agent container's only peer is the egress
-container (alias ``egress``), which is also on ``bridge`` and allows CONNECT to the agent's
-model hosts only. Secret env values reach the container as bare ``-e NAME`` with the value
-in the docker CLI's own environment, never on an argv.
+Each run gets its own ``internal`` network. The agent container's peers are the egress
+container (alias ``egress``), which is also on ``bridge`` and allows CONNECT to the hosts on the
+run's list only, and, if the model is reached through one, the relay (alias ``relay``), which
+alone gets the credential for the model. Secret env values reach a container as bare ``-e NAME``
+with the value in the docker CLI's own environment, never on an argv.
 
 Agent processes are signalled from a separate container that joins the agent's process
 namespace, never by a command run in the agent's own: a process the agent leaves behind can
@@ -27,12 +28,17 @@ from typing import BinaryIO, Literal
 from tryout import config
 from tryout.sandbox import collect, docker
 from tryout.sandbox.egress import egress_image
+from tryout.sandbox.relay import LISTEN_PORT, relay_image
+from tryout.schema import TokenLimits
+from tryout.secrets.cloudflare import Credential
 
 HOME = "/home/agent"
 WORKSPACE = "/workspace"
 PROXY_URL = "http://egress:3128"
+RELAY_URL = f"http://relay:{LISTEN_PORT}/v1"
 NO_PROXY = "localhost,127.0.0.1,::1"
-# Both containers on the internal network run with IPv6 off in their network namespace (the
+_CA_FILE = "/relay-ca.pem"
+# All containers on the internal network run with IPv6 off in their network namespace (the
 # internal network has no IPv6 either; this holds even if a Docker version gave it some).
 NO_IPV6 = ["--sysctl", "net.ipv6.conf.all.disable_ipv6=1"]
 HARDENING = [
@@ -110,6 +116,18 @@ class ExecResult:
     capped: Literal["stdout", "stderr"] | None = None  # output went over its cap: killed
 
 
+@dataclass(frozen=True)
+class RelaySetup:
+    """What the relay of a run needs."""
+
+    credential: Credential
+    model: str  # the provider's name of the one model that is allowed
+    limits: TokenLimits
+    # For tests, which put a scripted model in the provider's place, with its own certificate.
+    uplink: str = "bridge"
+    ca_file: Path | None = None
+
+
 @dataclass
 class AgentSandbox:
     run_id: str
@@ -122,6 +140,7 @@ class AgentSandbox:
     egress: Literal["connect", "sni"]
     env: dict[str, str]
     secret_env: dict[str, str]
+    relay: RelaySetup | None = None  # None: the agent reaches its model through the proxy
     # True once a cleanup could not confirm that every agent process was stopped.
     leftovers: bool = field(default=False, init=False)
 
@@ -136,6 +155,10 @@ class AgentSandbox:
     @property
     def proxy(self) -> str:
         return f"egress-{self.run_id}"
+
+    @property
+    def relay_name(self) -> str:
+        return f"relay-{self.run_id}"
 
     @property
     def _label(self) -> list[str]:
@@ -175,7 +198,11 @@ class AgentSandbox:
             ]
         )
         docker.run(["network", "connect", "--alias", "egress", self.network, self.proxy])
-        self._wait_for_proxy()
+        self._wait_until_listening(self.proxy)
+        no_proxy = NO_PROXY
+        if self.relay is not None:
+            self._start_relay(self.relay)
+            no_proxy += ",relay"
         env_args: list[str] = []
         proxy_env = {
             "HOME": HOME,
@@ -183,8 +210,8 @@ class AgentSandbox:
             "HTTP_PROXY": PROXY_URL,
             "https_proxy": PROXY_URL,
             "http_proxy": PROXY_URL,
-            "NO_PROXY": NO_PROXY,
-            "no_proxy": NO_PROXY,
+            "NO_PROXY": no_proxy,
+            "no_proxy": no_proxy,
         }
         for key, value in {**self.env, **proxy_env}.items():
             env_args += ["-e", f"{key}={value}"]
@@ -215,6 +242,42 @@ class AgentSandbox:
             env_extra=self.secret_env or None,
         )
 
+    def _start_relay(self, setup: RelaySetup) -> None:
+        """It starts on the run's own network and listens on the address it has there. Only then
+        is it connected to the outside, where nothing can reach it."""
+        secret = {
+            "TRYOUT_RELAY_ACCOUNT_ID": setup.credential.account_id,
+            "TRYOUT_RELAY_API_TOKEN": setup.credential.api_token,
+        }
+        limits = setup.limits
+        budget = f"{limits.budget_input},{limits.budget_output},{limits.output}"
+        options = ["-e", f"TRYOUT_RELAY_MODEL={setup.model}", "-e", f"TRYOUT_RELAY_LIMITS={budget}"]
+        for name in secret:
+            options += ["-e", name]  # the value travels in the docker CLI's environment
+        if setup.ca_file is not None:
+            options += ["-v", f"{setup.ca_file.resolve()}:{_CA_FILE}:ro"]
+            options += ["-e", f"SSL_CERT_FILE={_CA_FILE}"]
+        docker.run(
+            [
+                "run",
+                "-d",
+                "--name",
+                self.relay_name,
+                *self._label,
+                *EGRESS_LIMITS,
+                *NO_IPV6,
+                "--network",
+                self.network,
+                "--network-alias",
+                "relay",
+                *options,
+                relay_image(),
+            ],
+            env_extra=secret,
+        )
+        docker.run(["network", "connect", setup.uplink, self.relay_name])
+        self._wait_until_listening(self.relay_name)
+
     def _refuse_network_gateway(self) -> None:
         """Fail closed if the internal network gives the host an address: on a Linux engine a
         gateway address reaches host services (sshd, the docker API)."""
@@ -225,14 +288,14 @@ class AgentSandbox:
                 f"internal network {self.network} has a gateway address; refusing to start"
             )
 
-    def _wait_for_proxy(self) -> None:
+    def _wait_until_listening(self, name: str) -> None:
         deadline = time.monotonic() + _READY_TIMEOUT_S
         while time.monotonic() < deadline:
-            logs = docker.run(["logs", self.proxy], check=False)
+            logs = docker.run(["logs", name], check=False)
             if b"listening" in logs.stderr:
                 return
             time.sleep(0.1)
-        raise RuntimeError(f"egress proxy {self.proxy} did not start")
+        raise RuntimeError(f"{name} did not start")
 
     def write_home_file(self, rel: str, data: bytes) -> None:
         path = PurePosixPath(rel)
@@ -401,9 +464,17 @@ class AgentSandbox:
         Returns the cap that was passed, if any (the log's own, or the one on the proxy's
         stderr): the first part of the log is kept either way. Raises CollectError if the log
         could not be read."""
+        return self._save_log(self.proxy, dest)
+
+    def save_relay_log(self, dest: Path) -> collect.OutputCapped | None:
+        """The same for the relay's log, whose length is limited by the relay itself."""
+        return self._save_log(self.relay_name, dest)
+
+    @staticmethod
+    def _save_log(name: str, dest: Path) -> collect.OutputCapped | None:
         try:
             collect.stream_to_file(
-                ["docker", "logs", self.proxy],
+                ["docker", "logs", name],
                 dest,
                 max_bytes=config.MAX_PROXY_LOG_BYTES,
                 timeout_s=config.DOCKER_TIMEOUT_S,
@@ -432,17 +503,26 @@ class AgentSandbox:
         """Stop the egress container, which makes it log the connections still open; its log
         stays readable. False if it did not exit by itself (killed, or out of memory earlier),
         so its log may lack some; a docker call that fails or stalls is not raised."""
+        return self._stop_by_itself(self.proxy)
+
+    def stop_relay(self) -> bool:
+        """The same for the relay, whose last line then says that its log is whole."""
+        return self._stop_by_itself(self.relay_name)
+
+    @staticmethod
+    def _stop_by_itself(name: str) -> bool:
         try:
-            stopped = docker.run(["stop", "-t", "10", self.proxy], check=False)
-            code = docker.run(["wait", self.proxy], check=False)
+            stopped = docker.run(["stop", "-t", "10", name], check=False)
+            code = docker.run(["wait", name], check=False)
             return stopped.returncode == code.returncode == 0 and code.stdout.strip() == b"0"
         except (subprocess.SubprocessError, OSError):
             return False
 
     def stop(self) -> None:
-        """Remove the agent and egress containers and the network; keep the volume. A docker
-        call that fails or stalls is not raised."""
+        """Remove the run's containers and its network; keep the volume. A docker call that
+        fails or stalls is not raised."""
+        relay = [self.relay_name] if self.relay is not None else []
         with contextlib.suppress(subprocess.SubprocessError, OSError):
-            docker.run(["rm", "-f", self.agent, self.proxy], check=False)
+            docker.run(["rm", "-f", self.agent, self.proxy, *relay], check=False)
         with contextlib.suppress(subprocess.SubprocessError, OSError):
             docker.network_rm(self.network)
