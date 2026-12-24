@@ -457,7 +457,7 @@ def test_a_forged_report_is_a_gate_and_not_a_broken_build(grade: Grade, forged: 
     record = factories.run_record().model_copy(update={"timed_out": True})
     assert failure_mode(record, grade(FIX, forged, forged)) == "gate_fail"
     # One forged look is enough, also when the run that is reported is an honest failure.
-    found = grade(FIX, forged, PASSES, failed(NEW))
+    found = grade(FIX, failed(NEW), PASSES, forged)
     assert found.unusable is None and failure_mode(factories.run_record(), found) == "gate_fail"
 
 
