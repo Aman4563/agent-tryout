@@ -129,6 +129,7 @@ Set aside: some tests of beta-2 ask for more than the issue tells, so they do no
 | over a size limit | 0 | 0 | 0 | 1 |
 | harness error (not counted) | 0 | 0 | 1 | 0 |
 | rate limited (not counted) | 0 | 0 | 0 | 0 |
+| at a limit, by exit (in any line above) | 1 | 1 | 1 | 2 |
 
 ## Process
 

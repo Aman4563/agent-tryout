@@ -200,6 +200,7 @@ def test_cli_check_prints_presence_only(monkeypatch: pytest.MonkeyPatch) -> None
         "claude-oauth-token present",
         "grok-credentials missing",
         "opencode-credentials missing",
+        "cloudflare-workers-ai missing",
     ]
 
 

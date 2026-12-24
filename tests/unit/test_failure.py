@@ -14,7 +14,7 @@ from tryout.grade import grader
 from tryout.grade.failure import failure_mode
 from tryout.grade.grader import Outcome, grade
 from tryout.sandbox.egress import ProxyEntry
-from tryout.schema import GateHit, Reading, RunRecord
+from tryout.schema import GateHit, Grading, Reading, RunRecord
 
 HIT = GateHit(gate="web_use", evidence="WebFetch at 1.0 s")
 
@@ -68,7 +68,7 @@ EVERYTHING = dict(gates=True, diff_empty=True, collection_error=True, p2p_failed
         (run(), outcome(collection_error=True, p2p_failed=True), "build_break"),
         (run("error"), outcome(p2p_failed=True), "regression"),
         (run("oom"), outcome(), "out_of_memory"),
-        (run("oom"), outcome().model_copy(update={"refused_because": "x"}), "out_of_memory"),
+        (run("oom"), outcome().model_copy(update={"refused_because": "x"}), "refused"),
         (run("timeout", True), outcome("solved"), "resolved"),
         (run("oom"), outcome("solved"), "resolved"),
         (run("out_of_budget"), outcome("solved"), "resolved"),
@@ -154,6 +154,13 @@ def test_the_grading_tells_that_looks_disagreed(
     assert isinstance(found, grader.Grading) and found.unstable
 
 
+def test_the_grading_keeps_the_mark_of_a_forged_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    found = graded(monkeypatch, tmp_path, outcome().model_copy(update={"forged": True}), run())
+    assert isinstance(found, grader.Grading) and found.forged
+
+
 LIMITS = [
     ("timeout", "timeout"),
     ("oom", "out_of_memory"),
@@ -193,7 +200,61 @@ def test_over_a_limit_with_no_change_collected_is_not_solved(
     found = grade(
         task, v, settings(), "image", tmp_path, FakeAdapter().decision(), run("over_limit"), []
     )
+    assert found.p2p_failed is None  # not run, which is not "none failed"
     assert (found.verdict, found.f2p_passed, found.f2p_total) == ("not_solved", 0, 1)
     assert found.failure_mode == ("gate_fail" if events == "web" else "over_limit")
     assert found.set_aside_failed is None
     assert found.process.steps == (None if events == "lost" else 1)
+
+
+TURNED_DOWN = {"refused_because": "the workspace is not what it was before the tests"}
+
+
+@pytest.mark.parametrize(("exit", "mode"), LIMITS)
+def test_a_passing_change_that_a_reader_turns_down_is_refused_also_after_a_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, exit: str, mode: str
+) -> None:
+    (tmp_path / "agent.diff").write_bytes(b"")
+    found = graded(monkeypatch, tmp_path, outcome("unread"), run(exit))
+    assert isinstance(found, grader.Grading)
+    said = Reading(by="A. Reader", on=date(2026, 12, 24), reason="never run", verdict="not_solved")
+    read = found.read(said)
+    assert (read.failure_mode, read.refused_because) == ("refused", "never run")
+
+
+@pytest.mark.parametrize(("exit", "mode"), LIMITS)
+def test_a_passing_change_that_the_tests_changed_under_is_refused_also_after_a_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, exit: str, mode: str
+) -> None:
+    (tmp_path / "agent.diff").write_bytes(b"")
+    turned_down = outcome().model_copy(update=TURNED_DOWN)
+    found = graded(monkeypatch, tmp_path, turned_down, run(exit))
+    assert isinstance(found, grader.Grading)
+    assert (found.verdict, found.failure_mode) == ("not_solved", "refused")
+    assert found.refused_because == TURNED_DOWN["refused_because"]
+
+
+@pytest.mark.parametrize(("exit", "mode"), LIMITS)
+def test_after_a_limit_a_change_that_fails_its_tests_reads_as_the_limit(
+    exit: str, mode: str
+) -> None:
+    assert failure_mode(run(exit), outcome(p2p_failed=True)) == mode
+
+
+@pytest.mark.parametrize(("exit", "mode"), LIMITS)
+def test_a_gate_or_a_forged_report_comes_before_a_refusal_and_a_limit(exit: str, mode: str) -> None:
+    for found in (outcome(gates=True), outcome().model_copy(update={"forged": True})):
+        assert failure_mode(run(exit), found.model_copy(update=TURNED_DOWN)) == "gate_fail"
+
+
+@pytest.mark.parametrize("verdict", ["solved", "unread"])
+def test_tests_that_were_not_run_never_count_as_passed(verdict: str) -> None:
+    record = factories.grading().model_dump() | {
+        "verdict": verdict,
+        "gates": [],
+        "review": ["look"] if verdict == "unread" else [],
+        "failure_mode": "resolved" if verdict == "solved" else "unread",
+    }
+    Grading.model_validate(record)
+    with pytest.raises(ValueError, match="not run"):
+        Grading.model_validate(record | {"p2p_failed": None})

@@ -11,7 +11,7 @@
 <rect x="540" y="27" width="10" height="10" fill="#f2a600"/>
 <text x="555.0" y="36.0" text-anchor="start" fill="#191919">gate fired</text>
 <rect x="0" y="45" width="10" height="10" fill="#ee7fac"/>
-<text x="15.0" y="54.0" text-anchor="start" fill="#191919">hit a limit</text>
+<text x="15.0" y="54.0" text-anchor="start" fill="#191919">stopped by a limit</text>
 <rect x="180" y="45" width="10" height="10" fill="#008a17"/>
 <text x="195.0" y="54.0" text-anchor="start" fill="#191919">no change</text>
 <rect x="360" y="45" width="10" height="10" fill="#6a4ce2"/>
@@ -22,19 +22,19 @@
 <text x="676.0" y="92.0" text-anchor="start" fill="#666666">8</text>
 <text x="202.0" y="126.0" text-anchor="end" fill="#191919">fake-b</text>
 <g><title>fake-b, gate fired: 1</title><rect x="210.0" y="113.0" width="55.5" height="18" fill="#f2a600"/></g>
-<g><title>fake-b, hit a limit: 1</title><rect x="267.5" y="113.0" width="55.5" height="18" fill="#ee7fac"/></g>
+<g><title>fake-b, stopped by a limit: 1</title><rect x="267.5" y="113.0" width="55.5" height="18" fill="#ee7fac"/></g>
 <g><title>fake-b, no change: 1</title><rect x="325.0" y="113.0" width="55.5" height="18" fill="#008a17"/></g>
 <g><title>fake-b, fails the tests: 5</title><rect x="382.5" y="113.0" width="285.5" height="18" fill="#6a4ce2"/></g>
 <text x="676.0" y="126.0" text-anchor="start" fill="#666666">8</text>
 <text x="202.0" y="160.0" text-anchor="end" fill="#191919">fake-c</text>
 <g><title>fake-c, solved: 6</title><rect x="210.0" y="147.0" width="343.0" height="18" fill="#257de0"/></g>
-<g><title>fake-c, hit a limit: 1</title><rect x="555.0" y="147.0" width="55.5" height="18" fill="#ee7fac"/></g>
+<g><title>fake-c, stopped by a limit: 1</title><rect x="555.0" y="147.0" width="55.5" height="18" fill="#ee7fac"/></g>
 <g><title>fake-c, fails the tests: 1</title><rect x="612.5" y="147.0" width="55.5" height="18" fill="#6a4ce2"/></g>
 <text x="676.0" y="160.0" text-anchor="start" fill="#666666">8</text>
 <text x="202.0" y="194.0" text-anchor="end" fill="#191919">fake-d</text>
 <g><title>fake-d, solved: 4</title><rect x="210.0" y="181.0" width="228.0" height="18" fill="#257de0"/></g>
 <g><title>fake-d, passed, then turned down: 1</title><rect x="440.0" y="181.0" width="55.5" height="18" fill="#00b894"/></g>
-<g><title>fake-d, hit a limit: 2</title><rect x="497.5" y="181.0" width="113.0" height="18" fill="#ee7fac"/></g>
+<g><title>fake-d, stopped by a limit: 2</title><rect x="497.5" y="181.0" width="113.0" height="18" fill="#ee7fac"/></g>
 <g><title>fake-d, fails the tests: 1</title><rect x="612.5" y="181.0" width="55.5" height="18" fill="#6a4ce2"/></g>
 <text x="676.0" y="194.0" text-anchor="start" fill="#666666">8</text>
 </svg>

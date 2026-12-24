@@ -47,7 +47,7 @@ _CHART = (
     ("waiting for a person", ("unread",)),
     ("passed, then turned down", ("refused",)),
     ("gate fired", ("gate_fail",)),
-    ("hit a limit", ("timeout", "out_of_memory", "out_of_budget", "over_limit")),
+    ("stopped by a limit", ("timeout", "out_of_memory", "out_of_budget", "over_limit")),
     ("no change", ("no_change",)),
     ("fails the tests", ("tests_hung", "build_break", "regression", "incomplete")),
 )
@@ -550,6 +550,12 @@ def _index(source: Source, data: ReportData, out: Path, command: str, pages: lis
         [
             [_MODE_NAMES.get(m, m), *(str(v[m]) for v in data.failure_modes.values())]
             for m in FAILURE_MODES
+        ]
+        + [
+            [
+                "at a limit, by exit (in any line above)",
+                *(str(row.at_limit) for row in data.groups["pooled"].values()),
+            ]
         ],
     )
     names = next(iter(data.process.values()), {})
@@ -666,12 +672,13 @@ def _timeline(folder: Path) -> str:
     if not path.is_file():
         return "No trajectory was kept.\n"
     rows: list[list[str]] = []
-    more = False
+    more = unfinished = False
     with open(path, "rb") as lines:
         for line in lines:
             if not line.strip():
                 continue
             event = Event.model_validate_json(line)
+            unfinished = unfinished or str(event.kind) == "log_incomplete"
             if event.kind not in ("tool_call", "tool_result", "error"):
                 continue
             if len(rows) == MAX_EVENT_ROWS:
@@ -690,6 +697,8 @@ def _timeline(folder: Path) -> str:
                 ]
             )
     text = table(["t (s)", "Tool", "Raw tool", "Input", "Exit or error"], rows)
+    if unfinished:
+        text += "\nThe agent's log was not read to its end, so this list may be incomplete.\n"
     return text + (f"\nOnly the first {MAX_EVENT_ROWS} rows are shown.\n" if more else "")
 
 
@@ -749,11 +758,15 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
     if grading is None:
         facts.insert(0, ["outcome", "not graded"])
     else:
+        failed = grading.p2p_failed
         facts = [
             ["outcome", _VERDICTS[grading.verdict]],
             ["failure mode", _MODE_NAMES.get(grading.failure_mode, grading.failure_mode)],
-            ["fail-to-pass tests passed", f"{grading.f2p_passed} of {grading.f2p_total}"],
-            ["kept tests failing", str(len(grading.p2p_failed))],
+            [
+                "fail-to-pass tests passed",
+                "not tested" if failed is None else f"{grading.f2p_passed} of {grading.f2p_total}",
+            ],
+            ["kept tests failing", "not tested" if failed is None else str(len(failed))],
             ["unstable", "yes" if grading.unstable else "no"],
             ["gates", "; ".join(code(f"{g.gate}: {g.evidence}") for g in grading.gates) or "none"],
             ["why a person should look", "; ".join(code(r) for r in grading.review) or "-"],
@@ -763,6 +776,11 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
             facts.append(["turned down because", code(grading.refused_because)])
         aside = grading.set_aside_failed
         said_aside = "could not tell" if aside is None else "; ".join(map(code, aside)) or "none"
+        if failed is None:
+            said_aside = "not tested"
+        # A grading without the mark is from before there was one.
+        if not getattr(grading, "log_complete", True):
+            facts.append(["agent log read to its end", "no"])
         facts.append(["set-aside tests failing", said_aside])
         if grading.reading is not None:
             said = f"{grading.reading.by}, {grading.reading.on}: {grading.reading.reason}"

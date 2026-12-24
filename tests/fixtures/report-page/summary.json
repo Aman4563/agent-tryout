@@ -53,6 +53,7 @@
         "not_solved": 0,
         "unread": 1,
         "unstable": 0,
+        "at_limit": 1,
         "solved_at_limit": {
           "timeout": 1
         },
@@ -86,6 +87,7 @@
         "not_solved": 8,
         "unread": 0,
         "unstable": 1,
+        "at_limit": 1,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -113,6 +115,7 @@
         "not_solved": 2,
         "unread": 0,
         "unstable": 0,
+        "at_limit": 1,
         "solved_at_limit": {},
         "not_counted": 1,
         "pass1": {
@@ -136,6 +139,7 @@
         "not_solved": 4,
         "unread": 0,
         "unstable": 0,
+        "at_limit": 2,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -163,6 +167,7 @@
         "not_solved": 0,
         "unread": 0,
         "unstable": 0,
+        "at_limit": 1,
         "solved_at_limit": {
           "timeout": 1
         },
@@ -192,6 +197,7 @@
         "not_solved": 4,
         "unread": 0,
         "unstable": 0,
+        "at_limit": 1,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -219,6 +225,7 @@
         "not_solved": 1,
         "unread": 0,
         "unstable": 0,
+        "at_limit": 1,
         "solved_at_limit": {},
         "not_counted": 1,
         "pass1": {
@@ -242,6 +249,7 @@
         "not_solved": 2,
         "unread": 0,
         "unstable": 0,
+        "at_limit": 2,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -271,6 +279,7 @@
         "not_solved": 0,
         "unread": 1,
         "unstable": 0,
+        "at_limit": 0,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -302,6 +311,7 @@
         "not_solved": 4,
         "unread": 0,
         "unstable": 1,
+        "at_limit": 0,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -329,6 +339,7 @@
         "not_solved": 1,
         "unread": 0,
         "unstable": 0,
+        "at_limit": 0,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -352,6 +363,7 @@
         "not_solved": 2,
         "unread": 0,
         "unstable": 0,
+        "at_limit": 0,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -485,6 +497,7 @@
         "not_solved": 0,
         "unread": 1,
         "unstable": 0,
+        "at_limit": 0,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -516,6 +529,7 @@
         "not_solved": 4,
         "unread": 0,
         "unstable": 1,
+        "at_limit": 0,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -543,6 +557,7 @@
         "not_solved": 1,
         "unread": 0,
         "unstable": 0,
+        "at_limit": 0,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -566,6 +581,7 @@
         "not_solved": 2,
         "unread": 0,
         "unstable": 0,
+        "at_limit": 0,
         "solved_at_limit": {},
         "not_counted": 0,
         "pass1": {
@@ -598,6 +614,7 @@
       "not_solved": 0,
       "unread": 1,
       "unstable": 0,
+      "at_limit": 1,
       "solved_at_limit": {
         "timeout": 1
       },
@@ -631,6 +648,7 @@
       "not_solved": 6,
       "unread": 0,
       "unstable": 1,
+      "at_limit": 0,
       "solved_at_limit": {},
       "not_counted": 0,
       "pass1": {
@@ -658,6 +676,7 @@
       "not_solved": 0,
       "unread": 0,
       "unstable": 0,
+      "at_limit": 0,
       "solved_at_limit": {},
       "not_counted": 1,
       "pass1": {
@@ -681,6 +700,7 @@
       "not_solved": 2,
       "unread": 0,
       "unstable": 0,
+      "at_limit": 1,
       "solved_at_limit": {},
       "not_counted": 0,
       "pass1": {
@@ -711,6 +731,7 @@
       "not_solved": 0,
       "unread": 1,
       "unstable": 0,
+      "at_limit": 1,
       "solved_at_limit": {
         "timeout": 1
       },
@@ -744,6 +765,7 @@
       "not_solved": 8,
       "unread": 0,
       "unstable": 1,
+      "at_limit": 1,
       "solved_at_limit": {},
       "not_counted": 0,
       "pass1": {
@@ -771,6 +793,7 @@
       "not_solved": 3,
       "unread": 0,
       "unstable": 0,
+      "at_limit": 1,
       "solved_at_limit": {},
       "not_counted": 1,
       "pass1": {
@@ -794,6 +817,7 @@
       "not_solved": 4,
       "unread": 0,
       "unstable": 0,
+      "at_limit": 2,
       "solved_at_limit": {},
       "not_counted": 0,
       "pass1": {
@@ -822,6 +846,7 @@
       "not_solved": 1,
       "unread": 1,
       "unstable": 0,
+      "at_limit": 1,
       "solved_at_limit": {
         "timeout": 1
       },
@@ -855,6 +880,7 @@
       "not_solved": 9,
       "unread": 0,
       "unstable": 1,
+      "at_limit": 1,
       "solved_at_limit": {},
       "not_counted": 0,
       "pass1": {
@@ -882,6 +908,7 @@
       "not_solved": 3,
       "unread": 0,
       "unstable": 0,
+      "at_limit": 1,
       "solved_at_limit": {},
       "not_counted": 1,
       "pass1": {
@@ -905,6 +932,7 @@
       "not_solved": 4,
       "unread": 0,
       "unstable": 0,
+      "at_limit": 2,
       "solved_at_limit": {},
       "not_counted": 0,
       "pass1": {

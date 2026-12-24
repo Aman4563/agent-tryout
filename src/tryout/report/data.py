@@ -52,6 +52,7 @@ class Row(_Model):
     not_solved: int
     unread: int  # pass the tests and wait for a person: not solved, and not "not solved"
     unstable: int
+    at_limit: int  # runs whose exit is a limit, however they ended up being judged
     solved_at_limit: dict[str, int]  # solved runs that had run into a limit, by which
     not_counted: int
     pass1: Interval | None

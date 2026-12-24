@@ -318,7 +318,7 @@ class Grading(Judged):
     run_id: str
     f2p_passed: int
     f2p_total: int
-    p2p_failed: list[str]
+    p2p_failed: list[str] | None  # None: not run, which is not "none failed"
     discarded_test_edits: list[str]
     protected_edits_removed: list[str]
     collection_error: bool
@@ -328,6 +328,12 @@ class Grading(Judged):
     refused_because: str | None = None  # of a result that is "refused"
     # Set-aside tests that failed with the change. None: the test run could not tell.
     set_aside_failed: list[str] | None = None
+
+    @model_validator(mode="after")
+    def _a_pass_was_tested(self) -> Self:
+        if self.p2p_failed is None and self.verdict != "not_solved":
+            raise ValueError(f"a result cannot be {self.verdict} with tests that were not run")
+        return self
 
     def read(self, reading: Reading) -> Self:
         """A reading settles the reason as well. Only a change that passes can be unread, so

@@ -280,6 +280,7 @@ def _row(
         not_solved=counts.not_solved,
         unread=counts.unread,
         unstable=counts.unstable,
+        at_limit=sum(_hit_a_limit(i.run) for i in usable),
         solved_at_limit=dict(sorted(Counter(limits).items())),
         not_counted=counts.not_counted,
         pass1=rounded_interval(rate_interval(list(scores.values()))) if scores else None,

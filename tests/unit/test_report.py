@@ -33,7 +33,7 @@ from tryout.report.build import (
 )
 from tryout.report.check import check_report
 from tryout.report.data import Price, ReportData
-from tryout.schema import AgentConfig, FailureMode, ProcessMetrics, Usage
+from tryout.schema import AgentConfig, Event, FailureMode, ProcessMetrics, Usage
 from tryout.secrets.redact import scan_tree
 from tryout.stats.bootstrap import Paired
 from tryout.stats.passk import Interval, TaskScore
@@ -822,3 +822,51 @@ def test_the_project_readme_lists_the_commands_that_do_nothing_yet() -> None:
     ]
     listed = said.split("The commands")[1].split("are listed")[0]
     assert re.findall(r"`(\w+)`", listed) == stubs
+
+
+def test_tests_that_were_not_run_are_not_shown_as_none_failing(repo: Path) -> None:
+    """A change too large to collect: nothing ran, which is not the same as nothing failed."""
+    path = repo / MAIN / RUN_A / "grading.json"
+    edit_json(
+        path,
+        lambda data: data.update(
+            NOT_SOLVED, failure_mode="over_limit", f2p_passed=0, p2p_failed=None
+        ),
+    )
+    build(repo)
+    page = (repo / "report" / MAIN / f"{RUN_A}.md").read_text()
+    for row in ("fail-to-pass tests passed", "kept tests failing", "set-aside tests failing"):
+        assert f"| {row} | not tested |" in page, row
+    other = (repo / "report" / MAIN / "alpha-2.fake-a.s1.a1.md").read_text()
+    assert "| kept tests failing | 0 |" in other
+
+
+def test_a_run_at_a_limit_is_counted_by_its_exit_whatever_its_ending(repo: Path) -> None:
+    """A run can hit a limit, pass every test and be turned down: it reads "refused"."""
+    run = repo / MAIN / "alpha-1.fake-d.s1.a1" / "run.json"  # the fixture's over_limit run
+    assert json.loads(run.read_text())["exit"] == "over_limit"
+    refused = repo / MAIN / "alpha-1.fake-d.s1.a1" / "grading.json"
+    before = build(repo).groups["pooled"]["fake-d"].at_limit
+    edit_json(refused, lambda data: data.update(failure_mode="refused", refused_because="made up"))
+    data = build(repo)
+    assert data.groups["pooled"]["fake-d"].at_limit == before == 2
+    assert data.failure_modes["fake-d"]["over_limit"] == 0
+    text = (repo / "report" / "README.md").read_text()
+    assert "| at a limit, by exit (in any line above) | 1 | 1 | 1 | 2 |" in text
+
+
+@pytest.mark.skipif(
+    "log_incomplete" not in get_args(Event.model_fields["kind"].annotation),
+    reason="no log reader marks an unfinished log yet",
+)
+def test_a_log_that_was_not_read_to_its_end_is_said_to_be_one(repo: Path) -> None:
+    folder = repo / MAIN / RUN_A
+    path = folder / "trajectory.jsonl"
+    last = json.loads(path.read_text().splitlines()[-1])
+    with path.open("a") as log:
+        log.write(json.dumps(last | {"kind": "log_incomplete", "tool": None}) + "\n")
+    edit_json(folder / "grading.json", lambda data: data.update(log_complete=False))
+    build(repo)
+    page = (repo / "report" / MAIN / f"{RUN_A}.md").read_text()
+    assert "| agent log read to its end | no |" in page
+    assert "this list may be incomplete" in page
