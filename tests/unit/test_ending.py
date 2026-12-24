@@ -1,0 +1,300 @@
+"""How a run ended, read from its folder: OpenCode's recordings, relay logs written by hand, and
+every reason that can make a run void."""
+
+from __future__ import annotations
+
+import inspect
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.e2e.scenarios import FIXTURES, SCENARIOS
+from tests.unit.test_normalize import FAILED, INTERNAL, USED_UP, WRONG, copied, relayed
+from tryout import spike
+from tryout.agents.fake import FakeAdapter
+from tryout.agents.opencode import LIMITS, MODEL, OpenCodeAdapter
+from tryout.campaign import ending
+from tryout.campaign.ending import Ending
+from tryout.sandbox import collect
+from tryout.schema import AgentConfig
+from tryout.secrets import redact
+
+ADAPTER = OpenCodeAdapter()
+CFG = AgentConfig(
+    id="small", agent="opencode", model=MODEL, effort=None, max_budget_usd=None, max_turns=None,
+    extra_args=[], limits=LIMITS["small"], endpoint="Made-up Host",
+)  # fmt: skip
+
+
+def read(folder: Path, pin: str | None = MODEL, retried: bool = False) -> Ending:
+    raw = ending.RawArtifacts.of(folder)
+    events = list(ADAPTER.normalize(raw)) if raw.native.is_file() else []
+    return ending.read(folder, ADAPTER, CFG, events, pin=pin, retried=retried)
+
+
+def meta(folder: Path, **changes: Any) -> Path:
+    path = folder / "meta.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **changes}))
+    return folder
+
+
+ENDED = {
+    "no-room": "rate_limited",
+    "allowance": "rate_limited",
+    "refused-key": "auth_failed",
+    "out-of-budget": "out_of_budget",
+    "cut-by-budget": "out_of_budget",
+    "out-of-time": "timeout",
+    "held-out-of-time": "timeout",
+    "subagent-out-of-time": "timeout",
+    "cut-in-a-line": "over_limit",
+}
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_how_a_recorded_run_ended(name: str) -> None:
+    found = read(FIXTURES / name)
+    assert found == Ending(ENDED.get(name, "ok"), reset_at=found.reset_at)  # type: ignore[arg-type]
+    # Only a used-up allowance tells when it goes on. The other had no room for an hour.
+    assert (found.reset_at is not None) == (ENDED.get(name) == "rate_limited")
+
+
+# --- A free retry, for the provider's faults alone ---
+
+ANSWERED = {"outcome": "answered", "counts": "provider", "input_tokens": 10_000}
+BROKEN = {
+    "outcome": "failed", "reason": "broken-reply", "upstream_status": 200, "counts": "estimate",
+    "input_tokens": 60_000, "output_tokens": 8_192,
+}  # fmt: skip
+REFUSED = {**USED_UP, "request_bytes": 50_000}
+
+
+def answered(times: int, output: int) -> list[dict[str, Any]]:
+    return [{**ANSWERED, "output_tokens": output}] * times
+
+
+def budget(tmp_path: Path, *entries: dict[str, Any], retried: bool = False) -> bool:
+    relayed(tmp_path, *entries)
+    found = read(tmp_path / "fix", retried=retried)
+    assert (found.exit, found.fault) == ("out_of_budget", None)
+    return found.given_back is not None
+
+
+def test_replies_that_broke_off_and_used_up_the_budget_give_the_run_back(tmp_path: Path) -> None:
+    assert budget(tmp_path, *answered(5, 1_000), BROKEN, BROKEN, BROKEN, REFUSED)
+
+
+def test_a_second_time_the_run_is_graded_as_it_stands(tmp_path: Path) -> None:
+    entries = [*answered(5, 1_000), BROKEN, BROKEN, BROKEN, REFUSED]
+    assert not budget(tmp_path, *entries, retried=True)
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        # The agent's own replies used it up: they alone leave no token for one more.
+        [*answered(5, 4_800), BROKEN, REFUSED],
+        # Or their input does, with what the refused request could have been counted for.
+        [*answered(71, 100), BROKEN, BROKEN, BROKEN, REFUSED],
+        [*answered(5, 1_000), BROKEN, BROKEN, BROKEN, {**REFUSED, "request_bytes": 700_000}],
+        # Nothing broke off: what the provider counted is what was used.
+        [*answered(5, 4_800), REFUSED],
+        # It was the number of requests that ended the run.
+        [*answered(5, 1_000), BROKEN, {**REFUSED, "reason": "requests"}],
+    ],
+    ids=["output", "input", "a large request", "nothing broke off", "too many requests"],
+)
+def test_a_budget_that_the_agent_used_up_is_its_result(
+    tmp_path: Path, entries: list[dict[str, Any]]
+) -> None:
+    assert not budget(tmp_path, *entries)
+
+
+@pytest.mark.parametrize(("output", "given"), [(3_000, True), (3_200, False)])
+def test_a_reply_that_ends_where_the_budget_does_is_judged_the_same(
+    tmp_path: Path, output: int, given: bool
+) -> None:
+    """Without the broken replies it would have had room for a whole one."""
+    cut = {**ANSWERED, "outcome": "cut", "output_tokens": 500, "request_bytes": 50_000}
+    assert budget(tmp_path, *answered(5, output), BROKEN, cut) is given
+
+
+def test_an_outage_gives_the_run_back_once(tmp_path: Path) -> None:
+    relayed(tmp_path, ANSWERED, FAILED)
+    first, second = read(tmp_path / "fix"), read(tmp_path / "fix", retried=True)
+    assert first.exit == second.exit == "provider_failed"
+    assert first.given_back is not None and second == Ending("provider_failed")
+
+
+def test_an_outage_that_was_over_before_the_end_is_none(tmp_path: Path) -> None:
+    relayed(tmp_path, ANSWERED, FAILED, ANSWERED)
+    assert read(tmp_path / "fix") == Ending("ok")
+
+
+def test_a_run_whose_log_is_not_complete_waits_for_a_person_and_not_for_a_retry(
+    tmp_path: Path,
+) -> None:
+    relayed(tmp_path, ANSWERED, FAILED)
+    (tmp_path / "fix" / "exports" / "0.out").unlink()
+    assert read(tmp_path / "fix") == Ending("provider_failed")
+
+
+@pytest.mark.parametrize("ended", [{"timed_out": True}, {"oom": True}])
+def test_a_run_that_reached_its_own_limit_is_never_given_back(
+    tmp_path: Path, ended: dict[str, bool]
+) -> None:
+    relayed(tmp_path, ANSWERED, FAILED)
+    found = read(meta(tmp_path / "fix", **ended))
+    assert found == Ending("timeout" if "timed_out" in ended else "oom")
+
+
+def test_a_request_that_the_provider_refuses_is_the_agents_result(tmp_path: Path) -> None:
+    relayed(tmp_path, ANSWERED, WRONG)
+    assert read(tmp_path / "fix") == Ending("request_rejected")
+
+
+# --- Faults of ours ---
+
+
+def test_a_relay_that_failed_is_our_fault_whatever_else_happened(tmp_path: Path) -> None:
+    relayed(tmp_path, INTERNAL, USED_UP)
+    found = read(meta(tmp_path / "fix", timed_out=True))
+    assert found.exit == "harness_error" and ending.is_relay_fault(found.fault)
+
+
+@pytest.mark.parametrize("code", ["relay_ended", "relay_log_incomplete"])
+def test_the_reason_says_what_became_of_the_relay(tmp_path: Path, code: str) -> None:
+    folder = copied("fix", tmp_path)
+    found = read(meta(folder, void_reason=f"proxy_not_stopped: x; {code}: it went; oh"))
+    assert found == Ending("harness_error", fault="relay_failed: it went; oh")
+
+
+def test_a_model_other_than_the_one_that_was_asked_for_voids_the_run(tmp_path: Path) -> None:
+    assert read(FIXTURES / "fix", pin="another").fault == (
+        f"model_mismatch: the run was to use another, and its log names {MODEL}"
+    )
+    # Whatever the agent's log says, the relay saw who answered.
+    relayed(tmp_path, {**ANSWERED, "model": "other"})
+    fault = read(tmp_path / "fix").fault
+    assert fault is not None and fault.startswith("model_mismatch: ")
+    # Before the first reply no model is named, and nothing can be wrong with it.
+    relayed(tmp_path / "early", WRONG)
+    early = tmp_path / "early" / "fix"
+    (early / "exports" / "0.out").write_text("")
+    assert read(early, pin="another").exit == "request_rejected"
+
+
+def test_a_connection_that_should_not_have_been_possible_voids_the_run(tmp_path: Path) -> None:
+    folder = copied("fix", tmp_path)
+    line = {"ts": "t", "host": "open.test", "port": 443, "decision": "allow", "reason": "x",
+            "bytes_up": 1, "bytes_down": 1, "ms": 1}  # fmt: skip
+    (folder / "proxy.jsonl").write_text(json.dumps(line) + "\n")
+    found = read(folder)
+    assert found.exit == "harness_error" and str(found.fault).startswith("egress_open: ")
+
+
+# --- Every reason that can make a run void ---
+
+
+def codes_in_the_source() -> set[str]:
+    """The fixed codes that the spike puts into ``void_reason``."""
+    text = inspect.getsource(spike)
+    found = set(re.findall(r'f?"([a-z]+(?:_[a-z]+)+): ', text))
+    for what in ("secret", "account_id"):
+        found |= {what + rest for rest in re.findall(r'f"\{what\}(_[a-z_]+): ', text)}
+    found |= set(re.findall(r'code, what = "([a-z_]+)"', text))
+    found |= {kind.code for kind in redact.RedactionLimitError.__subclasses__()}
+    too_large = r'raise DiffTooLargeError\(\s*f"[^"]*", "([a-z_]+)"'
+    found |= set(re.findall(too_large, inspect.getsource(collect)))
+    found |= {redact.ACCOUNT_ID_HARVEST_CAPPED, collect.ACCOUNT_ID_IN_DIFF, "interrupted"}
+    # These say why there is no export, and don't make a run void.
+    return found - {"session_id_rejected", "export_cmds_failed", "export_failed"}
+
+
+def test_every_code_has_its_place() -> None:
+    codes = codes_in_the_source()
+    assert {"tree_refused", "workspace_too_large", "relay_ended", "secret_in_diff",
+            "account_id_name_shortened", "scrub_incomplete", "gitleaks_killed",
+            "diff_too_large", "git_memory_capped"} <= codes  # fmt: skip
+    assert codes - set(ending.WHAT) == set()
+    assert {what for what in ending.WHAT if re.fullmatch("[a-z_]+", what)} - codes == set()
+
+
+SAFELY = "the session files could not be collected safely"
+GONE = "the evidence is deleted, only meta.json is kept"
+
+
+@pytest.mark.parametrize(
+    ("reason", "exit"),
+    [
+        ("agent stdout went over its cap, agent killed", "over_limit"),
+        ("proxy log went over its cap of 5 bytes, first part kept", "over_limit"),
+        ("workspace_too_large: the final workspace was over 5 bytes and is not kept", "over_limit"),
+        ("tree_refused: a collected tree was refused (too_many_members)", "over_limit"),
+        (f"session_tree_refused: {SAFELY} (output_capped); {GONE}", "over_limit"),
+        (f"session_tree_refused: {SAFELY} (collect_failed); {GONE}", "harness_error"),
+        ("tree_unreadable: the final workspace could not be collected (OSError)", "harness_error"),
+        ("agent_cleanup_failed: stopping every agent process could not be confirmed",
+         "harness_error"),
+        # What was redacted in place is no fault, and its list has pieces that look like others.
+        ("token-shaped text left after redaction was redacted in place: native.ndjson "
+         "(pattern:bearer x1); session (gitleaks:generic x2)", "ok"),
+        ("account_id_name_shortened: 1 name or link target too long once redacted was replaced by "
+         "the bare placeholder", "ok"),
+        # A fault of ours is behind the limit: without it there may have been none.
+        ("agent stdout went over its cap, agent killed; proxy_not_stopped: x", "harness_error"),
+        (f"interrupted: collecting the run was interrupted before it finished; {GONE}",
+         "harness_error"),
+        # Nobody has thought of this one yet, so a person looks before it can count.
+        ("quite_new: whatever it is", "harness_error"),
+        ("quite new", "harness_error"),
+    ],
+)  # fmt: skip
+def test_what_a_void_reason_makes_of_a_run(tmp_path: Path, reason: str, exit: str) -> None:
+    folder = meta(copied("fix", tmp_path), void_reason=reason)
+    found = read(folder)
+    assert found.exit == exit
+    assert (found.fault is not None) == (exit == "harness_error")
+    if found.fault is not None:
+        assert found.fault in reason
+
+
+def test_a_run_of_which_only_its_facts_are_kept_can_still_have_ended_on_a_limit(
+    tmp_path: Path,
+) -> None:
+    """There is no relay log to read then, which is no fault of the relay's."""
+    folder = tmp_path / "run"
+    folder.mkdir()
+    kept = json.loads((FIXTURES / "fix" / "meta.json").read_text())
+    reason = f"scrub_capped: a scan found more than 200000 hits; {GONE}"
+    (folder / "meta.json").write_text(json.dumps({**kept, "void_reason": reason}))
+    assert read(folder) == Ending("over_limit")
+
+
+def test_the_scripted_agent_ends_well_or_badly(tmp_path: Path) -> None:
+    folder = tmp_path / "run"
+    folder.mkdir()
+    lines = [{"t": 0.0, "type": "system", "subtype": "init", "model": "made-up"},
+             {"t": 0.1, "type": "assistant", "text": "Nothing to change."},
+             {"t": 0.2, "type": "result", "model": "made-up", "cost_usd": 0.0,
+              "usage": {"input_tokens": 100, "output_tokens": 20}}]  # fmt: skip
+    (folder / "native.ndjson").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    (folder / "proxy.jsonl").write_text("")
+    kept = json.loads((FIXTURES / "fix" / "meta.json").read_text())
+    adapter = FakeAdapter()
+    for code, exit in ((0, "ok"), (3, "error")):
+        (folder / "meta.json").write_text(json.dumps({**kept, "exit": code, "relay": None}))
+        raw = ending.RawArtifacts.of(folder)
+        events = list(adapter.normalize(raw))
+        cfg = CFG.model_copy(update={"agent": "fake", "limits": None})
+        found = ending.read(folder, adapter, cfg, events, pin="made-up", retried=False)
+        assert found == Ending(exit)  # type: ignore[arg-type]
+        assert ending.read(folder, adapter, cfg, events, pin="x", retried=False).fault == (
+            "model_mismatch: the run was to use x, and its log names made-up"
+        )
+        usage = adapter.usage(raw)
+        assert (usage.input_tokens, usage.output_tokens, usage.cost_source) == (100, 20, "free")
+        assert usage.duration_ms == round(kept["wall_s"] * 1000)

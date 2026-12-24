@@ -1,0 +1,239 @@
+"""How a run ended, read from what it left behind.
+
+Whose doing it was, the harness and the relay say in their own records. The agent's log is asked
+only whether the agent ended well, and which model it names. In this order:
+
+1. A fault of ours comes first, since it may be behind everything else: ``harness_error``. The run
+   says nothing about the agent and is made again.
+2. The provider refused to go on: ``rate_limited`` or ``auth_failed``. The same.
+3. A limit that the agent ran into is its own result: ``over_limit``, ``timeout``, ``oom`` and
+   ``out_of_budget``. The change that it left is graded.
+4. The provider failed at the end, or took a request for a wrong one: ``provider_failed`` and
+   ``request_rejected``. Graded too.
+5. Otherwise the agent ended by itself, ``ok`` or ``error``.
+
+A run is given back, once for each sample, where the relay's log shows that the provider ended it:
+by an outage, or by replies that broke off and still used up the token budget.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Literal
+
+from tryout.agents.base import AgentAdapter, ExitClass, RawArtifacts
+from tryout.grade.apply import HarnessVoid
+from tryout.grade.gates import check_egress
+from tryout.sandbox.egress import ProxyEntry, read_proxy_log
+from tryout.sandbox.relay import TEMPLATE_TOKENS, RelayLog, read_relay_log
+from tryout.schema import AgentConfig, Event, RunExit, TokenLimits, log_complete
+
+OUTAGE = "the model's provider failed at the end of the run"
+BROKEN_REPLIES = (
+    "replies that the model's provider broke off used up the token budget, which had room without "
+    "them"
+)
+_RELAY_FAULT = "relay_failed: "
+
+
+@dataclass(frozen=True)
+class Ending:
+    exit: RunExit
+    fault: str | None = None  # what went wrong on our side: a code, a colon, and words
+    given_back: str | None = None  # why the run is made again although it was no fault of ours
+    reset_at: datetime | None = None  # when the provider takes requests again, if it said so
+
+
+What = Literal["limit", "ours", "nothing"]
+
+# What each reason that ``void_reason`` can hold says about the run, by its code, or by how it
+# begins where it has none.
+WHAT: dict[str, What] = {
+    # The agent made too much, or left what cannot be taken safely. That is its own result.
+    "agent stdout went over its cap": "limit",
+    "agent stderr went over its cap": "limit",
+    "proxy log went over its cap": "limit",
+    "proxy stderr went over its cap": "limit",
+    "workspace_too_large": "limit",
+    "tree_refused": "limit",  # but see ``_NOT_READ``
+    "session_tree_refused": "limit",  # the same
+    "diff_too_large": "limit",
+    "git_memory_capped": "limit",
+    "account_id_harvest_capped": "limit",
+    "redaction_budget_exceeded": "limit",
+    "redaction_window_exceeded": "limit",
+    "scrub_capped": "limit",
+    "gitleaks_memory_capped": "limit",
+    # Something was redacted in place, or a value was no use for it. The run is what it was.
+    "token-shaped text left after redaction": "nothing",
+    "secret_name_shortened": "nothing",
+    "account_id_name_shortened": "nothing",
+    "account_id_rejected": "nothing",
+    "readback_secret_rejected": "nothing",
+    # Our side failed.
+    "agent_cleanup_failed": "ours",
+    "sandbox_not_removed": "ours",
+    "proxy_not_stopped": "ours",
+    "proxy_log_unreadable": "ours",
+    "proxy_log_unchecked": "ours",
+    "relay_ended": "ours",
+    "relay_log_incomplete": "ours",
+    "tree_unreadable": "ours",
+    "tree_diff_failed": "ours",
+    "collection_failed": "ours",
+    "redaction_failed": "ours",
+    "gitleaks_killed": "ours",
+    "interrupted": "ours",
+    "readback_unreadable": "ours",
+    "readback_missing": "ours",
+    "readback_secret_capped": "ours",
+    # What is left cannot be kept, as something in it looks like a secret. It is not the agent's
+    # result, and after a few of them in a row a person looks.
+    "secret_in_diff": "ours",
+    "account_id_in_diff": "ours",
+    "agent.diff held a known secret form": "ours",
+    "proxy_log_holds_secret": "ours",
+    "redaction_touched_proxy_log": "ours",
+    "secret_rename_failed": "ours",
+    "account_id_rename_failed": "ours",
+    "readback_secret_survived_redaction": "ours",
+    "account_id_survived_redaction": "ours",
+    "scrub_incomplete": "ours",
+}
+# Behind a refused tree, that it could not be read at all. The rest is what the agent left in it.
+_NOT_READ = ("(collect_failed)", "(extract_failed)", "(unexpected_error)")
+_CODE = re.compile(r"[a-z]+(?:_[a-z]+)*(?=: )")
+
+
+def void_reasons(text: str | None) -> list[str]:
+    """The reasons that ``void_reason`` is made of. They are joined by "; ", which some of them
+    hold themselves: a piece that begins like no reason belongs to the one before it."""
+    found: list[str] = []
+    for piece in (text or "").split("; "):
+        if found and not _CODE.match(piece) and _known(piece) is None:
+            found[-1] += f"; {piece}"
+        elif piece:
+            found.append(piece)
+    return found
+
+
+def _known(reason: str) -> str | None:
+    code = _CODE.match(reason)
+    if code:
+        return code[0] if code[0] in WHAT else None
+    return next((start for start in WHAT if " " in start and reason.startswith(start)), None)
+
+
+def _what(reason: str) -> What:
+    known = _known(reason)
+    if known in ("tree_refused", "session_tree_refused") and any(c in reason for c in _NOT_READ):
+        return "ours"
+    return "ours" if known is None else WHAT[known]
+
+
+def proxy_log(folder: Path) -> list[ProxyEntry] | None:
+    """The connections that the agent asked for, or None if there is no log of them."""
+    path = folder / "proxy.jsonl"
+    return read_proxy_log(path.read_text("utf-8", "replace")) if path.is_file() else None
+
+
+def is_relay_fault(fault: str | None) -> bool:
+    return fault is not None and fault.startswith(_RELAY_FAULT)
+
+
+def read(
+    folder: Path,
+    adapter: AgentAdapter,
+    cfg: AgentConfig,
+    events: Sequence[Event],
+    *,
+    pin: str | None,
+    retried: bool,
+) -> Ending:
+    """How the run in ``folder`` ended. ``pin``: the model that has to have answered.
+    ``retried``: the sample was given back before, which is done once."""
+    meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    reasons = void_reasons(meta["void_reason"])
+    raw = RawArtifacts.of(folder)
+    log = _relay_log(raw)
+    # Only the facts are kept of some runs. Then nothing but those can tell.
+    seen = adapter.classify_exit(raw, meta["exit"]) if raw.native.is_file() else None
+
+    fault = _fault(folder, adapter, reasons, seen, log, pin, raw)
+    if fault is not None:
+        return Ending("harness_error", fault=fault)
+    if seen is not None and seen.kind in ("rate_limited", "auth_failed"):
+        return Ending(seen.kind, reset_at=seen.reset_at)
+    # Before the time limit, which the run's record tells anyway: of a change that is over a limit
+    # there may be nothing to grade.
+    if any(_what(reason) == "limit" for reason in reasons):
+        return Ending("over_limit")
+    if meta["timed_out"]:
+        return Ending("timeout")
+    if meta["oom"]:
+        return Ending("oom")
+    if seen is None or seen.kind == "relay_failed":
+        return Ending("harness_error", fault="nothing_kept: the run left nothing to go by")
+    given_back = None
+    # A log with gaps could hide what the agent did about it, and a person looks at that run.
+    if not retried and log_complete(events):
+        if seen.kind == "provider_failed":
+            given_back = OUTAGE
+        elif cfg.limits is not None and _broken_replies_used_it_up(log, cfg.limits):
+            given_back = BROKEN_REPLIES
+    return Ending(seen.kind, given_back=given_back)
+
+
+def _relay_log(raw: RawArtifacts) -> RelayLog | None:
+    return None if raw.relay is None else read_relay_log(raw.relay.read_text("utf-8", "replace"))
+
+
+def _fault(
+    folder: Path,
+    adapter: AgentAdapter,
+    reasons: list[str],
+    seen: ExitClass | None,
+    log: RelayLog | None,
+    pin: str | None,
+    raw: RawArtifacts,
+) -> str | None:
+    """What went wrong on our side, the relay first."""
+    for reason in reasons:
+        if _known(reason) in ("relay_ended", "relay_log_incomplete"):
+            return _RELAY_FAULT + reason.partition(": ")[2]
+    if seen is not None and seen.kind == "relay_failed":
+        return f"{_RELAY_FAULT}an error in the relay itself ended a request, or its log has gaps"
+    if ours := next((reason for reason in reasons if _what(reason) == "ours"), None):
+        return ours
+    try:
+        check_egress(proxy_log(folder) or [], adapter.decision())
+    except HarnessVoid as open_:
+        return f"egress_open: a connection was let through that is not on the list ({open_})"
+    if seen is not None and log is not None and any(e.model == "other" for e in log.entries):
+        return "model_mismatch: the provider answered with another model than was asked for"
+    named = adapter.usage(raw).model_ids if seen is not None else []
+    if pin is not None and named and pin not in named:
+        return f"model_mismatch: the run was to use {pin}, and its log names {', '.join(named)}"
+    return None
+
+
+def _broken_replies_used_it_up(log: RelayLog | None, limits: TokenLimits) -> bool:
+    """Whether the run ended at its token budget, and would not have without the replies that the
+    provider broke off. Those are charged at the most they can have used. Without them, the
+    request that ended the run has to fit for sure: with a token for each of its bytes, as the
+    relay reckons, and room for a whole reply where it was cut off in one."""
+    end = log.ended if log is not None else None
+    if log is None or end is None or log.ended_by != "budget" or end.reason == "requests":
+        return False
+    if not any(entry.counts == "estimate" for entry in log.entries):
+        return False
+    sure = [entry for entry in log.entries if entry.counts == "provider" and entry is not end]
+    input_ = sum(entry.input_tokens for entry in sure) + end.request_bytes + TEMPLATE_TOKENS
+    reply = limits.output if end.outcome == "cut" else 1
+    output = sum(entry.output_tokens for entry in sure) + reply
+    return input_ <= limits.budget_input and output <= limits.budget_output

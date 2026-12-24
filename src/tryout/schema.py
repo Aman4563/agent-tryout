@@ -209,6 +209,21 @@ class Usage(Strict):
     sources_agree: bool | None
 
 
+RunExit = Literal[
+    "ok",
+    "timeout",
+    "oom",
+    "out_of_budget",  # it used up its token budget
+    "over_limit",  # too much output, or a change or workspace over the size limits
+    "provider_failed",  # the model's provider did, at the end of the run
+    "request_rejected",  # the provider took a request of the agent for a wrong one
+    "error",
+    "rate_limited",
+    "auth_failed",
+    "harness_error",  # a fault of ours, never a limit that the agent ran into
+]
+
+
 class RunRecord(Strict):
     schema_version: Literal[1]
     run_id: str
@@ -225,19 +240,7 @@ class RunRecord(Strict):
     started_at: datetime
     ended_at: datetime
     wall_s: float
-    exit: Literal[
-        "ok",
-        "timeout",
-        "oom",
-        "out_of_budget",  # it used up its token budget
-        "over_limit",  # too much output, or a change or workspace over the size limits
-        "provider_failed",  # the model's provider did, at the end of the run
-        "request_rejected",  # the provider took a request of the agent for a wrong one
-        "error",
-        "rate_limited",
-        "auth_failed",
-        "harness_error",  # a fault of ours, never a limit that the agent ran into
-    ]
+    exit: RunExit
     exit_code: int | None
     harness_reason: str | None
     timed_out: bool
