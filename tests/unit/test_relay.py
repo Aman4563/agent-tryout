@@ -12,13 +12,18 @@ import contextlib
 import io
 import json
 import logging
+import os
+import signal
 import socket
+import ssl
 import struct
+import subprocess
 import time
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -566,7 +571,8 @@ async def test_the_providers_counts_use_up_the_budget_and_nothing_goes_past_it(w
           settings=SMALL)  # fmt: skip
 async def test_the_output_asked_for_never_passes_what_is_left(w: World) -> None:
     assert [(await w.say())[0] for _ in range(3)] == [200, 200, 402]
-    assert [body["max_tokens"] for body in w.bodies] == [1_000, 400]
+    for name in ("max_tokens", "max_completion_tokens"):
+        assert [body[name] for body in w.bodies] == [1_000, 400]
 
 
 @scenario({"text": "ok", "usage": {"prompt_tokens": 10, "completion_tokens": 1_000},
@@ -1179,8 +1185,6 @@ def test_the_settings_come_from_the_environment(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_the_connection_to_the_provider_checks_its_certificate() -> None:
-    import ssl
-
     context = relay.tls()
     assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
     assert context.minimum_version == ssl.TLSVersion.TLSv1_3
@@ -1349,13 +1353,136 @@ def test_the_arguments_of_a_call_must_be_an_object(arguments: str) -> None:
     assert world.connects == []
 
 
-def test_half_a_pair_that_a_model_wrote_into_its_arguments_does_not_end_the_run() -> None:
+def test_half_a_pair_that_a_model_wrote_into_its_arguments_is_sent_as_another_character() -> None:
     """OpenCode sends back what the model wrote there, and repairs it nowhere."""
 
     async def talk(w: World) -> None:
         assert (await w.say([*HELLO, calling('{"a": "\\ud83d", "\\ud83d": 1}')]))[0] == 200
+        sent = w.bodies[0]["messages"][1]["tool_calls"][0]["function"]["arguments"]
+        assert sent == '{"a": "\\ufffd", "\\ufffd": 1}'
 
     run(talk)
+
+
+@pytest.mark.parametrize(
+    ("written", "sent"),
+    [
+        (r"\ud800", r"\ufffd"),
+        (r"\uDFFF", r"\ufffd"),
+        (r"\ud83d\ud83d\ude00", r"\ufffd\ud83d\ude00"),
+        (r"\ude00\ud83d", r"\ufffd\ufffd"),
+        (r"\\\ud800", r"\\\ufffd"),
+        (r"\ud83d\ude00", r"\ud83d\ude00"),
+        (r"\\ud800", r"\\ud800"),
+        (r"\u005cud800", r"\u005cud800"),
+        (r"\n\u00e9 é \"", r"\n\u00e9 é \""),
+    ],
+)
+def test_only_half_a_pair_is_changed_in_the_arguments_of_a_call(written: str, sent: str) -> None:
+    arguments = f'{{"a":  "{written}", "n": 1.50}}'
+    body = json.dumps(ask([*HELLO, calling(arguments)])).encode()
+    call = relay.read_request(body, MODEL)["messages"][1]["tool_calls"][0]
+    assert call["function"]["arguments"] == f'{{"a":  "{sent}", "n": 1.50}}'
+    assert len(call["function"]["arguments"]) == len(arguments)
+
+
+@pytest.mark.parametrize("content", [{}, {"content": None}], ids=["left out", "null"])
+def test_a_result_of_a_tool_without_content_is_refused(content: dict[str, Any]) -> None:
+    """The model's template fails on it."""
+    result = {"role": "tool", "tool_call_id": "1", **content}
+
+    async def talk(w: World) -> None:
+        assert (await w.say([*HELLO, calling("{}"), result]))[0] == 400
+
+    world = run(talk)
+    (entry,) = world.lines()
+    assert (entry.outcome, entry.reason) == ("refused", "field")
+    assert world.connects == []
+
+
+# --- A token can be long ---
+
+
+def in_pieces(pieces: list[str], tokens: int) -> Step:
+    """A reply with one piece in each line, that the provider counts as ``tokens``."""
+    chunks: list[dict[str, Any]] = [
+        {"choices": [{"index": 0, "delta": {"content": piece}}]} for piece in pieces
+    ]
+    chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+    chunks.append({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": tokens}})
+    lines = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+    return {"raw": lines + "data: [DONE]\n\n"}
+
+
+RULE = "#" * 80 + "\n"  # one token of this model
+
+
+@pytest.mark.parametrize(("lines", "outcome"), [(200, "answered"), (201, "failed")])
+def test_a_reply_is_too_long_only_with_more_pieces_than_tokens_asked_for(
+    lines: int, outcome: str
+) -> None:
+    """Each piece holds a token or more, and a token can hold hundreds of bytes."""
+
+    async def talk(w: World) -> None:
+        await w.say(max_tokens=200)
+
+    empty = [""] * 500  # these hold no token
+    (entry,) = run(talk, [in_pieces([*empty, *[RULE] * lines], 200)]).lines()
+    assert entry.outcome == outcome
+    if outcome == "answered":
+        assert (entry.output_tokens, entry.counts) == (200, "provider")
+    else:
+        assert entry.reason == "too-long"
+
+
+def test_a_server_with_a_certificate_of_its_own_gets_no_connection(tmp_path: Path) -> None:
+    key, certificate = tmp_path / "key.pem", tmp_path / "certificate.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-nodes", "-days", "2", "-newkey", "rsa:2048",
+         "-subj", "/CN=localhost", "-keyout", str(key), "-out", str(certificate)],
+        check=True, capture_output=True,
+    )  # fmt: skip
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+
+    async def main() -> None:
+        async def serve(_: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            writer.close()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0, ssl=context)
+        async with server:
+            with pytest.raises(ssl.SSLCertVerificationError):
+                await relay._open("127.0.0.1", server.sockets[0].getsockname()[1])
+
+    asyncio.run(main())
+
+
+# --- Who ended it ---
+
+
+def test_the_last_line_says_when_the_relay_ended_by_itself() -> None:
+    assert read_relay_log(serve_until_its_end(0.5)).by_itself
+    assert not read_relay_log('{"event": "end", "logged": 0, "unlogged": 0}').by_itself
+
+
+def test_a_relay_that_is_told_to_stop_did_not_end_by_itself() -> None:
+    log = io.StringIO()
+    port = free_port()
+
+    async def main() -> None:
+        running = asyncio.create_task(relay.serve(SETTINGS, "127.0.0.1", port, log, 3_600))
+        for _ in range(200):
+            with contextlib.suppress(OSError):
+                _, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.close()
+                break
+            await asyncio.sleep(0.01)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(running, 5)
+
+    asyncio.run(main())
+    read = read_relay_log(log.getvalue())
+    assert read.whole and not read.by_itself
 
 
 # --- How long a reply may be ---

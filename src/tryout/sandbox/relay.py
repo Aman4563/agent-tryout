@@ -4,7 +4,7 @@ This file is copied alone into the relay image, so module-level imports are stan
 only. Run it as ``python relay.py``; it reads ``TRYOUT_RELAY_ACCOUNT_ID``, ``.._API_TOKEN``,
 ``.._MODEL`` and ``.._LIMITS`` (tokens for the run's input, for its output and for one reply,
 with commas) and ``.._LASTS_S``, listens on port 8080 and writes one JSON line per request to
-stdout, and a last one when it is stopped.
+stdout, and a last one when it ends, which says whether it ended by itself.
 
 The agent is not trusted, and neither is the code of its task, which shares its network:
 
@@ -14,7 +14,7 @@ The agent is not trusted, and neither is the code of its task, which shares its 
 - No header of the agent goes out and none of the provider comes back. The key and the account
   are added here, for one fixed address, with normal certificate checks. No redirect is
   followed. A reply that holds one of the two is stopped, and so is one that runs on far past
-  its limit.
+  its limit: in bytes, and in more pieces than the tokens it may have.
 - A request is sent only if the most it can use still fits the run's budget. What it did use is
   what the provider counted; without those counts it is the most it could have used, and the
   line says "estimate". Requests go out one at a time, so nothing is reserved twice.
@@ -149,6 +149,7 @@ class RelayLog:
     entries: list[RelayEntry]
     whole: bool
     unlogged: int  # requests that were not sent, and only counted
+    by_itself: bool = False  # nobody stopped the relay: it reached the end of its time
 
     @property
     def used(self) -> tuple[int, int]:
@@ -200,7 +201,8 @@ def read_relay_log(text: str) -> RelayLog:
         except (ValueError, TypeError, AttributeError):
             damaged = True
     whole = end is not None and not damaged and end.get("logged") == len(entries)
-    return RelayLog(entries, whole, int(end["unlogged"]) if whole and end else 0)
+    unlogged = int(end["unlogged"]) if whole and end else 0
+    return RelayLog(entries, whole, unlogged, bool(end and end.get("by_itself")))
 
 
 class Refusal(Exception):
@@ -316,10 +318,27 @@ def _object_text(text: str) -> bool:
     return isinstance(value, dict)
 
 
+# An escape in JSON: a whole surrogate pair, half of one, or any other. They are taken from the
+# left, so that the "ud800" behind an escaped backslash is no escape.
+_ESCAPE = re.compile(
+    r"\\(?:u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+    r"|(u[dD][89a-fA-F][0-9a-fA-F]{2})"
+    r"|.)"
+)
+
+
+def _without_halves(arguments: str) -> str:
+    """``arguments`` with U+FFFD for each half of a surrogate pair that is written as an escape.
+    A model can write one, the agent sends it back as it is, and the tokenizer fails on it."""
+    return _ESCAPE.sub(lambda found: "\\ufffd" if found[1] else found[0], arguments)
+
+
 def _message(value: Any) -> bool:
     if not isinstance(value, dict) or value.get("role") not in _ROLES:
         return False
     if not _content(value.get("content")):
+        return False
+    if value["role"] == "tool" and value.get("content") is None:  # the template fails on it
         return False
     calls = value.get("tool_calls", [])
     if not isinstance(calls, list) or not all(
@@ -393,6 +412,9 @@ def read_request(body: bytes, model: str) -> dict[str, Any]:
             raise _refuse("field", 400, "The request has a field that is not passed on.")
     if not {"model", "messages", "stream"} <= request.keys():
         raise _refuse("field", 400, "The request needs a model, messages and stream.")
+    for message in request["messages"]:
+        for call in message.get("tool_calls", []):
+            call["function"]["arguments"] = _without_halves(call["function"]["arguments"])
     try:  # the model's tokenizer fails on half a pair, which JSON can write and UTF-8 cannot
         json.dumps(request, ensure_ascii=False).encode()
     except UnicodeEncodeError:
@@ -540,8 +562,10 @@ class _Reply:
 
     def __init__(self, model: str, max_tokens: int) -> None:
         self._model = model
+        self._max_tokens = max_tokens
         self._most_bytes = max_tokens * MOST_BYTES_A_TOKEN + SPARE_REPLY_BYTES
         self.written = 0  # bytes of the model's text so far
+        self.pieces = 0  # deltas that hold some of it
         self.usage: tuple[int, int, int | None] | None = None
         self.finish: str | None = None
         self.done = False
@@ -573,14 +597,18 @@ class _Reply:
         for choice in choices if isinstance(choices, list) else []:
             if not isinstance(choice, dict):
                 continue
-            self.written += _text_bytes(choice.get("delta"))
+            size = _text_bytes(choice.get("delta"))
+            self.written += size
+            self.pieces += size > 0
             if isinstance(choice.get("finish_reason"), str):
                 self.finish = choice["finish_reason"]
         return value
 
     @property
     def too_long(self) -> bool:
-        return self.written > self._most_bytes
+        # A token can hold hundreds of bytes, such as a line of "#". Each piece of a stream that
+        # holds text holds a token or more, so only more pieces than tokens say it is too long.
+        return self.written > self._most_bytes and self.pieces > self._max_tokens
 
 
 def _forms(value: str) -> list[bytes]:
@@ -773,14 +801,15 @@ class Relay:
     async def listen(self, bind: str, port: int) -> asyncio.Server:
         return await asyncio.start_server(self._accept, bind, port, limit=16384)
 
-    async def stop(self) -> None:
+    async def stop(self, *, by_itself: bool = False) -> None:
         """End what is still open, and write the last line."""
         still_open = list(self._open)
         for task in still_open:
             task.cancel()
         if still_open:
             await asyncio.wait(still_open, timeout=2)
-        self._write({"event": "end", "logged": self._logged, "unlogged": self._unlogged})
+        end = {"event": "end", "logged": self._logged, "unlogged": self._unlogged}
+        self._write({**end, "by_itself": by_itself})
 
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
@@ -1080,7 +1109,7 @@ async def serve(settings: Settings, bind: str, port: int, log: TextIO, lasts_s: 
             async with asyncio.timeout(1):
                 await stop.wait()
     server.close()  # not awaited: that would wait for the connections to close
-    await relay.stop()
+    await relay.stop(by_itself=not stop.is_set())
 
 
 def relay_image() -> str:
