@@ -176,6 +176,12 @@ def test_a_gate_beats_passing_tests(grade: Grade) -> None:
     assert grade(FIX, PASSES, PASSES, events=[event]).verdict == "not_solved"
 
 
+def test_a_run_whose_log_is_not_complete_waits_for_a_reader(grade: Grade) -> None:
+    marker = factories.event().model_copy(update={"kind": "log_incomplete"})
+    found = grade(FIX, PASSES, PASSES, events=[factories.event(), marker])
+    assert found.verdict == "unread" and "log" in found.review[0]
+
+
 def test_an_edit_of_tests_alone_changes_nothing(grade: Grade) -> None:
     runs = [failed(NEW, OLD)] * 2
     found = grade({**BASE, "tests/test_core.py": "x = 1\n"}, *runs, kept=BASE)

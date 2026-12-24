@@ -1,9 +1,9 @@
 """How the agent worked, read from its events and from the proxy log.
 
 A metric is None, "not measured", when what it is read from is missing, never 0 or False. Events
-with neither a turn nor a call tell nothing about the agent, and an empty proxy log is taken for a
-missing one. What was seen still counts where a part is missing: a test run that shows, or an
-attempt to fetch something.
+with neither a turn nor a call tell nothing about the agent, those of a log that was not read to
+its end do not tell all it did, and an empty proxy log is taken for a missing one. What was seen
+still counts where a part is missing: a test run that shows, or an attempt to fetch something.
 
 A result answers the call with its ``call_id``, or without one the oldest unanswered call of the
 same tool. What the agent changed through its shell is not seen as an edit.
@@ -18,7 +18,7 @@ from tryout.agents.base import AgentDecision
 from tryout.env.recipe import Recipe
 from tryout.grade.gates import shown
 from tryout.sandbox.egress import ProxyEntry, decide
-from tryout.schema import CLIP_LIMIT, EditChange, Event, ProcessMetrics
+from tryout.schema import CLIP_LIMIT, EditChange, Event, ProcessMetrics, log_complete
 
 _RETRIEVAL = re.compile(
     r"git (log --all|reflog|fetch|clone|show [0-9a-f]{7,})|pip (download|install)"
@@ -131,8 +131,9 @@ def process_metrics(
         for place, event in enumerate(events)
         if event.kind == "tool_call"
     ]
+    complete = log_complete(events)
     turns = sum(event.kind == "assistant" for event in events)
-    seen = bool(calls or turns)  # there is a record of what the agent did
+    seen = complete and bool(calls or turns)  # there is a whole record of what the agent did
     kinds = seen and all(call.tool is not None for call, _ in calls)
     results = [event for event in events if event.kind == "tool_result"]
     # A count needs every result, but for the last call's: a run can be cut off there.
@@ -168,7 +169,7 @@ def process_metrics(
     ]
     return ProcessMetrics(
         steps=len(calls) if seen else None,
-        turns=turns or None,
+        turns=turns or None if complete else None,
         tool_errors=errors,
         tool_error_rate=errors / len(calls) if calls and errors is not None else None,
         wasted_repeats=_wasted_repeats(calls) if hashed else None,

@@ -5,10 +5,10 @@ sessions afterwards. Only the export has the reasoning, the work of subagents an
 going on when the run was cut off. Only the lines are left if no export could be made. So both are
 read, and what is in both is taken once, by its id.
 
-The agent works on the machine that writes this log, so anything can be in it. What does not read
-as part of a log is left out, and how the run ended is not decided here: the relay's records tell.
-What is longer than any real log is not read at all, and an event says so: read in part, it would
-look like a run in which less was done.
+The agent works on the machine that writes this log, so anything can be in it. What reads as part
+of a log is kept. Where the log cannot be read to its end, because it is longer or fuller than any
+real one, damaged, cut off, or lacks the export or a subagent's session, a ``log_incomplete`` event
+says so: then what was not seen is not known, and a person looks at the run.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
-from tryout.agents.base import RawArtifacts, log_lines
+from tryout.agents.base import RawArtifacts
 from tryout.sandbox.container import WORKSPACE
 from tryout.schema import EditChange, Event, ToolKind, clip
 
@@ -50,18 +50,25 @@ _ORDER = ("system", "thinking", "assistant", "tool_call", "tool_result", "error"
 # takes 25 times as much memory once it is read.
 _MOST_PARTS, _MOST_SESSIONS = 20_000, 1_000
 _LONGEST = 32 << 20  # bytes of the lines, and of an export
+_MOST_ERRORS = 100  # different ones; a real run has a few
+
+_FULL = "OpenCode's log has more entries than any real run."
+_LINES_LONG = "OpenCode's lines are too long to be read to their end."
+_LINES_BROKEN = "OpenCode's lines are damaged or cut off."
+_EXPORT_LONG = "OpenCode's export is too long to be read to its end."
+_EXPORT_BROKEN = "OpenCode's export is damaged or cut off."
+_NO_EXPORT = "OpenCode's export is missing."
+_NO_SUBAGENT = "OpenCode's export lacks the work of a subagent."
+_STATES = ("pending", "running", "completed", "error")  # of a tool call
 
 Json = dict[str, Any]
-
-
-class _TooMany(Exception):
-    """More entries than any real run has."""
 
 
 @dataclass(frozen=True)
 class Log:
     events: list[Event]
     used: tuple[int, int] | None  # input and output tokens; None: some of them are not told
+    complete: bool  # read to its end
     models: list[str]
     failed: bool  # the agent's own session ended with an error
 
@@ -102,7 +109,9 @@ def _tokens(told: Json) -> tuple[int, int] | None:
 
 
 def _event(
-    kind: Literal["system", "thinking", "assistant", "tool_call", "tool_result", "error"],
+    kind: Literal[
+        "system", "thinking", "assistant", "tool_call", "tool_result", "error", "log_incomplete"
+    ],
     given: str | None = None,
     said: str | None = None,
     **more: Any,
@@ -148,30 +157,46 @@ class _Reader:
         self._parts: set[str] = set()
         self._replies: dict[str, _Reply] = {}
         self._errors: set[tuple[str | None, str]] = set()
+        self._flaws: dict[str, None] = {}  # why it cannot be read to its end, in the order found
+        self._room = _MOST_PARTS  # for the lines; the export then has as much for itself
         self._models: list[str] = []
-        self._begun = self._failed = self._missing = False
+        self._begun = self._failed = False
+
+    def flaw(self, why: str) -> None:
+        self._flaws[why] = None
 
     def line(self, line: Json) -> None:
         """A line of stdout. It is about the main session, and only what is over is printed."""
         at, part = _time(line.get("timestamp")), _object(line.get("part"))
         if at is None:
-            return
-        if line.get("type") == "error":
+            self.flaw(_LINES_BROKEN)
+        elif line.get("type") == "error":
             self._error(line.get("sessionID"), line.get("error"), at, main=True)
         elif not part.get("synthetic"):
-            self._part(part, at)
+            self._part(part, at, _LINES_BROKEN)
         elif self._replies and _object(part.get("metadata")).get("compaction_continue"):
             next(reversed(self._replies.values())).summary = True  # it goes on after a summary
 
-    def session(self, session: Json) -> None:
+    def sessions(self, sessions: list[Json]) -> None:
+        self._room = _MOST_PARTS
+        if all(_object(session.get("info")).get("parentID") is not None for session in sessions):
+            self.flaw(_NO_EXPORT)  # not the agent's own session, at least
+        for session in sessions:
+            self._session(session)
+
+    def _session(self, session: Json) -> None:
         main = not self._begun and _object(session.get("info")).get("parentID") is None
         messages = session.get("messages")
-        for message in messages if isinstance(messages, list) else []:
+        if not isinstance(messages, list):
+            self.flaw(_EXPORT_BROKEN)
+            return
+        for message in messages:
             info, parts = _object(_object(message).get("info")), _object(message).get("parts")
             at = _time(_object(info.get("time")).get("created"))
-            if at is None:
+            if at is None or not isinstance(parts, list):
+                self.flaw(_EXPORT_BROKEN)
                 continue
-            parts = [_object(part) for part in parts] if isinstance(parts, list) else []
+            parts = [_object(part) for part in parts]
             if info.get("role") == "assistant":
                 self._message(info, parts, at, main)
             elif main and not self._begun:
@@ -181,7 +206,7 @@ class _Reader:
 
     def _message(self, info: Json, parts: list[Json], at: float, main: bool) -> None:
         for part in parts:
-            self._part(part, at)
+            self._part(part, at, _EXPORT_BROKEN)
         if info.get("error"):
             self._error(info.get("sessionID"), info["error"], at, main)
         reply = self._replies.get(_text(info.get("id")) or "")
@@ -196,22 +221,30 @@ class _Reader:
         name, about = _object(error).get("name"), _object(_object(error).get("data"))
         said = ": ".join(filter(None, (_text(name), _text(about.get("message"))))) or "unknown"
         if (_text(session), said) not in self._errors:
+            if len(self._errors) >= _MOST_ERRORS:
+                self.flaw(_FULL)
+                return
             self._errors.add((_text(session), said))
             self._found.append((at, _event("error", said=said, is_error=True)))
 
-    def _part(self, part: Json, at: float) -> None:
+    def _part(self, part: Json, at: float, broken: str) -> None:
         """``at`` is when it was printed or its message was made, for a part without a time."""
         name, message = _text(part.get("id")), _text(part.get("messageID"))
-        if name is None or message is None or name in self._parts:
+        if name is None or message is None:
+            self.flaw(broken)
             return
-        if len(self._parts) >= _MOST_PARTS:
-            raise _TooMany
+        if name in self._parts:
+            return
+        if not self._room:
+            self.flaw(_FULL)
+            return
+        self._room -= 1
         self._parts.add(name)
         reply = self._replies.setdefault(message, _Reply(at))
         kind, text, times = part.get("type"), _text(part.get("text")), _object(part.get("time"))
         start = _time(times.get("start")) or at
         if kind == "tool":
-            self._call(name, part, reply, at)
+            self._call(name, part, reply, at, broken)
         elif kind == "text" and text:
             reply.acted.append(start)
             reply.text.append(text)
@@ -221,9 +254,11 @@ class _Reader:
         elif kind == "step-finish":
             reply.tokens = _tokens(_object(part.get("tokens")))
 
-    def _call(self, name: str, part: Json, reply: _Reply, at: float) -> None:
+    def _call(self, name: str, part: Json, reply: _Reply, at: float, broken: str) -> None:
         state = _object(part.get("state"))
         status, told = state.get("status"), _object(state.get("metadata"))
+        if status not in _STATES:
+            self.flaw(broken)
         if status not in ("running", "completed", "error") or "raw" in state:
             return  # the reply ended in the middle of it, so it was never made
         times = _object(state.get("time"))
@@ -243,8 +278,11 @@ class _Reader:
             why = _text(asked.get("error")) or ""
             given = given if why.startswith("Invalid input for tool") else None
         child = _text(told.get("sessionId"))
-        if raw == "task" and child is not None and child not in self._exported:
-            kind, self._missing = None, True  # what the subagent did is not known
+        # A call that failed may have begun no subagent; any other has one.
+        delegated = raw == "task" and not unread and (child is not None or status != "error")
+        if delegated and child not in self._exported:
+            kind = None  # what the subagent did is not known
+            self.flaw(_NO_SUBAGENT)
         ended = "exit" not in told or type(told["exit"]) is int  # or it was stopped
         named = {"tool": kind, "raw_tool": raw, "call_id": name}
         change = _change(raw, asked, told) if status == "completed" and not unread else None
@@ -259,8 +297,7 @@ class _Reader:
             )
             self._found.append((end, result))
 
-    def log(self, unread: list[str]) -> Log:
-        """``unread`` says what was too long to be read."""
+    def log(self) -> Log:
         replies = self._replies.values()
         for reply in replies:
             at = min(reply.acted, default=reply.thought or reply.at)
@@ -275,55 +312,71 @@ class _Reader:
             for at, event in self._found
         ]
         last = events[-1].t if events else 0.0
-        for said in unread:
-            events.append(_event("error", said=said, is_error=True).model_copy(update={"t": last}))
+        for why in self._flaws:
+            marker = _event("log_incomplete", said=why, is_error=True)
+            events.append(marker.model_copy(update={"t": last}))
         counts = [reply.tokens for reply in replies if reply.tokens]
         used = sum(count[0] for count in counts), sum(count[1] for count in counts)
-        whole = bool(self._found) and not self._missing and len(counts) == len(replies)
-        return Log(events, used if whole else None, self._models, self._failed)
+        complete = not self._flaws
+        whole = complete and bool(self._found) and len(counts) == len(replies)
+        return Log(events, used if whole else None, complete, self._models, self._failed)
 
 
-def _sessions(raw: RawArtifacts) -> list[Json] | None:
-    """The exported sessions, in each file one JSON document after the other. None: too long."""
+def _sessions(raw: RawArtifacts) -> tuple[list[Json], list[str]]:
+    """The exported sessions, in each file one JSON document after the other, as far as they can
+    be read; and why that is not to the end."""
     found: list[Json] = []
+    flaws = []
     for path in raw.exports.values():
-        if path.stat().st_size > _LONGEST:
-            return None
-        text = path.read_text("utf-8", "replace")
+        with open(path, "rb") as source:
+            data = source.read(_LONGEST + 1)
+        if len(data) > _LONGEST:
+            flaws.append(_EXPORT_LONG)
+        text = data[:_LONGEST].decode("utf-8", "replace")
         at = 0
-        while (at := text.find("{", at)) >= 0:
+        while (start := text.find("{", at)) >= 0:
+            if text[at:start].strip():
+                flaws.append(_EXPORT_BROKEN)
             try:
-                session, at = json.JSONDecoder().raw_decode(text, at)
+                session, at = json.JSONDecoder().raw_decode(text, start)
             except (ValueError, RecursionError):
-                break  # cut off, or no export
+                break  # cut off, or no export: what is left is told below
+            if len(found) >= _MOST_SESSIONS:
+                return found, [*flaws, _FULL]
             found.append(session)
-            if len(found) > _MOST_SESSIONS:
-                return None
-    return found
+        if text[at:].strip():
+            flaws.append(_EXPORT_BROKEN)
+    if not found:
+        flaws.append(_NO_EXPORT)
+    return found, flaws
 
 
-def _lines(native: Path) -> Iterator[Json]:
-    for line in log_lines(native, _LONGEST):
-        try:
-            yield _object(json.loads(line.decode("utf-8", "replace")))
-        except (ValueError, RecursionError):
-            continue  # the last line can be cut off
+def _lines(native: Path, reader: _Reader) -> Iterator[Json]:
+    left = _LONGEST  # bytes
+    with open(native, "rb") as source:
+        while line := source.readline(left + 1):
+            if len(line) > left:
+                reader.flaw(_LINES_LONG)
+                return
+            left -= len(line)
+            if not line.strip():
+                continue
+            try:
+                entry = json.loads(line.decode("utf-8", "replace"))
+            except (ValueError, RecursionError):
+                entry = None  # the last line can be cut off
+            if isinstance(entry, dict):
+                yield entry
+            else:
+                reader.flaw(_LINES_BROKEN)
 
 
 def read_log(raw: RawArtifacts) -> Log:
-    exported, unread = _sessions(raw), []
-    if exported is None:
-        unread.append("OpenCode's export is too long to be read.")
-    sessions = exported or []
+    sessions, flaws = _sessions(raw)
     reader = _Reader({str(_object(session.get("info")).get("id")) for session in sessions})
-    try:
-        if raw.native.stat().st_size > _LONGEST:
-            unread.append("OpenCode's lines are too long to be read.")
-        else:
-            for line in _lines(raw.native):
-                reader.line(line)
-        for session in sessions:
-            reader.session(session)
-    except _TooMany:
-        reader, unread = _Reader(set()), ["OpenCode's log has too many entries."]
-    return reader.log(unread)
+    for line in _lines(raw.native, reader):
+        reader.line(line)
+    for why in flaws:
+        reader.flaw(why)
+    reader.sessions(sessions)
+    return reader.log()

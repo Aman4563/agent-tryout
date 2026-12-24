@@ -27,7 +27,7 @@ from tryout.grade.apply import FilteredDiff
 from tryout.grade.gates import gate_hits
 from tryout.grade.process import process_metrics
 from tryout.sandbox.relay import read_relay_log
-from tryout.schema import EditChange, Event, ProcessMetrics
+from tryout.schema import EditChange, Event, ProcessMetrics, log_complete
 
 ADAPTER = OpenCodeAdapter()
 RECORDED = [pytest.param(name, id=name) for name in SCENARIOS]
@@ -73,6 +73,7 @@ class Seen(NamedTuple):
     errors: int | None = 0
     exit: str = "ok"
     agree: bool | None = True  # None: one of the two does not know what every reply took
+    complete: bool = True  # the log was read to its end
 
 
 SEEN = {
@@ -102,8 +103,10 @@ SEEN = {
     "out-of-time": Seen("read", 2, exit="error", agree=None),
     "subagent-out-of-time": Seen("read task bash", 3, errors=None, exit="error", agree=None),
     "held-out-of-time": Seen("read", 1, exit="error"),
-    # It was killed before it could take in the third reply.
-    "cut-in-a-line": Seen("read bash", 2, exit="error", agree=False),
+    # It was killed before it could take in the third reply, in the middle of a line.
+    "cut-in-a-line": Seen(
+        "read bash", None, errors=None, exit="error", agree=None, complete=False
+    ),
 }  # fmt: skip
 
 
@@ -112,8 +115,9 @@ def test_what_the_agent_did(name: str) -> None:
     seen, found, told = SEEN[name], metrics(name), events(name)
     calls = [event for event in told if event.kind == "tool_call"]
     assert [call.raw_tool for call in calls] == seen.calls.split()
+    assert log_complete(told) is seen.complete
     assert (found.steps, found.turns, found.tool_errors) == (
-        len(calls) or None, seen.turns, seen.errors
+        (len(calls) or None) if seen.complete else None, seen.turns, seen.errors
     )  # fmt: skip
     assert ADAPTER.classify_exit(raw(name), exit_code(name)).kind == seen.exit
     assert ADAPTER.usage(raw(name)).sources_agree is seen.agree
@@ -203,7 +207,7 @@ def alone(name: str) -> list[Event]:
 def test_without_an_export_the_lines_tell_the_rest() -> None:
     def shown(told: list[Event]) -> list[tuple[Any, ...]]:
         return [(e.kind, e.raw_tool, e.input_sha256, e.output_sha256, e.tokens) for e in told
-                if e.kind != "thinking"]  # fmt: skip
+                if e.kind not in ("thinking", "log_incomplete")]  # fmt: skip
 
     for name in ("fix", "edits", "wrong-calls", "long-history", "out-of-budget"):
         assert shown(alone(name)) == shown(events(name))[1:], name
@@ -335,13 +339,23 @@ def test_without_the_relays_log_opencodes_own_sum_stands_alone() -> None:
 
 def test_cached_tokens_and_reasoning_are_part_of_the_sum(tmp_path: Path) -> None:
     """OpenCode takes them out of its counts of what went in and what came out."""
-    native = tmp_path / "native"
     tokens = {"input": 10, "output": 5, "reasoning": 3, "cache": {"read": 100, "write": 7}}
-    part = {"id": "p", "messageID": "m", "type": "step-finish", "tokens": tokens}
-    native.write_text(json.dumps({"type": "step_finish", "timestamp": 1.8e12, "part": part}))
-    usage = ADAPTER.usage(only(native))
-    assert (usage.input_tokens, usage.output_tokens) == (117, 8)
-    assert [event.tokens for event in read_log(only(native)).events] == [8]
+    log = read_log(replied(tmp_path, tokens))
+    assert log.used == (117, 8)
+    assert [event.tokens for event in log.events] == [8]
+
+
+def replied(folder: Path, *steps: dict[str, Any]) -> RawArtifacts:
+    """A whole log of one reply, which ended its steps with these counts."""
+    parts = [
+        {"id": f"p{n}", "messageID": "m", "type": "step-finish", "tokens": tokens}
+        for n, tokens in enumerate(steps)
+    ]
+    info = {"id": "m", "role": "assistant", "time": {"created": 1.8e12}}
+    session = {"info": {"id": "s"}, "messages": [{"info": info, "parts": parts}]}
+    (folder / "native").write_bytes(b"")
+    (folder / "0.out").write_text(json.dumps(session))
+    return RawArtifacts(folder / "native", folder / "err", None, {"0": folder / "0.out"})
 
 
 @pytest.mark.parametrize(("factor", "agree"), [(1.009, True), (1.011, False), (0.98, False)])
@@ -365,10 +379,16 @@ def test_partial_stream_normalizes(tmp_path: Path, name: str) -> None:
     before = -1
     for cut in [*range(0, len(whole), 397), len(whole)]:
         part.write_bytes(whole[:cut])
-        found = [(e.kind, e.input_sha256, e.output_sha256) for e in read_log(only(part)).events]
+        found = [
+            (e.kind, e.input_sha256, e.output_sha256)
+            for e in read_log(only(part)).events
+            if e.kind != "log_incomplete"
+        ]
         assert len(found) >= before
         before = len(found)
-    assert found == [(e.kind, e.input_sha256, e.output_sha256) for e in alone(name)]
+    assert found == [
+        (e.kind, e.input_sha256, e.output_sha256) for e in alone(name) if e.kind != "log_incomplete"
+    ]
 
 
 def only(native: Path) -> RawArtifacts:
@@ -464,7 +484,7 @@ def test_half_a_character_does_not_end_the_reading(tmp_path: Path) -> None:
     lines = [line(n, input=given, output=half) for n, given in enumerate(asked)]
     lines.append(line(9).replace(b'"p9"', b'"\\ud800"').replace(b'"bash"', b'"\\ud800"'))
     native.write_bytes(b"\n".join(lines))
-    told = read_log(only(native)).events
+    told = [e for e in read_log(only(native)).events if e.kind != "log_incomplete"]
     assert len(told) == 3 * len(lines)
     assert all(Event.model_validate_json(event.model_dump_json()) == event for event in told)
 
@@ -480,45 +500,64 @@ def too_long(whole: RawArtifacts, folder: Path, *sources: str) -> RawArtifacts:
     return replace(whole, native=lines, exports={"0": export})
 
 
-def test_a_log_too_long_for_any_run_is_not_read_and_says_so(tmp_path: Path) -> None:
-    """In part it would look like a run in which less was done."""
+def said(told: list[Event]) -> list[str | None]:
+    return [event.output for event in told if event.kind == "log_incomplete"]
+
+
+def test_a_log_too_long_for_any_run_is_read_to_the_limit_and_says_so(tmp_path: Path) -> None:
     whole = raw("every-tool")
     *told, last = ADAPTER.normalize(too_long(whole, tmp_path, "native.ndjson"))
     assert [event.kind for event in told] == [event.kind for event in events("every-tool")]
-    assert (last.kind, last.output) == ("error", "OpenCode's lines are too long to be read.")
+    assert (last.kind, last.output) == (
+        "log_incomplete", "OpenCode's lines are too long to be read to their end."
+    )  # fmt: skip
     assert last.t == told[-1].t
 
-    *told, last = ADAPTER.normalize(too_long(whole, tmp_path, "0.out"))
-    assert [event.kind for event in told] == [event.kind for event in alone("every-tool")]
-    assert (last.kind, last.output) == ("error", "OpenCode's export is too long to be read.")
-    assert measured([*told, last]).wasted_repeats is None, "a subagent's work is missing"
+    long_export = list(ADAPTER.normalize(too_long(whole, tmp_path, "0.out")))
+    assert [event.kind for event in long_export[: len(told)]] == [event.kind for event in told]
+    assert "OpenCode's export is too long to be read to its end." in said(long_export)
+    unknown(measured(long_export))
 
     neither = too_long(whole, tmp_path, "native.ndjson", "0.out")
-    assert [event.kind for event in ADAPTER.normalize(neither)] == ["error", "error"]
+    assert len(said(list(ADAPTER.normalize(neither)))) >= 2
     assert read_log(neither).used is None
     assert ADAPTER.usage(neither).input_tokens == ADAPTER.usage(whole).input_tokens
-    assert ADAPTER.classify_exit(neither, 0).kind == "ok"
 
 
-def test_a_log_with_more_entries_than_any_run_is_not_read(tmp_path: Path) -> None:
+def test_what_is_past_the_limit_of_an_export_is_not_read(tmp_path: Path) -> None:
+    export = tmp_path / "0.out"
+    with open(export, "w") as out:
+        out.truncate(32 << 20)
+    with open(export, "a") as out:
+        out.write(raw("fix").exports["0"].read_text())
+    log = read_log(replace(raw("fix"), exports={"0": export}))
+    assert [e.kind for e in log.events if e.kind == "thinking"] == []
+    assert not log.complete
+
+
+def test_a_log_with_more_entries_than_any_run_keeps_what_it_read(tmp_path: Path) -> None:
     native = tmp_path / "native"
     native.write_bytes(b"\n".join(line(number) for number in range(20_000)))
-    assert len(read_log(only(native)).events) == 40_000 + 20_000
+    assert said(read_log(only(native)).events) == ["OpenCode's export is missing."]
     with open(native, "ab") as out:
         out.write(b"\n" + line(20_000))
-    (event,) = read_log(only(native)).events
-    assert (event.kind, event.output) == ("error", "OpenCode's log has too many entries.")
-    told = measured([event])
-    assert (told.steps, told.turns, told.tool_errors, told.ran_tests) == (None, None, None, None)
+    told = read_log(only(native)).events
+    assert "OpenCode's log has more entries than any real run." in said(told)
+    assert sum(event.kind == "tool_call" for event in told) == 20_000
 
 
-def test_an_export_with_more_sessions_than_any_run_is_not_read(tmp_path: Path) -> None:
+def test_an_export_with_more_sessions_than_any_run_says_so(tmp_path: Path) -> None:
     whole = raw("fix")
     export = tmp_path / "0.out"
-    export.write_text("{}" * 1000 + whole.exports["0"].read_text())
-    *told, last = read_log(replace(whole, exports={"0": export})).events
-    assert [event.kind for event in told] == [event.kind for event in alone("fix")]
-    assert last.output == "OpenCode's export is too long to be read."
+    empty = '{"messages":[]}'
+    export.write_text(empty * 999 + whole.exports["0"].read_text())
+    exact = read_log(replace(whole, exports={"0": export}))
+    assert exact.complete
+    assert [e.kind for e in exact.events] == [e.kind for e in events("fix")]
+    export.write_text(empty * 1000 + whole.exports["0"].read_text())
+    over = read_log(replace(whole, exports={"0": export}))
+    assert "OpenCode's log has more entries than any real run." in said(over.events)
+    assert not any(e.kind == "thinking" for e in over.events)
 
 
 def test_a_command_is_the_same_whatever_is_said_about_it(tmp_path: Path) -> None:
@@ -545,3 +584,131 @@ def test_paths_are_told_from_the_workspace(tmp_path: Path) -> None:
     assert [change.path for change in changes if change] == [
         "toy/calc.py", "toy/calc.py", "toy/calc.py", "/etc/passwd", "/x"
     ]  # fmt: skip
+
+
+# --- A log that cannot be read to its end ---
+
+
+def copied(name: str, folder: Path) -> Path:
+    return shutil.copytree(FIXTURES / name, folder / name)
+
+
+def complete(whole: RawArtifacts) -> bool:
+    """As the grader and the runner see it: from the events alone."""
+    told = log_complete(read_log(whole).events)
+    assert read_log(whole).complete is told
+    return told
+
+
+def waits(told: list[Event]) -> bool:
+    """A person has to look before the run can count."""
+    return bool(gate_hits(FilteredDiff(""), told, recipe()).review)
+
+
+def unknown(found: ProcessMetrics) -> None:
+    assert (found.steps, found.turns, found.tool_errors, found.tool_error_rate) == (None,) * 4
+    assert (found.wasted_repeats, found.wasted_reruns, found.reverted_edits) == (None,) * 3
+    assert found.time_to_first_edit_s is None
+    assert found.ran_tests is not False and found.retrieval_attempts != []
+
+
+def junk(number: int = 20_001) -> bytes:
+    return b"".join(b"\n" + line(n) for n in range(number))
+
+
+def test_a_flood_of_lines_takes_away_neither_web_use_nor_an_error(tmp_path: Path) -> None:
+    folder = copied("wrong-calls", tmp_path)
+    before = gate_hits(FilteredDiff(""), events("wrong-calls"), recipe()).hits
+    assert len(before) == 4
+    error = {"type": "error", "timestamp": 1.9e12, "sessionID": "s", "error": {"name": "Broke"}}
+    with open(folder / "native.ndjson", "ab") as native:
+        native.write(junk() + b"\n" + json.dumps(error).encode() + b"\n")
+    whole = RawArtifacts.of(folder)
+    told = list(ADAPTER.normalize(whole))
+    assert gate_hits(FilteredDiff(""), told, recipe()).hits == before
+    assert ADAPTER.classify_exit(whole, 0).kind == "error"
+    assert not complete(whole) and waits(told)
+    unknown(measured(told))
+
+
+def test_a_flood_of_lines_does_not_hide_what_the_export_holds(tmp_path: Path) -> None:
+    """The lines and the export each have their own room."""
+    folder = copied("wrong-calls", tmp_path)
+    (folder / "native.ndjson").write_bytes(junk())
+    told = list(ADAPTER.normalize(RawArtifacts.of(folder)))
+    assert len(gate_hits(FilteredDiff(""), told, recipe()).hits) == 4
+
+
+@pytest.mark.parametrize("name", ["every-tool", "subagent-out-of-time"])
+def test_without_an_export_what_was_done_is_not_known(name: str) -> None:
+    told = alone(name)
+    assert waits(told)
+    unknown(measured(told))
+
+
+def test_a_test_run_that_is_not_seen_is_not_said_to_be_missing() -> None:
+    """Only the subagent ran pytest, and its work is in the export alone."""
+    assert metrics("subagent-out-of-time").ran_tests is True
+    assert measured(alone("subagent-out-of-time")).ran_tests is None
+
+
+def test_what_was_seen_stays_in_a_log_that_is_not_whole() -> None:
+    found = measured(alone("fix"))
+    assert found.ran_tests is True
+    unknown(found)
+
+
+def test_an_export_that_is_cut_off_says_so(tmp_path: Path) -> None:
+    folder = copied("every-tool", tmp_path)
+    export = folder / "exports" / "0.out"
+    text = export.read_text()
+    export.write_text(text[: len(text) - 500])  # inside the second session
+    whole = RawArtifacts.of(folder)
+    assert not complete(whole) and waits(list(ADAPTER.normalize(whole)))
+    unknown(measured(list(ADAPTER.normalize(whole))))
+
+
+@pytest.mark.parametrize("name", ["every-tool", "subagent-out-of-time"])
+def test_an_export_without_a_subagents_session_says_so(tmp_path: Path, name: str) -> None:
+    main, _ = sessions(raw(name))
+    export = tmp_path / "0.out"
+    export.write_text(json.dumps(main))
+    whole = replace(raw(name), exports={"0": export})
+    assert not complete(whole)
+    unknown(measured(list(ADAPTER.normalize(whole))))
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [b"x", b"null", b"{}", b'{"type":"text","timestamp":1800000000000,"part":{}}',
+     b'{"type":', b"x" * (33 << 20)],
+    ids=["no json", "no entry", "no time", "no id", "cut", "too long"],
+)  # fmt: skip
+def test_a_line_that_cannot_be_read_says_so(tmp_path: Path, bad: bytes) -> None:
+    folder = copied("fix", tmp_path)
+    assert complete(RawArtifacts.of(folder))
+    with open(folder / "native.ndjson", "ab") as native:
+        native.write(bad)
+    assert not complete(RawArtifacts.of(folder))
+
+
+@pytest.mark.parametrize(
+    "export",
+    ["", "no json", "{}", '{"messages":[{}]}', '{"messages":[{"info":{}}]}'],
+    ids=["empty", "no json", "no messages", "no info", "no time"],
+)
+def test_an_export_that_cannot_be_read_says_so(tmp_path: Path, export: str) -> None:
+    folder = copied("fix", tmp_path)
+    with open(folder / "exports" / "0.out", "a" if export else "w") as out:
+        out.write(export)
+    assert not complete(RawArtifacts.of(folder))
+
+
+def test_errors_without_end_are_not_all_kept(tmp_path: Path) -> None:
+    native = tmp_path / "native"
+    said = [{"type": "error", "timestamp": 1.8e12, "sessionID": "s",
+             "error": {"name": str(n)}} for n in range(5_000)]  # fmt: skip
+    native.write_text("\n".join(map(json.dumps, said)))
+    log = read_log(only(native))
+    assert len([e for e in log.events if e.kind == "error"]) == 100
+    assert log.failed and not log.complete

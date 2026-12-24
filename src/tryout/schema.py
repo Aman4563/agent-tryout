@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable
 from datetime import date, datetime
 from typing import Annotated, Literal, Self
 
@@ -159,7 +160,16 @@ class EditChange(Strict):
 class Event(Strict):
     t: float
     kind: Literal[
-        "system", "assistant", "thinking", "tool_call", "tool_result", "retry", "result", "error"
+        "system",
+        "assistant",
+        "thinking",
+        "tool_call",
+        "tool_result",
+        "retry",
+        "result",
+        "error",
+        # The log could not be read to its end; ``output`` says why. See ``log_complete``.
+        "log_incomplete",
     ]
     tool: ToolKind | None
     raw_tool: str | None
@@ -172,6 +182,12 @@ class Event(Strict):
     tokens: int | None
     call_id: str | None = None  # the CLI's name of a call, on the call and on its result
     edit: EditChange | None = None  # on the call of an edit
+
+
+def log_complete(events: Iterable[Event]) -> bool:
+    """Whether the log behind ``events`` was read to its end. If not, the run waits for a person,
+    what was seen still counts, and what was not seen is not known."""
+    return all(event.kind != "log_incomplete" for event in events)
 
 
 class Usage(Strict):
@@ -324,6 +340,7 @@ class Grading(Judged):
     collection_error: bool
     failure_mode: FailureMode
     process: ProcessMetrics
+    log_complete: bool = True  # of the agent's log; see ``log_complete``
     unstable: bool  # looks at the same change disagreed
     refused_because: str | None = None  # of a result that is "refused"
     # Set-aside tests that failed with the change. None: the test run could not tell.
