@@ -81,7 +81,25 @@ jobs:
           echo "${GITLEAKS_SHA256_ARM64}  gitleaks.tar.gz" | sha256sum -c -
           tar -xzf gitleaks.tar.gz gitleaks && sudo install -m 0755 gitleaks /usr/local/bin/gitleaks && rm gitleaks gitleaks.tar.gz
       - run: uv sync --frozen
-      - run: uv run pytest -m "docker and not network and not live"
+      # The relay's tests have a job of their own, below.
+      - run: uv run pytest -m "docker and not network and not live" --ignore tests/docker/test_relay.py
+
+  relay:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.9"
+      - name: Install gitleaks (used by the secret scanner under test)
+        run: |
+          curl -fsSL -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz"
+          echo "${GITLEAKS_SHA256_ARM64}  gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks && sudo install -m 0755 gitleaks /usr/local/bin/gitleaks && rm gitleaks gitleaks.tar.gz
+      - run: uv sync --frozen
+      - name: Attack the relay, and run OpenCode through it with a scripted model
+        run: uv run pytest -s tests/docker/test_relay.py tests/docker/test_opencode.py -m docker
 
   click-env:
     runs-on: ubuntu-24.04-arm
