@@ -1,0 +1,226 @@
+"""Looks at everything that a campaign needs, before it is started for days. Each check says what
+it found, whatever the others say. None asks the model anything, and none shows the key."""
+
+from __future__ import annotations
+
+import secrets
+import shutil
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Literal
+
+from tryout import config
+from tryout.agents import opencode
+from tryout.campaign import clock, machine, manifest, words
+from tryout.campaign.lock import holder
+from tryout.campaign.loop import MARGIN
+from tryout.campaign.setup import Setup, keys, load
+from tryout.sandbox import allowance, docker, leftovers
+from tryout.sandbox.container import RELAY_URL, AgentSandbox, RelaySetup
+from tryout.sandbox.relay import HOST
+from tryout.secrets.cloudflare import Credential
+
+DISK_GB = 25
+Mark = Literal["ok", "warning", "wrong"]
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    mark: Mark
+    said: str
+
+
+class _Warning(Exception):
+    """Worth knowing, and no reason not to start."""
+
+
+def doctor(campaign_id: str) -> list[Check]:
+    found: list[Check] = []
+
+    def look(name: str, at: Callable[[], str]) -> bool:
+        mark: Mark = "wrong"
+        try:
+            mark, said = "ok", at()
+        except _Warning as warning:
+            mark, said = "warning", str(warning)
+        except Exception as error:
+            said = str(error) or type(error).__name__
+        found.append(Check(name, mark, said))
+        return mark == "ok"
+
+    if not look("campaign", lambda: _campaign(load(campaign_id))):
+        return found  # the others would not know what to look for
+    setup = load(campaign_id)
+    look("this tool", _tool)
+    look("secret scanner", _gitleaks)
+    look("disk", _disk)
+    look("other runners", _others)
+    if _hosted(setup):
+        look("key", lambda: _key(setup))
+        look("network", _network)
+        look("allowance", lambda: _allowance(setup))
+    look("agent", lambda: _agents(setup))
+    if look("Docker", _docker) and look("task images", lambda: _images(setup)):
+        look("as it began", lambda: _as_it_began(setup))
+        look("sandbox", lambda: _sandbox(next(iter(manifest.images(setup).values()))))
+    look("power", _power)
+    return found
+
+
+def _hosted(setup: Setup) -> bool:
+    return any(not agent.adapter.synthetic for agent in setup.agents.values())
+
+
+def _campaign(setup: Setup) -> str:
+    c = setup.campaign
+    said = f"{words.count(len(c.task_ids), 'task')}, {words.count(len(c.configs), 'agent')}, "
+    runs = len(c.task_ids) * len(c.configs) * c.samples
+    said += f"{words.count(c.samples, 'pass', 'passes')}: {words.count(runs, 'job')}."
+    return f"{said} The tasks are as they were frozen." if _hosted(setup) else said
+
+
+def _tool() -> str:
+    if not config.tool_inputs_clean():
+        raise RuntimeError(
+            f"There are changes that are not committed, in {', '.join(config.TOOL_INPUTS)}. A "
+            "campaign starts only from what is committed."
+        )
+    return "Everything that belongs to it is committed."
+
+
+def _gitleaks() -> str:
+    if shutil.which("gitleaks") is None:
+        raise RuntimeError("gitleaks is not installed: `brew install gitleaks`. No run starts "
+                           "without it.")  # fmt: skip
+    return "gitleaks is there."
+
+
+def _disk() -> str:
+    free = machine.disk_free_gb()
+    if free < DISK_GB:
+        raise RuntimeError(f"{free:.0f} GB are free. Make room until there are {DISK_GB}.")
+    return f"{free:.0f} GB are free."
+
+
+def _others() -> str:
+    if who := holder():
+        raise _Warning(
+            f"Campaign {who.campaign} has been at work since {words.when(who.since)}. A second "
+            "runner is refused as long as it is."
+        )
+    return "None is at work."
+
+
+def _key(setup: Setup) -> str:
+    keys(setup)
+    return f"The one for {opencode.ENDPOINT} is stored. Whether it still works shows the first run."
+
+
+def _network() -> str:
+    if not machine.network_answers():
+        raise RuntimeError("The model's service cannot be reached.")
+    return "The model's service can be reached."
+
+
+def _allowance(setup: Setup) -> str:
+    now = clock.now()
+    left, cost = allowance.left(now), max_cost(setup)
+    said = f"{left:.0f} of the day's {allowance.NEURONS_A_DAY} units are left"
+    if left < cost:
+        again = words.when(allowance.next_reset(now) + MARGIN)
+        raise _Warning(f"{said}, too few for a run. The first one starts at {again}.")
+    return f"{said}, and a run takes {cost:.0f} at most."
+
+
+def max_cost(setup: Setup) -> float:
+    """What a run may take of the day's allowance, of the agent that may take most."""
+    limits = [agent.cfg.limits for agent in setup.agents.values() if not agent.adapter.synthetic]
+    return max(
+        (allowance.neurons(x.budget_input, x.budget_output) for x in limits if x), default=0.0
+    )
+
+
+def _agents(setup: Setup) -> str:
+    named = {}
+    for agent in setup.agents.values():
+        agent.adapter.cli_path()  # downloads it if it has to, and compares its hash
+        named[agent.adapter.name] = agent.adapter.decision().version
+    return ", ".join(f"{name} {version}" for name, version in named.items()) + ", as pinned."
+
+
+def _docker() -> str:
+    if not machine.docker_answers():
+        raise RuntimeError("It does not answer. Start Docker Desktop.")
+    has = manifest.engine()
+    return (
+        f"It has {has['processors']} processors and {has['memory_bytes'] / 1e9:.1f} GB of memory."
+    )
+
+
+def _images(setup: Setup) -> str:
+    images = words.count(len(manifest.images(setup)), "image")
+    return f"{images}, the same that the tasks were checked in."
+
+
+def _as_it_began(setup: Setup) -> str:
+    began = manifest.read(setup.campaign.id)
+    if began is None:
+        return "It has not begun. The first run writes down what there is now, and holds to it."
+    manifest.check(setup, began, manifest.now(setup, manifest.images(setup)))
+    return "Nothing has changed since the campaign began."
+
+
+# The status of each answer, and 000 where none comes. curl is in every image that agents get.
+_ASK = """
+ask() { curl -s -o /dev/null -m 5 -w '%{http_code} ' "$@" || :; }
+ask --noproxy '*' "$1"
+ask --noproxy '*' https://1.1.1.1/
+ask --noproxy '*' "$2"
+ask "$2"
+"""
+
+
+def _sandbox(image: str) -> str:
+    """An agent that is to have a relay reaches that, and none reaches anything else."""
+    with_, without = _asked(image, relay=True), _asked(image, relay=False)
+    if with_[0] != 404:  # the relay's own answer to a question that it does not pass on
+        raise RuntimeError("The relay does not answer. No agent could reach its model.")
+    if any(with_[1:]) or any(without):
+        raise RuntimeError(
+            "A container reached the internet, or a relay that is not its own. No agent may run "
+            "like this."
+        )
+    return "The relay answers, and a container without one reaches nothing."
+
+
+def _asked(image: str, *, relay: bool) -> tuple[int, ...]:
+    """What a container as agents get it can reach: the relay, an address, a name, and that name
+    through the proxy. It is removed again."""
+    name = f"doctor-{secrets.token_hex(6)}"
+    made_up = Credential("0" * 32, "made-up")
+    setup = RelaySetup(made_up, opencode.MODEL, opencode.LIMITS["small"], 60) if relay else None
+    volume = f"tryout-ws-{name}"
+    box = AgentSandbox(
+        run_id=name, image=image, cli_path=None, cli_mount="", volume=volume, allow=frozenset(),
+        egress_mode="enforce", egress="connect", env={}, secret_env={}, relay=setup,
+    )  # fmt: skip
+    with leftovers.held(name):
+        try:
+            docker.volume_create(volume, labels={"tryout.run": name})
+            box.start()
+            urls = [f"{RELAY_URL}/doctor", f"https://{HOST}/"]
+            argv = [*docker.EXEC_AS_AGENT, box.agent, "sh", "-c", _ASK, "_", *urls]
+            said = docker.run(argv, timeout=60).stdout
+        finally:
+            box.stop()
+            if left := docker.rm_by_label(name):
+                raise RuntimeError(f"These could not be removed again: {', '.join(left)}.")
+            leftovers.forget(name)
+    return tuple(int(code) for code in said.split())
+
+
+def _power() -> str:
+    if machine.on_battery():
+        raise _Warning("The computer runs on its battery. Plug it in for a campaign.")
+    return "The computer is plugged in."

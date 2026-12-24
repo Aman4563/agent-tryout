@@ -54,7 +54,8 @@ def images(setup: Setup) -> dict[str, str]:
     return found
 
 
-def _now(setup: Setup, digests: dict[str, str]) -> Manifest:
+def now(setup: Setup, digests: dict[str, str]) -> Manifest:
+    """What the campaign would begin with at this moment."""
     campaign = setup.campaign
     made_of = campaign.model_dump_json(exclude={"p90_job_minutes"})
     pins: dict[str, dict[str, str]] = {}
@@ -76,6 +77,21 @@ def _now(setup: Setup, digests: dict[str, str]) -> Manifest:
     )
 
 
+def check(setup: Setup, began: Manifest, is_now: Manifest) -> None:
+    """Refuse whatever is no longer as it was when the campaign began."""
+    if changed := _changed(began, is_now):
+        raise Refused(
+            f"The campaign began with something else than there is now: {', '.join(changed)}. Runs "
+            "made with both could not be told apart. Go back to what it was, or accept the change "
+            f"for all further runs with `uv run tryout run {setup.campaign.id} --amend-manifest "
+            '--reason "why"`. The report shows the reason.'
+        )
+
+
+def _changed(one: Manifest, other: Manifest) -> list[str]:
+    return [name for part, name in _PARTS.items() if getattr(one, part) != getattr(other, part)]
+
+
 def keep(setup: Setup, digests: dict[str, str], day: date, amend: str | None = None) -> Manifest:
     """Write the manifest before the first run. Later, refuse whatever is no longer as it says, or
     write the change down with the reason ``amend``. Returns the one that holds from now on."""
@@ -84,27 +100,21 @@ def keep(setup: Setup, digests: dict[str, str], day: date, amend: str | None = N
             "There are changes to this tool that are not committed, so nobody could say later "
             f"what the runs were made with. Commit them first: {', '.join(config.TOOL_INPUTS)}."
         )
-    now, old = _now(setup, digests), read(setup.campaign.id)
-    if old is None:
-        store.write_json_atomic(path(setup.campaign.id), now)
-        return now
-    changed = [name for part, name in _PARTS.items() if getattr(now, part) != getattr(old, part)]
-    if not changed:
-        return old
+    is_now, began = now(setup, digests), read(setup.campaign.id)
+    if began is None:
+        store.write_json_atomic(path(setup.campaign.id), is_now)
+        return is_now
     if amend is None:
-        raise Refused(
-            f"The campaign began with something else than there is now: {', '.join(changed)}. Runs "
-            "made with both could not be told apart. Go back to what it was, or accept the change "
-            f"for all further runs with `uv run tryout run {setup.campaign.id} --amend-manifest "
-            '--reason "why"`. The report shows the reason.'
-        )
+        check(setup, began, is_now)
+    if not (changed := _changed(began, is_now)):
+        return began
     amendment = {
         "day": day.isoformat(),
-        "reason": amend,
+        "reason": amend or "",
         "changed": ", ".join(changed),
-        "old_tool_sha": old.tool_sha,
-        "new_tool_sha": now.tool_sha,
+        "old_tool_sha": began.tool_sha,
+        "new_tool_sha": is_now.tool_sha,
     }
-    now.amendments = [*old.amendments, amendment]
-    store.write_json_atomic(path(setup.campaign.id), now)
-    return now
+    is_now.amendments = [*began.amendments, amendment]
+    store.write_json_atomic(path(setup.campaign.id), is_now)
+    return is_now
