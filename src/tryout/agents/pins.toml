@@ -1,11 +1,25 @@
-# Pinned agent CLI builds (linux-arm64). Versions only for now: the official artifact
-# URL, its sha256 and the file name are filled in by the spike.
+# Pinned builds (linux-arm64) of the agents and of what they need, from their official releases.
+# The sha256 of a .tar.gz comes with the name and the sha256 of the one file taken out of it.
 
-[claude_code]
+[claude_code]  # not part of this release
 version = "2.1.346"
 
-[grok]
+[grok]  # not part of this release
 version = "1.0.116"
 
 [opencode]
 version = "1.19.6"
+url = "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-arm64.tar.gz"
+sha256 = "5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac"
+filename = "opencode"
+member = "opencode"
+member_sha256 = "0dc19cfbfaa07fbde5a8b574aab2319e898e2215a138618d7a7bd41ae7dee567"
+
+# OpenCode's search tools run ripgrep. Without one on the PATH it would download this same version.
+[ripgrep]
+version = "15.1.0"
+url = "https://github.com/BurntSushi/ripgrep/releases/download/15.1.0/ripgrep-15.1.0-aarch64-unknown-linux-gnu.tar.gz"
+sha256 = "2b661c6ef508e902f388e9098d9c4c5aca72c87b55922d94abdba830b4dc885e"
+filename = "rg"
+member = "ripgrep-15.1.0-aarch64-unknown-linux-gnu/rg"
+member_sha256 = "968cabe8efed72fd8fd482cb76b6084fcb695fc5293af7fb62296b02f487fb69"

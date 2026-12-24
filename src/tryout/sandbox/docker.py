@@ -41,6 +41,7 @@ def run(
         timeout=timeout if timeout is not None else config.DOCKER_TIMEOUT_S,
         check=check,
         capture_output=capture,
+        start_new_session=capture,  # Ctrl-C in the terminal reaches this program alone
     )
 
 
@@ -69,17 +70,24 @@ def rm_by_label(run_id: str) -> list[str]:
             found = _lines([*listing, "--filter", selector])
             if found:
                 run([*removal, *found], check=False)
-    left: list[str] = []
+    return by_label(run_id)
+
+
+def by_label(run_id: str) -> list[str]:
+    """The containers, networks and volumes labelled ``tryout.run=<run_id>`` ("volume NAME"),
+    and what could not be listed."""
+    selector = f"label=tryout.run={run_id}"
+    found: list[str] = []
     for kind, listing in (
         ("container", ["ps", "-a", "--format", "{{.Names}}"]),
         ("network", ["network", "ls", "--format", "{{.Name}}"]),
         ("volume", ["volume", "ls", "--format", "{{.Name}}"]),
     ):
         try:
-            left += [f"{kind} {name}" for name in _lines([*listing, "--filter", selector])]
+            found += [f"{kind} {name}" for name in _lines([*listing, "--filter", selector])]
         except (subprocess.SubprocessError, OSError) as exc:
-            left.append(f"{kind}s that could not be listed ({type(exc).__name__})")
-    return left
+            found.append(f"{kind}s that could not be listed ({type(exc).__name__})")
+    return found
 
 
 def network_create_internal(name: str, *, labels: dict[str, str] | None = None) -> None:
@@ -130,5 +138,21 @@ def build(
         run(
             ["build", "-q", "-t", tag, "-f", str(dockerfile), *flags, context],
             timeout=timeout if timeout is not None else config.BUILD_TIMEOUT_S,
+        )
+    return tag
+
+
+def script_image(name: str, script: Path, dockerfile: Path) -> str:
+    """Build (or reuse) ``<name>:<sha12 of the script and the Dockerfile>``. The build sees the
+    script and nothing else."""
+    digest = hashlib.sha256(script.read_bytes() + b"\0" + dockerfile.read_bytes()).hexdigest()
+    tag = f"{name}:{digest[:12]}"
+    if image_exists(tag):
+        return tag
+    with tempfile.TemporaryDirectory() as context:
+        (Path(context) / script.name).write_bytes(script.read_bytes())
+        run(
+            ["build", "-q", "-t", tag, "-f", str(dockerfile), context],
+            timeout=config.BUILD_TIMEOUT_S,
         )
     return tag

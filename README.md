@@ -27,9 +27,9 @@ flowchart TD
     G --> R[Verdict]
 ```
 
-Solid arrows work today, dotted ones do not yet. The agent's container exists, but has only run on a
-small sample project, with a scripted stand-in for an agent. A usable pull request closes one issue that is older than the work on it, and
-changes both source and tests.
+Solid arrows work today, dotted ones do not yet. OpenCode runs in the agent's container, but only on a
+small sample project so far, with a scripted stand-in for its model. A usable pull request closes one
+issue that is older than the work on it, and changes both source and tests.
 
 ## What works now
 
@@ -61,6 +61,12 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 - **Sandbox.** An agent's container has a read-only system, no capabilities, limits on memory,
   processors and processes, and one way out: a proxy that lets through named hosts only. A scripted
   stand-in for an agent runs through all of it in CI.
+- **A model without its key.** OpenCode 1.19.6 works in that container without the internet. A small
+  relay beside it holds the key, takes chat requests for one model only, and ends the run when its
+  budget of tokens is used up. When the service has no room, the relay waits and writes down for how
+  long. So far the model behind it was a script; no request has gone to the real one.
+  [Why the service's terms allow this](docs/terms.md), [the first real run, step by
+  step](docs/live-trial.md)
 - **Statistics.** Solve rates, cost per solved run and task-by-task comparisons, with intervals. In a
   simulation the usual bootstrap interval held the true rate in as few as 49% of cases with 7 tasks,
   not 95%, so a wider one is there too. Two agents are never told apart on fewer than 6 tasks with a
@@ -71,10 +77,10 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 ## What does not exist yet
 
 - Running agents on the mined tasks, and so any result. The report is built and tested on made-up
-  runs only. The commands
-  `freeze`, `run`, `grade`, `status` and `doctor` are listed but only say so.
-- Real agents. Adapters for three command-line agents are written and tested without an account;
-  none has been confirmed in a real run.
+  runs only. The commands `freeze`, `run`, `grade`, `status` and `doctor` are listed but only say so.
+- A run with a real model. Adapters for three command-line agents are written and tested without an
+  account; none has been confirmed in a real run. OpenCode has only worked with a scripted model, and
+  Claude Code and Grok need a paid subscription and are left out for now.
 - A second repository.
 
 ## What is protected, and what is not
@@ -85,7 +91,8 @@ The agent is treated as untrusted: it may look for the answer, or change what ju
 |---|---|
 | Reading the fix from git history | The workspace is one fresh commit, with no remote and no tags |
 | Reading the fix or the hidden tests from the image | Images hold dependencies only; the build fails if the project itself can be imported from one |
-| Looking the fix up online | Only the hosts on the agent's list can be reached |
+| Looking the fix up online | Only the hosts on the agent's list can be reached. For OpenCode that list is empty |
+| Taking the key of the model, or using more than its share | The key never enters the agent's container. The relay sends requests for one model only, within the budget of the run, and stops a reply that holds the key |
 | Taking the place of the test tools | In the click images, Python can import nothing from the workspace's `src/` but click itself |
 | Ending the tests early or breaking them | A run whose exit code, report and last line of output disagree is not believed; one that ends early shows which tests are missing, or lacks that line |
 | Changing the tests or their settings | An agent's edits to them are left out, and the tests run on files that the code under test cannot write. Changing the tests in memory, or running a changed copy, is not prevented |
@@ -98,7 +105,7 @@ Not protected:
   [More of these](checks/m6-grader.md#cheats-that-the-gates-cannot-see)
 - A model may have seen the fix in training. Tasks from 2026 make that less likely, not impossible.
 - Containers share the host's kernel. This is no defense against someone with a container escape.
-- An agent can send what is in its workspace to the hosts it is allowed to reach.
+- What an agent reads goes to the service that runs its model, and to any host it may reach.
 
 ## Try it
 
@@ -118,6 +125,9 @@ uv run pytest tests/docker/test_build_click.py -m "docker and network"
 
 # Send the scripted stand-in through the sandbox on the sample project; no account needed
 uv run pytest tests/docker/test_spike_fake.py -m docker
+
+# Send OpenCode through it, with replies from a script. It is downloaded first; no account needed
+uv run pytest tests/docker/test_opencode.py -m docker
 
 # The unit tests (about five minutes)
 uv run pytest
