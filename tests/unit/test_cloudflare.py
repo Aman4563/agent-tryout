@@ -255,15 +255,26 @@ def test_a_refusal_says_what_is_wrong(server: FakeCloudflare, name: str) -> None
     shows_nothing(outcome.message + outcome.detail, account, token)
 
 
-def test_an_account_list_that_may_go_on_proves_nothing(
-    server: FakeCloudflare, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "accounts",
+    [
+        [{"id": f"{n:032x}"} for n in range(50)],  # a full page: there may be more
+        [],
+        ["text"],
+        {"id": OTHER_ACCOUNT},
+        7,
+        None,
+    ],
+)
+def test_an_account_list_that_proves_nothing_is_not_read_as_proof(
+    server: FakeCloudflare, monkeypatch: pytest.MonkeyPatch, accounts: object
 ) -> None:
-    def full_page(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx.Request) -> httpx.Response:
         if request.url.path == ACCOUNTS:
-            return server.yes([{"id": f"{n:032x}"} for n in range(50)])
+            return server.yes(accounts)
         return server(request)
 
-    serve(monkeypatch, full_page)
+    serve(monkeypatch, answer)
     outcome = cloudflare.check(Credential(OTHER_ACCOUNT, TOKEN))
     assert outcome.kind == "account_or_permission"
 

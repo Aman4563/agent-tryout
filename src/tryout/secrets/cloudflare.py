@@ -1,9 +1,9 @@
 """The Cloudflare Account ID and API token for Workers AI: their form, the check, the storage.
 
-The check asks for the list of models on the account. That uses none of the daily allowance and
-is documented to need the permission that running a model needs. (One permission more opens the
-list and not the models, "Workers AI Metadata Read"; the dashboard's list of permissions does
-not have it.) Cloudflare's answer is read by these rules:
+The check asks for the list of models on the account. That runs no model, so it uses none of the
+daily allowance, and it is documented to need the permission that running a model needs. (One
+permission more opens the list and not the models, "Workers AI Metadata Read"; the dashboard's
+list of permissions does not have it.) Cloudflare's answer is read by these rules:
 
 - It works: HTTP 200 and ``"success": true``.
 - It is refused: HTTP 400, 401, 403 or 404 with Cloudflare's JSON envelope. Then the token is
@@ -203,8 +203,9 @@ def _why(credential: Credential, ask: _Questions) -> Kind:
         if reply.ok:
             if (kind := _activity(reply)) != "works":
                 return kind
-            listed = ask.get("accounts", "/accounts", per_page=_ACCOUNTS_PAGE).result
-            ids = [a.get("id") for a in listed if isinstance(a, dict)] if listed else []
+            found = ask.get("accounts", "/accounts", per_page=_ACCOUNTS_PAGE).result
+            listed = found if isinstance(found, list) else []
+            ids = [a.get("id") for a in listed if isinstance(a, dict)]
             if account in ids:
                 return "no_permission"
             return "wrong_account" if 0 < len(ids) < _ACCOUNTS_PAGE else "account_or_permission"
