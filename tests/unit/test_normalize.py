@@ -103,10 +103,9 @@ SEEN = {
     "out-of-time": Seen("read", 2, exit="error", agree=None),
     "subagent-out-of-time": Seen("read task bash", 3, errors=None, exit="error", agree=None),
     "held-out-of-time": Seen("read", 1, exit="error"),
-    # It was killed before it could take in the third reply, in the middle of a line.
-    "cut-in-a-line": Seen(
-        "read bash", None, errors=None, exit="error", agree=None, complete=False
-    ),
+    # It was killed before it could take in the third reply, in the middle of a line. That was our
+    # doing, so the log is whole up to there.
+    "cut-in-a-line": Seen("read bash", 2, exit="error", agree=None),
 }  # fmt: skip
 
 
@@ -721,6 +720,38 @@ def unknown(found: ProcessMetrics) -> None:
     assert (found.wasted_repeats, found.wasted_reruns, found.reverted_edits) == (None,) * 3
     assert found.time_to_first_edit_s is None
     assert found.ran_tests is not False and found.retrieval_attempts != []
+
+
+def ended(folder: Path, **changes: object) -> RawArtifacts:
+    """The run in ``folder``, had it ended in another way."""
+    meta = json.loads((folder / "meta.json").read_text())
+    (folder / "meta.json").write_text(json.dumps({**meta, **changes}))
+    return RawArtifacts.of(folder)
+
+
+@pytest.mark.parametrize("name", ["cut-in-a-line", "fix"])
+def test_a_last_line_is_cut_off_only_where_we_stopped_the_agent(tmp_path: Path, name: str) -> None:
+    folder = copied(name, tmp_path)
+    lines = (folder / "native.ndjson").read_bytes().rstrip(b"\n")
+    (folder / "native.ndjson").write_bytes(lines[:-20])
+    for ours in ({"timed_out": True, "capped": None}, {"timed_out": False, "capped": "stderr"}):
+        assert complete(ended(folder, **ours))
+    # Nobody but the agent, or a fault, can have cut it here. Out of memory, it is the agent's own.
+    for not_ours in ({"capped": None}, {"capped": None, "oom": True, "exit": 137}):
+        whole = ended(folder, timed_out=False, **not_ours)
+        assert not complete(whole) and waits(list(ADAPTER.normalize(whole)))
+
+
+def test_a_run_that_we_stopped_can_be_damaged_all_the_same(tmp_path: Path) -> None:
+    folder = copied("fix", tmp_path)
+    good = (folder / "native.ndjson").read_bytes()
+    for lines in (b"{\n" + good, good + b"{\n", good + b'{"cut"\n{"a'):
+        (folder / "native.ndjson").write_bytes(lines)
+        assert not complete(ended(folder, timed_out=True))
+    (folder / "native.ndjson").write_bytes(good + b'{"a')
+    assert complete(ended(folder, timed_out=True))
+    (folder / "exports" / "0.out").unlink()
+    assert not complete(ended(folder, timed_out=True)), "and without its export"
 
 
 def junk(number: int = 20_001) -> bytes:

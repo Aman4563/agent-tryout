@@ -328,7 +328,7 @@ def _nothing_collected(
     run_dir: Path,
     d: AgentDecision,
     run: RunRecord,
-    proxy: list[ProxyEntry],
+    proxy: list[ProxyEntry] | None,
 ) -> Grading:
     """A run whose change was too large to collect: not solved, with no test run. What the
     events show still counts, if there are any."""
@@ -364,7 +364,7 @@ def grade(
     run_dir: Path,
     d: AgentDecision,
     run: RunRecord,
-    proxy: list[ProxyEntry],
+    proxy: list[ProxyEntry] | None,
     timeout_s: int = GRADE_TIMEOUT_S,
 ) -> Grading:
     """The whole record of one run: the verdict on its change, how the agent worked, and the one
