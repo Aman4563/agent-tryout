@@ -297,6 +297,17 @@ def _content(value: Any) -> bool:
     return all(_has(part, {"type": str, "text": str}) and part["type"] == "text" for part in parts)
 
 
+def _object_text(text: str) -> bool:
+    """Whether ``text``, the arguments of a call, is a JSON object. The model's template fails on
+    anything else, and the failure would look like one of the provider."""
+    try:
+        value = json.loads(text, parse_constant=_finite, parse_float=_finite)
+        json.dumps(value)  # it is written once more, to be counted
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(value, dict)
+
+
 def _message(value: Any) -> bool:
     if not isinstance(value, dict) or value.get("role") not in _ROLES:
         return False
@@ -307,6 +318,7 @@ def _message(value: Any) -> bool:
         _has(call, {"id": str, "type": str, "function": dict})
         and call["type"] == "function"
         and _has(call["function"], {"name": str, "arguments": str})
+        and _object_text(call["function"]["arguments"])
         for call in calls
     ):
         return False
@@ -373,6 +385,10 @@ def read_request(body: bytes, model: str) -> dict[str, Any]:
             raise _refuse("field", 400, "The request has a field that is not passed on.")
     if not {"model", "messages", "stream"} <= request.keys():
         raise _refuse("field", 400, "The request needs a model, messages and stream.")
+    try:  # the model's tokenizer fails on half a pair, which JSON can write and UTF-8 cannot
+        json.dumps(request, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        raise _refuse("json", 400, "A text holds half of a surrogate pair.") from None
     return request
 
 
@@ -382,14 +398,66 @@ def _dump(value: Any) -> bytes:
 
 # --- The budget ---
 
+# What the model's chat template makes of a request can be longer than the request, and it can
+# leave parts of it out. The template that is counted here is the model's public one, read on
+# 2026-12-25 at https://huggingface.co/zai-org/GLM-4.7-Flash/blob/main/chat_template.jinja
+# Its marks, such as <arg_key>, are one token each, so a token for each byte stays above it.
+
 
 Part = tuple[bytes, int]  # a hash of the tools or of one message, and its size
 
 
+def _visible(content: Any) -> str:
+    """The text of a message as the template joins it."""
+    if isinstance(content, list):
+        return "".join(part["text"] for part in content)
+    return content or ""
+
+
+def _written_arguments(arguments: str) -> int:
+    """The bytes the template writes for the arguments of a call: each name and value between
+    marks, and a value that is not text as JSON with a blank after each comma and colon."""
+    size = 0
+    for name, value in json.loads(arguments).items():
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        written = f"<arg_key>{name}</arg_key><arg_value>{text}</arg_value>"
+        size += len(written.encode("utf-8", "surrogatepass"))
+    return size
+
+
+def _size(message: dict[str, Any]) -> int:
+    """The bytes of a message, or what the template writes for it if that is more."""
+    size = len(_dump(message))
+    for call in message.get("tool_calls", []):
+        arguments = call["function"]["arguments"]
+        size += max(0, _written_arguments(arguments) - len(_dump(arguments)))
+    content = message.get("content")
+    if message["role"] == "tool" and isinstance(content, list):
+        # The parts of a result are written as they look in the template's own language.
+        written = sum(len(f"\n<tool_response>{part}</tool_response>".encode()) for part in content)
+        size += max(0, written - len(_dump(content)))
+    return size
+
+
 def _parts(request: dict[str, Any]) -> list[Part]:
     """What the provider counts in a request: the tools, and each message."""
-    values = [[request.get("tools"), request.get("tool_choice")], *request["messages"]]
-    return [(hashlib.sha256(data).digest(), len(data)) for data in map(_dump, values)]
+    # The template writes the tools with a blank after each comma and colon, as json.dumps does.
+    tools = json.dumps([request.get("tools"), request.get("tool_choice")]).encode()
+    parts = [(hashlib.sha256(tools).digest(), len(tools))]
+    for message in request["messages"]:
+        parts.append((hashlib.sha256(_dump(message)).digest(), _size(message)))
+    return parts
+
+
+def _may_be_left_out(message: dict[str, Any]) -> int:
+    """The bytes of a message that the template writes in one conversation and not in another:
+    old thoughts, and, in a reply that names none, what stands before "</think>" in its text."""
+    thoughts = message.get("reasoning_content")
+    size = len(_dump(thoughts)) if thoughts else 0
+    content = message.get("content")
+    if message["role"] == "assistant" and thoughts is None and "</think>" in _visible(content):
+        size += len(_dump(content))
+    return size
 
 
 class Meter:
@@ -405,18 +473,18 @@ class Meter:
         """The most tokens the provider can count for ``request``. If it goes on from an earlier
         one, that is what was counted for the earlier one, and a token for each byte that is
         new. For another conversation, what was in an earlier request can't be more than was
-        counted for all of that one. But old thoughts are left out by the model's template, so
-        an earlier count may not hold them. Without any of this, it is a token for each byte."""
+        counted for all of that one. But some text the model's template leaves out of old
+        replies, so an earlier count may not hold it. Without any of this, it is a token for
+        each byte."""
         parts = _parts(request)
         most = sum(size for _, size in parts)
-        thoughts = [message.get("reasoning_content") for message in request["messages"]]
-        thought = sum(len(_dump(text)) for text in thoughts if text)
+        left_out = sum(map(_may_be_left_out, request["messages"]))
         for before, tokens in reversed(self._counted):
             new = Counter(parts) - Counter(before)
             rest = sum(size * times for (_, size), times in new.items())
             if parts[: len(before)] == before:
                 return tokens + rest + TEMPLATE_TOKENS
-            most = min(most, tokens + rest + thought)
+            most = min(most, tokens + rest + left_out)
         return most + TEMPLATE_TOKENS
 
     def allow(self, request: dict[str, Any]) -> tuple[int, int]:

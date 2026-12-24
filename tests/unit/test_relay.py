@@ -1232,3 +1232,126 @@ def test_eight_connections_at_once_and_the_ninth_is_told_so() -> None:
             writer.close()
 
     run(talk)
+
+
+# --- What the model's template can make of a request ---
+
+
+def templated_calls(arguments: str) -> str:
+    """The arguments of a call as the model's template writes them."""
+    return "".join(
+        f"<arg_key>{key}</arg_key><arg_value>"
+        f"{value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}</arg_value>"
+        for key, value in json.loads(arguments).items()
+    )
+
+
+def calling(arguments: str) -> dict[str, Any]:
+    call = {"id": "1", "type": "function", "function": {"name": "f", "arguments": arguments}}
+    return {"role": "assistant", "content": "", "tool_calls": [call]}
+
+
+LIST_TOOL = {"type": "function", "function": {"name": "f", "parameters": {"enum": [1] * 5_000}}}
+MANY_KEYS = json.dumps({f"k{n}": [1, 1, 1] for n in range(500)}, separators=(",", ":"))
+SHORT_PARTS = [{"type": "text", "text": ""}] * 1_000
+TEMPLATED = {
+    "tools": (ask(tools=[LIST_TOOL]), json.dumps(LIST_TOOL, ensure_ascii=False)),
+    "arguments": (ask([*HELLO, calling(MANY_KEYS)]), templated_calls(MANY_KEYS)),
+    "a result in parts": (
+        ask([*HELLO, {"role": "tool", "content": SHORT_PARTS}]),
+        "".join(f"<tool_response>{part}</tool_response>" for part in SHORT_PARTS),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", TEMPLATED)
+def test_the_estimate_is_never_below_what_the_template_writes(name: str) -> None:
+    request, written = TEMPLATED[name]
+    assert relay.Meter(SETTINGS).most_input(request) >= len(written.encode())
+
+
+THOUGHT = "hm " * 9_000
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        {"role": "assistant", "content": THOUGHT + "</think>fine"},
+        {"role": "assistant", "content": [{"type": "text", "text": THOUGHT + "</thi"},
+                                          {"type": "text", "text": "nk>fine"}]},
+    ],
+    ids=["in the content", "across two parts"],
+)  # fmt: skip
+def test_text_that_the_template_may_leave_out_is_not_taken_for_counted(
+    old: dict[str, Any],
+) -> None:
+    """The model's template drops what stands before "</think>" in an old reply, so what was
+    counted for an earlier request need not hold it."""
+    meter = relay.Meter(SETTINGS)
+    meter.charge(ask([HELLO[0], old, *HELLO]), 1_000, 10, counted=True)
+    assert meter.most_input(ask([old, HELLO[0]])) >= len(THOUGHT) + 1_000
+
+
+def test_content_beside_thoughts_of_its_own_is_kept_by_the_template() -> None:
+    meter = relay.Meter(SETTINGS)
+    old = {"role": "assistant", "content": THOUGHT + "</think>fine", "reasoning_content": "hm"}
+    meter.charge(ask([HELLO[0], old, *HELLO]), 1_000, 10, counted=True)
+    assert meter.most_input(ask([old, HELLO[0]])) < len(THOUGHT)
+
+
+# --- What the model's tokenizer and template fail on ---
+
+LONE = "half a pair: \ud83d"
+SCHEMA = {"type": "object", "properties": {LONE: {"type": "string"}}}
+UNWRITABLE = {
+    "content": ask([{"role": "user", "content": LONE}]),
+    "a part": ask([{"role": "user", "content": [{"type": "text", "text": "\udc00"}]}]),
+    "thoughts": ask([*HELLO, {"role": "assistant", "content": "", "reasoning_content": LONE}]),
+    "a name in a tool": ask(tools=[{"type": "function",
+                                    "function": {"name": "f", "parameters": SCHEMA}}]),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", UNWRITABLE)
+def test_half_of_a_surrogate_pair_is_refused_unsent(name: str) -> None:
+    async def talk(w: World) -> None:
+        assert split(await w.send(post(UNWRITABLE[name])))[0] == 400
+
+    world = run(talk)
+    (entry,) = world.lines()
+    assert (entry.outcome, entry.reason) == ("refused", "json")
+    assert world.connects == []
+
+
+def test_a_whole_surrogate_pair_is_a_character_like_any_other() -> None:
+    async def talk(w: World) -> None:
+        assert (await w.say([{"role": "user", "content": "\U0001f600"}]))[0] == 200
+
+    run(talk)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    ["", "{", "[1]", '"text"', "5", "null", "true", '{"a": NaN}', '{"a": 1e999}',
+     '{"a":' * 100_000 + "1" + "}" * 100_000],
+    ids=["nothing", "broken", "a list", "a string", "a number", "null", "true", "nan", "infinity",
+         "too deep"],
+)  # fmt: skip
+def test_the_arguments_of_a_call_must_be_an_object(arguments: str) -> None:
+    async def talk(w: World) -> None:
+        status, _ = await w.say([*HELLO, calling(arguments)])
+        assert status == 400
+
+    world = run(talk)
+    (entry,) = world.lines()
+    assert (entry.outcome, entry.reason) == ("refused", "field")
+    assert world.connects == []
+
+
+def test_half_a_pair_that_a_model_wrote_into_its_arguments_does_not_end_the_run() -> None:
+    """OpenCode sends back what the model wrote there, and repairs it nowhere."""
+
+    async def talk(w: World) -> None:
+        assert (await w.say([*HELLO, calling('{"a": "\\ud83d", "\\ud83d": 1}')]))[0] == 200
+
+    run(talk)
