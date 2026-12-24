@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -14,9 +15,11 @@ from tests.unit import factories
 from tests.unit.gitutil import commit_all, git
 from tests.unit.prs import recipe
 from tests.unit.tokens import FAKE_CF_ACCOUNT, fake_cf_token
-from tryout import store
+from tryout import config, store
 from tryout.agents.fake import TOKEN_ENV
 from tryout.agents.opencode import ENDPOINT, LIMITS, MODEL
+from tryout.campaign.setup import Setup
+from tryout.schema import Manifest
 
 REPO = Path(__file__).resolve().parents[2]
 CAMPAIGN = "small"
@@ -89,3 +92,37 @@ def build(root: Path, *configs: dict[str, Any], frozen: bool = True, **changes: 
     put(root, ".gitignore", "/runs/\n")
     git(root, "init", "-q", "-b", "main")
     commit_all(root, "made up")
+
+
+def made_with(setup: Setup) -> Manifest:
+    """The manifest that a first start would write, without asking Docker."""
+    pins = {}
+    for agent in setup.agents.values():
+        d = agent.adapter.decision()
+        pins[agent.cfg.agent] = {"version": d.version, "sha256": d.artifact.sha256}
+    return factories.manifest().model_copy(
+        update={
+            "campaign": CAMPAIGN,
+            "tool_sha": config.tool_sha(),
+            "cli": pins,
+            "images": dict.fromkeys(TASKS, IMAGE),
+        }
+    )
+
+
+class Clock:
+    """A clock that moves when it is told to, and when somebody sleeps by it."""
+
+    def __init__(self, start: datetime = datetime(2026, 12, 26, 9, 0, tzinfo=UTC)) -> None:
+        self.at = start
+        self.slept: list[float] = []
+
+    def now(self) -> datetime:
+        return self.at
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.at += timedelta(seconds=seconds)
+
+    def pass_(self, **time: float) -> None:
+        self.at += timedelta(**time)

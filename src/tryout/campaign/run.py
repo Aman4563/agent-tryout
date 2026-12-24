@@ -1,0 +1,233 @@
+"""One run of a job, from its sandbox to a folder in ``runs/``.
+
+The folder is put together in staging, where ``run_once`` has cleared what the agent left of
+secrets. It moves to its place in one step, once it says how the run ended. So a run without a
+folder in ``runs/`` does not exist, and one that has a folder is whole.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from tryout import config, store
+from tryout.agents.base import RawArtifacts, prompt_text
+from tryout.campaign import clock, ending
+from tryout.campaign.journal import Journal
+from tryout.campaign.setup import Agent, Keys, Refused, Setup, Task
+from tryout.queue.db import Job
+from tryout.sandbox import allowance, leftovers
+from tryout.sandbox.container import RelaySetup
+from tryout.sandbox.workspace import populate
+from tryout.schema import Manifest, RunRecord, Usage, log_cut
+from tryout.secrets.redact import Redactor, scrub_tree
+from tryout.spike import Plan, SpikeError, run_once
+
+_SECRET_LEFT = "secret_left: "  # noqa: S105 (a reason, not a secret)
+_NEW = "new"  # where our own files wait to be looked through
+
+
+def held_a_key(run: RunRecord) -> bool:
+    """Whether what the run left held a form of a key that nothing had seen before."""
+    return (run.harness_reason or "").startswith(_SECRET_LEFT)
+
+
+def make(job: Job, setup: Setup, keys: Keys, made_with: Manifest, journal: Journal) -> RunRecord:
+    """Run the agent once for ``job`` and keep what it left, with ``run.json``. Raises ``NoRoom``,
+    before anything is started, if the run does not fit in the day's allowance."""
+    run_id = str(job.run_id)
+    folder = store.run_dir(job.campaign, run_id)
+    if folder.exists():
+        raise Refused(
+            f"There is already a folder {folder}, and the queue knows nothing of it. Nothing was "
+            "written over. Look at it, and move it away if it does not belong to this campaign."
+        )
+    task, agent = setup.tasks[job.task_id], setup.agents[job.config_id]
+    d = agent.adapter.decision()
+    facts: dict[str, Any] = {
+        "schema_version": 1,
+        "run_id": run_id,
+        "campaign": job.campaign,
+        "task_id": job.task_id,
+        "config_id": job.config_id,
+        "sample": job.sample,
+        "attempt": job.runs,
+        "isolation": "container",
+        "cli_version": d.version,
+        "cli_sha256": d.artifact.sha256,
+        "image_digest": made_with.images[job.task_id],
+        "started_at": clock.now(),
+        "synthetic": agent.adapter.synthetic,
+        "tool_sha": made_with.tool_sha,
+    }
+    staging = config.STAGING / run_id
+    with leftovers.held(run_id):
+        journal.step("agent starts", job=job)
+        try:
+            plan = _plan(run_id, task, agent, setup, keys, facts["image_digest"])
+            with _booked(plan) as use:
+                run_once(plan, use)
+        except SpikeError as error:
+            journal.step("not made", str(error), job)
+            staging.mkdir(parents=True)
+            facts |= _ours(facts, "not_run: the run could not be made, for a reason of ours")
+        else:
+            facts |= _told(staging, job, agent, setup, facts, keys, journal)
+        record = RunRecord.model_validate(facts)
+        store.write_json_atomic(staging / "run.json", record)
+        os.sync()  # what the folder holds is on the disk before the folder is in its place
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(staging, folder)
+    journal.step("kept", f"{record.exit}: {record.harness_reason or record.given_back or ''}", job)
+    return record
+
+
+def _plan(run_id: str, task: Task, agent: Agent, setup: Setup, keys: Keys, image: str) -> Plan:
+    spec, recipe, cfg = task.spec, task.recipe, agent.cfg
+    limit = setup.campaign.agent_timeout_s
+    relay = None
+    if keys.hosted is not None and cfg.limits is not None and not agent.adapter.synthetic:
+        relay = RelaySetup(keys.hosted, cfg.model, cfg.limits, limit)
+    return Plan(
+        run_id=run_id,
+        adapter=agent.adapter,
+        cfg=cfg,
+        prompt=prompt_text(spec.statement, spec.interface_names, recipe.test_cmd_human),
+        egress_mode="enforce",
+        image=image,
+        fill=lambda volume: populate(
+            volume, spec.repo, spec.base_sha, recipe.prepare, image, recipe.env
+        ),
+        ignore_globs=recipe.ignore_globs,
+        timeout_s=limit,
+        env={**recipe.env, **agent.adapter.decision().env},
+        secret_env=dict(keys.scripted) if agent.adapter.synthetic else {},
+        cred_file=None,
+        relay=relay,
+    )
+
+
+@contextmanager
+def _booked(plan: Plan) -> Iterator[allowance.Use]:
+    if plan.relay is None:
+        yield allowance.Use()  # it uses nothing of the allowance
+        return
+    try:
+        with allowance.booked(plan.run_id, plan.relay.limits) as use:
+            yield use
+    except allowance.NoRoom:
+        leftovers.forget(plan.run_id)  # nothing was started
+        raise
+
+
+def _ours(facts: dict[str, Any], reason: str) -> dict[str, Any]:
+    """What is known of a run that a fault of ours ended, or its reading."""
+    ended = clock.now()
+    return {
+        "model_id_reported": None,
+        "ended_at": ended,
+        "wall_s": (ended - facts["started_at"]).total_seconds(),
+        "exit": "harness_error",
+        "exit_code": None,
+        "harness_reason": reason,
+        "timed_out": False,
+        "usage": _usage({"relay": None, "wall_s": None}),
+    }
+
+
+def _usage(meta: dict[str, Any]) -> Usage:
+    """What a run used of which only the facts are kept: what the relay counted, if it did."""
+    relay = meta["relay"] or {}
+    counted = bool(relay) and not relay["estimated"]
+    return Usage(
+        input_tokens=relay["input_tokens"] if counted else None,
+        output_tokens=relay["output_tokens"] if counted else None,
+        cache_read_tokens=None,
+        cache_write_tokens=None,
+        cost_usd=0.0 if relay else None,
+        cost_source="free" if relay else "unknown",
+        model_ids=[],
+        duration_ms=None if meta["wall_s"] is None else round(meta["wall_s"] * 1000),
+        sources_agree=None,
+    )
+
+
+def _told(
+    staging: Path,
+    job: Job,
+    agent: Agent,
+    setup: Setup,
+    facts: dict[str, Any],
+    keys: Keys,
+    journal: Journal,
+) -> dict[str, Any]:
+    """What the run's own files say about it. The events that we read in them become a file too,
+    made of what is cleared of secrets already: cutting a text could cut a secret in half."""
+    new = staging / _NEW
+    new.mkdir()
+    try:
+        found = _read(staging, new, job, agent, setup)
+        clear = _clear(new, keys.known())
+    except Exception as error:
+        # Not the agent's fault, so the run is made again, and what there is stays for a person.
+        journal.step("not read", repr(error), job)
+        shutil.rmtree(new)
+        what = f"not_read: {type(error).__name__} while the run was read"
+        return _ours(facts, what)
+    if not clear:
+        journal.step("a key was left", "everything but run.json is deleted", job)
+        shutil.rmtree(staging)
+        staging.mkdir()
+        what = "the output held a key in a form that only reading it showed, and is deleted"
+        return _ours(facts, _SECRET_LEFT + what)
+    for path in new.iterdir():
+        os.replace(path, staging / path.name)
+    new.rmdir()
+    return {**found, "ended_at": clock.now()}
+
+
+def _read(staging: Path, new: Path, job: Job, agent: Agent, setup: Setup) -> dict[str, Any]:
+    raw = RawArtifacts.of(staging)
+    meta = json.loads((staging / "meta.json").read_text(encoding="utf-8"))
+    whole = raw.native.is_file()
+    events = list(agent.adapter.normalize(raw)) if whole else []
+    if whole:
+        lines = [event.model_dump_json().encode() + b"\n" for event in events]
+        (new / "trajectory.jsonl").write_bytes(b"".join(lines))
+    usage = agent.adapter.usage(raw) if whole else _usage(meta)
+    ended = ending.read(
+        staging, agent.adapter, agent.cfg, events,
+        pin=setup.campaign.model_pins.get(job.config_id), retried=_given_back(job),
+    )  # fmt: skip
+    return {
+        "model_id_reported": usage.model_ids[0] if usage.model_ids else None,
+        "wall_s": meta["wall_s"],
+        "exit": ended.exit,
+        "exit_code": meta["exit"],
+        "harness_reason": ended.fault,
+        "timed_out": meta["timed_out"],
+        "log_cut": log_cut(events),
+        "given_back": ended.given_back,
+        "usage": usage,
+    }
+
+
+def _given_back(job: Job) -> bool:
+    """Whether this task, agent and pass had its one free run for the provider's faults."""
+    this = (job.task_id, job.config_id, job.sample)
+    return any(
+        run.given_back is not None and (run.task_id, run.config_id, run.sample) == this
+        for run in store.list_runs(job.campaign)
+    )
+
+
+def _clear(folder: Path, known: list[bytes]) -> bool:
+    """Whether nothing in ``folder`` held a form of a key. What else looks like one is redacted."""
+    held = Redactor(known, patterns=False).redact_tree(folder)
+    _, left = scrub_tree(folder, known, keep_names=frozenset(p.name for p in folder.iterdir()))
+    return not held and not left
