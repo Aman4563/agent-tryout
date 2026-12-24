@@ -942,8 +942,13 @@ def _collect_into(
         got.final_tar = collect.tar_workspace(
             box.volume, box.image, plan.ignore_globs, staging / "final.tar"
         )
+    except collect.OutputCapped as capped:
+        # A limit that the agent ran into, and no fault of ours. There is no diff either way.
+        got.reasons.append(
+            f"workspace_too_large: the final workspace was over {capped.limit} bytes and is not "
+            "kept"
+        )
     except (collect.CollectError, OSError) as exc:
-        # The agent can make its workspace too large to collect: void, no diff.
         got.reasons.append(
             f"tree_unreadable: the final workspace could not be collected ({type(exc).__name__})"
         )

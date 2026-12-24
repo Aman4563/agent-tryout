@@ -60,8 +60,8 @@ class CollectError(RuntimeError):
 
 
 class OutputCapped(CollectError):
-    """A child's ``stream`` went over its cap of ``limit`` bytes; the first ``max_bytes`` of its
-    stdout are kept (``keep_partial``)."""
+    """A child's ``stream`` went over its cap of ``limit`` bytes. With ``keep_partial`` the first
+    ``max_bytes`` of its stdout are kept, and otherwise nothing."""
 
     def __init__(self, message: str, stream: Literal["stdout", "stderr"], limit: int) -> None:
         super().__init__(message)
@@ -120,9 +120,10 @@ def stream_to_file(
 ) -> Path:
     """Run ``argv`` and stream its stdout into ``dest``, at most ``max_bytes``, within
     ``timeout_s``. A child whose stderr passes ``_MAX_ERR_BYTES`` is stopped too. On any failure
-    the partial file is removed and CollectError raised, except that with ``keep_partial`` a
-    stream over either cap keeps what it wrote (at most ``max_bytes``) and raises OutputCapped,
-    and that a command that cannot start raises Popen's OSError or ValueError."""
+    the partial file is removed and CollectError raised, OutputCapped if it was too much stdout.
+    But with ``keep_partial`` a stream over either cap keeps what it wrote (at most ``max_bytes``)
+    and raises OutputCapped, and a command that cannot start raises Popen's OSError or
+    ValueError."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     over_cap = threading.Event()
     with open(dest, "wb") as out, tempfile.TemporaryFile() as err:
@@ -186,7 +187,10 @@ def stream_to_file(
         raise OutputCapped(message, "stderr", _MAX_ERR_BYTES)
     if reason is not None:
         dest.unlink(missing_ok=True)
-        raise CollectError(f"collecting {argv[0]} output {reason}")
+        message = f"collecting {argv[0]} output {reason}"
+        if over_cap.is_set() and not timed_out:
+            raise OutputCapped(message, "stdout", max_bytes)
+        raise CollectError(message)
     return dest
 
 

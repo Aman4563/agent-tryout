@@ -285,11 +285,12 @@ def test_rejects_tree_over_member_cap(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_stream_to_file_caps_bytes(tmp_path: Path) -> None:
     dest = tmp_path / "out.tar"
-    with pytest.raises(CollectError, match="exceeded 1000 bytes"):
+    with pytest.raises(collect.OutputCapped, match="exceeded 1000 bytes") as caught:
         collect.stream_to_file(
             ["sh", "-c", "head -c 5000 /dev/zero"], dest, max_bytes=1000, timeout_s=10
         )
     assert not dest.exists()
+    assert (caught.value.stream, caught.value.limit) == ("stdout", 1000)
 
 
 def test_stream_to_file_times_out(tmp_path: Path) -> None:

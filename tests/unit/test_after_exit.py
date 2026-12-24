@@ -223,6 +223,38 @@ def test_a_docker_call_that_stalls_or_fails_keeps_the_run(
     assert (folder / "native.ndjson").is_file() is kept
 
 
+@pytest.mark.parametrize(
+    ("which", "reason", "kept"),
+    [
+        (
+            _is_final_tar,
+            f"workspace_too_large: the final workspace was over {config.MAX_TAR_BYTES} bytes and "
+            "is not kept",
+            True,
+        ),
+        (lambda args: args[0] == "exec" and "tar" in args,
+         SESSION.replace("collect_failed", "output_capped"), False),
+    ],
+    ids=["workspace", "session"],
+)  # fmt: skip
+def test_what_the_agent_made_too_large_is_told_from_what_could_not_be_read(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch,
+    which: Callable[[list[str]], bool], reason: str, kept: bool,
+) -> None:  # fmt: skip
+    """The first is a limit that the agent ran into, the second a fault of ours."""
+
+    def stream(argv: list[str], dest: Path, *, max_bytes: int, **rest: Any) -> Path:
+        if engine.agent_ran and which(argv[1:]):
+            raise collect.OutputCapped("went over its cap", "stdout", max_bytes)
+        return engine.stream(argv, dest, max_bytes=max_bytes, **rest)
+
+    monkeypatch.setattr(collect, "stream_to_file", stream)
+    folder, meta = _run()
+    assert meta["void_reason"] == reason
+    assert (folder / "native.ndjson").is_file() is kept
+    assert not (folder / "agent.diff").exists()
+
+
 def test_everything_stalling_at_once_keeps_the_run_with_every_reason(
     engine: FakeDocker, capsys: pytest.CaptureFixture[str]
 ) -> None:
