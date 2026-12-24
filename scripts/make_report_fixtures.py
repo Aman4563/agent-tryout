@@ -175,6 +175,8 @@ put(
         configs=cfgs,
         frozen_hash="d" * 64,
         bootstrap_seed=4563,
+        engine={"processors": 0, "memory_bytes": 0},
+        campaign_file="0" * 64,
         amendments=[{"day": "2026-11-02", "reason": "made-up amendment"}],
     ),
 )

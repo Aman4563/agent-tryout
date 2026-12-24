@@ -262,7 +262,7 @@ The runs themselves are in the Release asset `runs-made-up-trial.tar.gz`. The pa
 
 | Campaign | sha256 |
 | --- | --- |
-| made-up-main | ca07187995141248cb2bce0b62e7fe983d980b113e430a8899aca45c6c5a6db5 |
+| made-up-main | fddf2e867173e3f14b08b48ac884ed6199dd90cb74d97c376ca6c313ef90e708 |
 | made-up-trial | none |
 
 ## Tasks

@@ -394,6 +394,8 @@ class Manifest(Strict):
     configs: list[AgentConfig]
     frozen_hash: str
     bootstrap_seed: int
+    engine: dict[str, int]  # the processors and the bytes of memory that Docker may use
+    campaign_file: str  # a hash of the campaign, without what only plans the time
     amendments: list[dict[str, str]]
 
 
