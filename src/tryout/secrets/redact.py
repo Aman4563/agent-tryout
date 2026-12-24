@@ -69,6 +69,9 @@ GITLEAKS_CUSTOM_RULES: dict[str, str] = {
     "anthropic-oauth": r"sk-ant-oat01-[A-Za-z0-9_-]{20,}",
     "anthropic-api": r"sk-ant-api03-[A-Za-z0-9_-]{20,}",
     "xai-key": r"xai-[A-Za-z0-9]{20,}",
+    "cloudflare-token": r"cf(?:ut|at|k|oat)_[A-Za-z0-9_-]{40,}",
+    "cloudflare-account": r"(?i)(?:dash\.cloudflare\.com|client(?:/|%2F)v4(?:/|%2F)accounts)"
+    r"(?:/|%2F)(?P<tok>[0-9a-f]{32})",
 }
 # Every pattern runs over agent-written text, so each must stay linear in it. The value a
 # pattern redacts is its ``tok`` group when it has one (Bearer's whitespace is kept).
@@ -102,6 +105,7 @@ SECRET_FIELDS: dict[str, frozenset[str]] = {
         {"access_token", "refresh_token", "id_token", "session_token", "api_key", "apiKey"}
     ),
     "opencode": frozenset({"access", "refresh", "key", "token"}),
+    "cloudflare": frozenset({"api_token"}),  # its account_id is an identifier, not a secret
 }
 _ALL_SECRET_FIELDS = frozenset().union(*SECRET_FIELDS.values())
 # Fail-safe for fields not listed yet: names ending like these (lower-cased, "-" read as "_")
