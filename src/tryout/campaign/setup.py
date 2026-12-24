@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shutil
 import subprocess
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -216,6 +217,15 @@ def _check_frozen(campaign: Campaign, slugs: list[str]) -> None:
         raise Refused(
             f"frozen task changed: {', '.join(changed)}. Earlier and later runs would have been "
             "given different tasks. Bring the files back as they were frozen."
+        )
+
+
+def check_scanner() -> None:
+    """Without it, no output is known to be free of secrets, and every run ends as our fault."""
+    if shutil.which("gitleaks") is None:
+        raise Refused(
+            "gitleaks is not installed. It looks for secrets in what every run leaves, so none is "
+            "begun without it. Install it with `brew install gitleaks`."
         )
 
 

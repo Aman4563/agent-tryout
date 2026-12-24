@@ -21,7 +21,7 @@ from tryout.campaign.grading import Trouble, grade_kept
 from tryout.campaign.journal import Journal
 from tryout.campaign.lock import alone
 from tryout.campaign.run import held_a_key, make
-from tryout.campaign.setup import Keys, Setup, load
+from tryout.campaign.setup import Keys, Setup, check_scanner, load
 from tryout.campaign.setup import keys as read_keys
 from tryout.grade.failure import not_graded
 from tryout.queue import db
@@ -99,6 +99,7 @@ def _runner(
     amend: str | None,
     say: Callable[[str], None],
 ) -> Iterator[Runner]:
+    check_scanner()
     campaign = setup.campaign
     journal = Journal(campaign.id, say, setup.lanes, keys.known())
     with alone(campaign.id):

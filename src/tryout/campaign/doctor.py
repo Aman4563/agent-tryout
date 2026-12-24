@@ -4,7 +4,6 @@ it found, whatever the others say. None asks the model anything, and none shows 
 from __future__ import annotations
 
 import secrets
-import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -14,7 +13,7 @@ from tryout.agents import opencode
 from tryout.campaign import clock, machine, manifest, words
 from tryout.campaign.lock import holder
 from tryout.campaign.loop import MARGIN
-from tryout.campaign.setup import Setup, keys, load
+from tryout.campaign.setup import Setup, check_scanner, keys, load
 from tryout.sandbox import allowance, docker, leftovers
 from tryout.sandbox.container import RELAY_URL, AgentSandbox, RelaySetup
 from tryout.sandbox.relay import HOST
@@ -90,9 +89,7 @@ def _tool() -> str:
 
 
 def _gitleaks() -> str:
-    if shutil.which("gitleaks") is None:
-        raise RuntimeError("gitleaks is not installed: `brew install gitleaks`. No run starts "
-                           "without it.")  # fmt: skip
+    check_scanner()
     return "gitleaks is there."
 
 

@@ -244,6 +244,16 @@ def test_docker_and_the_network_are_waited_for(
     assert scene.told("Docker does not answer") and scene.told("cannot be reached")
 
 
+def test_without_the_secret_scanner_nothing_is_begun(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each run would end as a fault of ours, and use up the allowance for that."""
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(Refused, match="brew install gitleaks"):
+        scene.run()
+    assert scene.plans == []
+
+
 def test_a_full_disk_waits_for_a_person(scene: Scene) -> None:
     def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
         recorded("fix")(plan, use, staging)
