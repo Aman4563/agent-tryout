@@ -849,7 +849,7 @@ def test_a_run_at_a_limit_is_counted_by_its_exit_whatever_its_ending(repo: Path)
     assert data.groups["pooled"]["fake-d"].at_limit == before == 2
     assert data.failure_modes["fake-d"]["over_limit"] == 0
     text = (repo / "report" / "README.md").read_text()
-    assert "| at a limit, by exit (in any line above) | 1 | 1 | 1 | 2 |" in text
+    assert "| of all these: had hit a limit | 1 | 1 | 1 | 2 |" in text
 
 
 @pytest.mark.skipif(
@@ -888,3 +888,124 @@ def test_a_dropped_job_does_not_leave_the_report_unfinished_for_ever(repo: Path)
     (repo / "campaigns" / "made-up-main" / "drops.jsonl").unlink()
     build(repo)
     assert "**Not final.** 31 of 32 planned runs are in." in first_screen(repo)
+
+
+def test_the_mean_says_over_how_many_tasks_it_is_taken(repo: Path) -> None:
+    for letter in "abcd":
+        shutil.rmtree(repo / MAIN / f"beta-1.fake-{letter}.s1.a1")
+    build(repo)
+    for page in ("README.md", "report/README.md"):
+        assert (
+            "averaged over the 7 of 8 tasks that have a run to count" in (repo / page).read_text()
+        )
+
+
+def test_a_run_that_never_got_a_reply_does_not_name_a_second_model(repo: Path) -> None:
+    folder = add_run(
+        repo, "alpha-1.fake-a.s1.a2", {}, attempt=2, exit="rate_limited", model_id_reported=None
+    )
+    (folder / "grading.json").unlink()
+    data = build(repo)
+    assert data.labels["fake-a"].model_id == "made-up-model-a"
+    assert data.unknown_training == ["made-up-model-b", "made-up-model-c", "made-up-model-d"]
+
+
+def test_a_result_without_a_test_run_agrees_with_nothing(repo: Path) -> None:
+    path = repo / MAIN / RUN_A / "grading.json"
+    untested = NOT_SOLVED | {"failure_mode": "over_limit", "f2p_passed": 0, "p2p_failed": None}
+    edit_json(path, lambda data: data.update(untested))
+    grader = build(repo).grader
+    assert (grader.agreeing, grader.double_graded, grader.not_tested) == (30, 31, 1)
+    assert "Agreeing: 30 of 31." in (repo / "report" / "README.md").read_text()
+    assert "| unstable | not tested |" in (repo / "report" / MAIN / f"{RUN_A}.md").read_text()
+
+
+def test_waiting_runs_of_a_dropped_task_are_told(repo: Path) -> None:
+    waits = {"verdict": "unread", "failure_mode": "unread", "review": ["odd"]}
+    path = repo / MAIN / "beta-9.fake-c.s1.a1" / "grading.json"
+    edit_json(path, lambda data: data.update(waits))
+    read = repo / MAIN / "beta-4.fake-a.s1.a1" / "grading.json"
+    edit_json(read, lambda data: data.update(NOT_SOLVED, review=[]))
+    build(repo)
+    top = first_screen(repo)
+    assert "**Not final.** 1 run of a dropped task waits for a person" in top
+    assert "runs left out: 3, solved: 0, waiting for a person: 1" in top
+    assert "fake-c: 1 of these runs passed the tests" in top and "would be 78% [" in top
+
+
+def test_every_campaign_has_its_own_line_above_its_settings(
+    built: tuple[Path, ReportData],
+) -> None:
+    text = (built[0] / "report" / "README.md").read_text()
+    for name in BOTH:
+        assert f"\n\n{name}:\n\n| What | Value |" in text
+
+
+def test_tasks_older_than_the_training_data_are_told(repo: Path) -> None:
+    path = repo / "data" / "model_cutoffs.yaml"
+    build(repo)
+    said = "The fixes of the other 4 of 8 tasks may have been public"
+    assert said in (repo / "report" / "README.md").read_text()
+    path.write_text(path.read_text().replace("2026-06", "2026-12"))
+    build(repo)
+    text = (repo / "report" / "README.md").read_text()
+    assert "the other 8 of 8 tasks may have been public" in text and "No task is newer." in text
+
+
+def test_every_waiting_run_of_a_task_counts_if_accepted(repo: Path) -> None:
+    waits = {"verdict": "unread", "failure_mode": "unread", "review": ["odd"]}
+    for name, changes in ((RUN_A, waits), ("s2", waits), ("s3", NOT_SOLVED)):
+        if name == RUN_A:
+            edit_json(repo / MAIN / RUN_A / "grading.json", lambda data: data.update(waits))
+        else:
+            add_run(
+                repo, f"alpha-1.fake-a.{name}.a1", {"review": []} | changes, sample=int(name[1])
+            )
+    row = build(repo).groups["alpha"]["fake-a"]
+    assert row.pass1 is not None and row.pass1_if_accepted is not None
+    # The other three tasks are solved; this one 0 of 3 times, and 2 of 3 if both were accepted.
+    assert (row.pass1.point, row.pass1_if_accepted.point) == (0.75, 0.9167)
+
+
+def test_a_waiting_run_at_a_limit_is_not_told_as_solved(repo: Path) -> None:
+    path = repo / MAIN / "beta-4.fake-a.s1.a1" / "run.json"
+    edit_json(path, lambda data: data.update(exit="oom"))
+    row = build(repo).groups["pooled"]["fake-a"]
+    assert (row.solved_at_limit, row.at_limit) == ({"timeout": 1}, 2)
+
+
+@pytest.mark.parametrize("text", ["x`", "`x", "a ``` b``", "``"])
+def test_backticks_at_either_end_stay_inside_the_span(text: str) -> None:
+    inline = MarkdownIt("gfm-like", {"linkify": False}).parse(md.code(text))[1].children or []
+    assert [(child.type, child.content) for child in inline] == [("code_inline", text)]
+
+
+def test_tokens_that_nobody_counted_are_not_zero(repo: Path) -> None:
+    path = repo / MAIN / RUN_A / "run.json"
+    names = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+    edit_json(path, lambda data: data["usage"].update(dict.fromkeys(names)))  # type: ignore[attr-defined]
+    build(repo)
+    page = (repo / "report" / MAIN / f"{RUN_A}.md").read_text()
+    for name in names:
+        shown = name.removesuffix("_tokens").replace("_", " ")
+        assert f"| {shown} tokens | not measured |" in page
+
+
+def test_a_trials_dropped_jobs_are_not_the_headlines(repo: Path) -> None:
+    folder = repo / "campaigns" / "made-up-trial"
+    folder.mkdir()
+    line = json.loads((repo / "campaigns" / "made-up-main" / "drops.jsonl").read_text())
+    line |= {"job_id": "another", "task_id": "alpha-1", "config_id": "fake-a"}
+    (folder / "drops.jsonl").write_text(json.dumps(line) + "\n")
+    assert build(repo).groups["pooled"]["fake-a"].dropped_runs == 0
+
+
+def test_the_api_equivalent_counts_every_run_of_a_task(repo: Path) -> None:
+    folder = repo / MAIN / "alpha-2.fake-c.s2.a1"
+    shutil.copytree(repo / MAIN / "alpha-2.fake-c.s1.a1", folder)
+    for name in ("run.json", "grading.json"):
+        edit_json(folder / name, lambda data: data.update(run_id=folder.name))
+    edit_json(folder / "run.json", lambda data: data.update(sample=2))
+    row = build(repo).groups["alpha"]["fake-c"]
+    # Five runs at 0.14 USD each, four of them solved.
+    assert row.api_equivalent_per_resolved == 0.175

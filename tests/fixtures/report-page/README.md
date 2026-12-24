@@ -129,7 +129,7 @@ Set aside: some tests of beta-2 ask for more than the issue tells, so they do no
 | over a size limit | 0 | 0 | 0 | 1 |
 | harness error (not counted) | 0 | 0 | 1 | 0 |
 | rate limited (not counted) | 0 | 0 | 0 | 0 |
-| at a limit, by exit (in any line above) | 1 | 1 | 1 | 2 |
+| of all these: had hit a limit | 1 | 1 | 1 | 2 |
 
 ## Process
 
@@ -154,6 +154,8 @@ Medians over runs; a `share` is the part of the runs. Each is taken over the run
 Every result is tested twice, and a third time if the two disagree. Agreeing: 31 of 32. Unstable: 1.
 
 ## Only tasks newer than the training data of `made-up-model-a`
+
+The fixes of the other 4 of 8 tasks may have been public before its training data ended, so it may have seen them.
 
 | Config | pass@1 [95%] | Tasks | Runs | Runs solved | Runs not solved | Runs waiting for a person | Unstable runs | Cost per solved run [95%] | Median time | Agent | Model | CLI | Effort | Run dates |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -231,6 +233,7 @@ made-up-main:
 | fake-d: most spent | not set |
 
 The runs themselves are in the Release asset `runs-made-up-main.tar.gz`. The page of a task has its base commit, the page of a run its image and tokens.
+
 made-up-trial:
 
 | What | Value |

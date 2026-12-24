@@ -1289,7 +1289,8 @@
   "grader": {
     "agreeing": 31,
     "double_graded": 32,
-    "unstable": 1
+    "unstable": 1,
+    "not_tested": 0
   },
   "excluded": {
     "campaigns": [

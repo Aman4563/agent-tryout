@@ -100,6 +100,7 @@ class Agreement(_Model):
     agreeing: int
     double_graded: int
     unstable: int
+    not_tested: int  # no change could be collected
 
 
 class Dropped(_Model):

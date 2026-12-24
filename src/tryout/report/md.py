@@ -255,7 +255,7 @@ def _notes(rows: dict[str, Row], costs: bool = True) -> str:
 def _not_final(data: ReportData) -> str:
     """Can a number still change: does a run wait for a person, or is one still to come?"""
     rows = data.groups["pooled"].values()
-    waiting = any(row.unread for row in rows)
+    waiting = any(row.unread for row in (data.with_dropped or data.groups["pooled"]).values())
     to_come = any(row.runs + row.dropped_runs < row.planned_runs for row in rows)
     return " (not final)" if waiting or to_come else ""
 
@@ -271,6 +271,10 @@ def _headline(data: ReportData) -> str:
     if waiting:
         verb = "run waits" if waiting == 1 else "runs wait"
         said.append(f"{waiting} {verb} for a person to read the change")
+    left = sum(row.unread for row in data.with_dropped.values()) - waiting
+    if data.with_dropped and left:
+        verb = "run of a dropped task waits" if left == 1 else "runs of dropped tasks wait"
+        said.append(f"{left} {verb} for a person")
     if runs < planned:
         times = f", as each task is to be run {data.planned_passes} times"
         said.append(
@@ -314,6 +318,14 @@ def _headline(data: ReportData) -> str:
             f"\nDropped from the test: {which}. The headline leaves such a task out; the column "
             "beside it counts its runs as they were graded.\n"
         )
+        for config_id, row in data.with_dropped.items():
+            if row.unread > rows[config_id].unread:
+                wait = row.unread - rows[config_id].unread
+                text += (
+                    f"\n{config_id}: {wait} of these runs passed the tests and wait for a person. "
+                    "If all were accepted, that column would be "
+                    f"{_rate(row.pass1_if_accepted)}.\n"
+                )
     if data.paired:
         text += (
             "\nRows are in name order, not ranked. What can be said between two is under "
@@ -466,6 +478,10 @@ def _reading_aid(data: ReportData) -> str:
     )
     trial = "" if data.headline else "**Trial runs, not a result to quote.**\n\n"
     over = "1 task" if tasks == 1 else f"{tasks} tasks"
+    have = sorted({row.n_tasks for row in data.groups["pooled"].values()})
+    if have and have[0] < tasks:
+        some = str(have[0]) if len(have) == 1 else f"{have[0]} to {have[-1]}"
+        over = f"the {some} of {tasks} tasks that have a run to count"
     return (
         f"{trial}pass@1 is {_PASS1}: each task's share of solved runs, averaged over {over}, "
         f"{where}. In brackets is the 95% interval: with this few tasks, the rate on others like "
@@ -475,7 +491,7 @@ def _reading_aid(data: ReportData) -> str:
 
 def _repeat(source: Source) -> str:
     """What the runs were made with, as their own records and the campaign say it."""
-    text = "\n## To repeat the test\n\n"
+    text = "\n## To repeat the test\n"
     for campaign in source.campaigns:
         runs = [i.run for i in source.items if i.run.campaign == campaign.id]
         rows = [
@@ -505,7 +521,7 @@ def _repeat(source: Source) -> str:
                     "not set" if cfg.max_budget_usd is None else usd(cfg.max_budget_usd),
                 ],
             ]
-        text += f"{campaign.id}:\n\n{table(['What', 'Value'], rows)}\n"
+        text += f"\n{campaign.id}:\n\n{table(['What', 'Value'], rows)}\n"
         text += (
             f"The runs themselves are in the Release asset `runs-{campaign.id}.tar.gz`. The page "
             "of a task has its base commit, the page of a run its image and tokens.\n"
@@ -562,7 +578,7 @@ def _index(source: Source, data: ReportData, out: Path, command: str, pages: lis
         ]
         + [
             [
-                "at a limit, by exit (in any line above)",
+                "of all these: had hit a limit",
                 *(str(row.at_limit) for row in data.groups["pooled"].values()),
             ]
         ],
@@ -585,13 +601,22 @@ def _index(source: Source, data: ReportData, out: Path, command: str, pages: lis
     g = data.grader
     text += (
         "\n## Grader\n\nEvery result is tested twice, and a third time if the two disagree. "
-        f"Agreeing: {g.agreeing} of {g.double_graded}. Unstable: {g.unstable}.\n"
+        f"Agreeing: {g.agreeing} of {g.double_graded}. Unstable: {g.unstable}."
+        + (f" Not tested, as no change could be collected: {g.not_tested}." if g.not_tested else "")
+        + "\n"
     )
     for model, rows in data.fresh.items():
-        text += (
-            f"\n## Only tasks newer than the training data of {code(model)}\n\n"
-            f"{leaderboard(data, rows)}"
+        newer, among = (
+            max(row.n_tasks + len(row.no_usable_runs) for row in some.values())
+            for some in (rows, data.groups["pooled"])
         )
+        text += f"\n## Only tasks newer than the training data of {code(model)}\n\n"
+        if newer < among:
+            text += (
+                f"The fixes of the other {among - newer} of {among} tasks may have been public "
+                "before its training data ended, so it may have seen them.\n\n"
+            )
+        text += leaderboard(data, rows) if newer else "No task is newer.\n"
     if data.unknown_training:
         text += (
             "\n## Training data\n\nThe end of the training data is not known here for "
@@ -776,7 +801,7 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
                 "not tested" if failed is None else f"{grading.f2p_passed} of {grading.f2p_total}",
             ],
             ["kept tests failing", "not tested" if failed is None else str(len(failed))],
-            ["unstable", "yes" if grading.unstable else "no"],
+            ["unstable", "not tested" if failed is None else "yes" if grading.unstable else "no"],
             ["gates", "; ".join(code(f"{g.gate}: {g.evidence}") for g in grading.gates) or "none"],
             ["why a person should look", "; ".join(code(r) for r in grading.review) or "-"],
             *facts,

@@ -196,7 +196,7 @@ def _dropped_tasks(task_ids: set[str]) -> dict[str, str]:
         if (store.task_dir(task_id) / "validation.json").is_file():
             v = store.read_validation(task_id)
             if v.status == "dropped":
-                dropped.setdefault(task_id, v.drop_reason or "dropped")
+                dropped.setdefault(task_id, v.drop_detail or v.drop_reason or "dropped")
     return {t: reason for t, reason in sorted(dropped.items()) if t in task_ids}
 
 
@@ -227,6 +227,11 @@ def _must_pass_set_aside(item: Item, tasks: set[str]) -> Item:
 def _countable(item: Item) -> bool:
     """Has this run a grading, or is it one that never gets one?"""
     return item.grading is not None or item.run.exit in NOT_GRADED
+
+
+def _counts(item: Item) -> bool:
+    """Is it one of the agent's own runs, which the tables count?"""
+    return tally([item.graded]).runs == 1
 
 
 def _row(
@@ -361,19 +366,21 @@ def _with_runs(reason: str, items: list[Item]) -> str:
     """Why something is left out, with what the reader does not get to see because of it."""
     if not items:
         return reason
-    solved = tally([i.graded for i in items if _countable(i)]).solved
-    text = f"{reason}; runs left out: {len(items)}, solved: {solved}"
+    counts = tally([i.graded for i in items if _countable(i)])
+    text = f"{reason}; runs left out: {len(items)}, solved: {counts.solved}"
+    text += f", waiting for a person: {counts.unread}" if counts.unread else ""
     ungraded = sum(not _countable(i) for i in items)
     return text + (f", never graded: {ungraded}" if ungraded else "")
 
 
 def _label(cfg: AgentConfig, items: list[Item]) -> Label:
     runs = [i.run for i in items]
+    asked = [i.run for i in items if _counts(i)] or runs
     days = sorted(r.started_at.date() for r in runs)
     return Label(
         agent=cfg.agent,
         cli_version=", ".join(sorted({r.cli_version for r in runs})) or "not run",
-        model_id=", ".join(sorted({md.model_of(r, cfg) for r in runs})) or cfg.model,
+        model_id=", ".join(sorted({md.model_of(r, cfg) for r in asked})) or cfg.model,
         effort=cfg.effort,
         first_run_date=days[0] if days else None,
         last_run_date=days[-1] if days else None,
@@ -504,8 +511,11 @@ def _data(source: Source) -> ReportData:
             md.model_of(i.run, source.configs[c])
             for c in configs
             for i in items[c]
-            if not any((i.run.model_id_reported or "").startswith(cut.match) for cut in cutoffs)
-            or i.run.model_id_reported is None
+            if _counts(i)
+            and (
+                not any((i.run.model_id_reported or "").startswith(cut.match) for cut in cutoffs)
+                or i.run.model_id_reported is None
+            )
         }
     )
 
@@ -543,7 +553,13 @@ def _data(source: Source) -> ReportData:
         jobs=jobs,
         amendments=[a for c in source.campaigns for a in manifests[c.id][1]],
     )
-    total = sum(r.runs for r in rows.values())
+    # A change too large to collect was never tested, so no two test runs agree on it.
+    tested = sum(
+        _counts(i) and i.grading is not None and i.grading.p2p_failed is not None
+        for c in configs
+        for i in items[c]
+    )
+    untested = sum(r.runs for r in rows.values()) - tested
     unstable = sum(r.unstable for r in rows.values())
     return ReportData(
         campaigns=[c.id for c in source.campaigns],
@@ -563,7 +579,12 @@ def _data(source: Source) -> ReportData:
         unknown_training=unknown_training,
         failure_modes=modes,
         process={c: _process(items[c]) for c in configs},
-        grader=Agreement(agreeing=total - unstable, double_graded=total, unstable=unstable),
+        grader=Agreement(
+            agreeing=tested - unstable,
+            double_graded=tested,
+            unstable=unstable,
+            not_tested=untested,
+        ),
         excluded=excluded,
         spot_check={c.id: _spot_check(c.id) for c in counted},
     )
