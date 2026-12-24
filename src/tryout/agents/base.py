@@ -109,6 +109,7 @@ class RawArtifacts:
     session_tar: Path | None
     exports: dict[str, Path]
     relay: Path | None = None  # the log of the run's relay, which the agent cannot write to
+    wall_s: float | None = None  # how long the run took, by the harness's own clock
 
     @classmethod
     def of(cls, run: Path) -> RawArtifacts:
@@ -116,13 +117,32 @@ class RawArtifacts:
         exports = {path.stem: path for path in sorted((run / "exports").glob("*.out"))}
         relay = run / "relay.jsonl"
         kept = relay if relay.is_file() else None
-        return cls(run / "native.ndjson", run / "stderr.log", None, exports, kept)
+        wall = _wall_s(run / "meta.json")
+        return cls(run / "native.ndjson", run / "stderr.log", None, exports, kept, wall)
+
+
+def _wall_s(meta: Path) -> float | None:
+    try:
+        wall = json.loads(meta.read_text(encoding="utf-8"))["wall_s"]
+    except (OSError, ValueError, LookupError, TypeError, RecursionError):
+        return None
+    return float(wall) if type(wall) in (int, float) and 0 <= wall < 1e9 else None
 
 
 @dataclass(frozen=True)
 class ExitClass:
-    kind: Literal["ok", "rate_limited", "auth_failed", "out_of_budget", "error"]
+    kind: Literal[
+        "ok",
+        "rate_limited",
+        "auth_failed",
+        "out_of_budget",
+        "provider_failed",  # the provider did not answer, and the agent got no further
+        "relay_failed",  # our own fault
+        "request_rejected",  # the provider took the last request for a wrong one; see ``reason``
+        "error",
+    ]
     reset_at: datetime | None
+    reason: str = ""
 
 
 class AgentAdapter(Protocol):

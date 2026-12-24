@@ -277,7 +277,65 @@ def test_an_error_of_the_session_counts_and_one_of_a_subagent_does_not(tmp_path:
 def test_without_the_relays_log_nothing_is_a_refusal(tmp_path: Path) -> None:
     folder = shutil.copytree(FIXTURES / "allowance", tmp_path / "run")
     (folder / "relay.jsonl").unlink()
-    assert ADAPTER.classify_exit(RawArtifacts.of(folder), 1) == ExitClass("error", None)
+    assert ADAPTER.classify_exit(RawArtifacts.of(folder), 1) == ExitClass("relay_failed", None)
+
+
+def relayed(folder: Path, *entries: dict[str, Any], end: bool = True) -> RawArtifacts:
+    """The run of ``fix`` with a relay log that says this."""
+    run = copied("fix", folder)
+    lines = [{"ts": "2026-12-24T10:00:00+00:00", "tries": 1, **entry} for entry in entries]
+    if end:
+        lines.append({"event": "end", "logged": len(entries), "unlogged": 0})
+    (run / "relay.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    return RawArtifacts.of(run)
+
+
+ANSWERED = {"outcome": "answered"}
+FAILED = {"outcome": "failed", "reason": "provider-error", "upstream_status": 500}
+NO_CONNECTION = {"outcome": "failed", "reason": "no-connection"}
+INTERNAL = {"outcome": "failed", "reason": "internal-error"}
+TOO_LONG = {"outcome": "rejected", "reason": "", "upstream_status": 413}
+FILTERED = {"outcome": "rejected", "reason": "filter", "upstream_status": 403}
+WRONG = {"outcome": "rejected", "reason": "", "upstream_status": 400}
+STOPPED = {"outcome": "stopped"}
+GONE = {"outcome": "refused", "reason": "agent-gone", "tries": 0}
+USED_UP = {"outcome": "budget", "tries": 0}
+
+
+@pytest.mark.parametrize(
+    ("entries", "kind", "reason"),
+    [
+        ([ANSWERED, FAILED], "provider_failed", ""),
+        ([ANSWERED, NO_CONNECTION], "provider_failed", ""),
+        ([FAILED, STOPPED], "provider_failed", ""),
+        ([FAILED, GONE], "provider_failed", ""),
+        ([FAILED, ANSWERED], None, ""),
+        ([FAILED, {"outcome": "cut"}], "out_of_budget", ""),
+        ([FAILED, USED_UP], "out_of_budget", ""),
+        ([INTERNAL, ANSWERED], "relay_failed", ""),
+        ([INTERNAL, USED_UP], "relay_failed", ""),
+        ([ANSWERED, TOO_LONG], "request_rejected", "too-long"),
+        ([ANSWERED, FILTERED], "request_rejected", "filter"),
+        ([ANSWERED, WRONG, STOPPED], "request_rejected", "wrong-request"),
+        ([WRONG, ANSWERED], None, ""),
+        ([ANSWERED, STOPPED], None, ""),
+        ([], None, ""),
+    ],
+)
+def test_the_relays_log_tells_whose_fault_it_was(
+    tmp_path: Path, entries: list[dict[str, Any]], kind: str | None, reason: str
+) -> None:
+    whole = relayed(tmp_path, *entries)
+    for code in (0, 1, None):
+        found = ADAPTER.classify_exit(whole, code)
+        left = "ok" if code == 0 else "error"  # nothing the relay saw ended it
+        assert (found.kind, found.reason) == (kind or left, reason)
+
+
+def test_a_relay_that_did_not_get_to_its_last_line_is_our_fault(tmp_path: Path) -> None:
+    whole = relayed(tmp_path, ANSWERED, USED_UP, end=False)
+    for code in (0, 1):
+        assert ADAPTER.classify_exit(whole, code) == ExitClass("relay_failed", None)
 
 
 def test_when_the_provider_takes_requests_again() -> None:
@@ -320,7 +378,26 @@ def test_usage_is_the_providers_count(tmp_path: Path) -> None:
     assert usage.input_tokens == sum(entry["input_tokens"] for entry in counted)
     assert usage.output_tokens == sum(entry["output_tokens"] for entry in counted)
     assert (usage.cache_read_tokens, usage.cache_write_tokens) == (0, None)
-    assert usage.duration_ms == round(events("every-tool")[-1].t * 1000)
+    assert usage.duration_ms == 14610
+
+
+@pytest.mark.parametrize("name", ["out-of-time", "subagent-out-of-time", "held-out-of-time"])
+def test_the_duration_is_the_runs_own_clock(name: str) -> None:
+    wall = json.loads((FIXTURES / name / "meta.json").read_text())["wall_s"]
+    assert wall > 40 and ADAPTER.usage(raw(name)).duration_ms == round(wall * 1000)
+
+
+@pytest.mark.parametrize(
+    "meta", [None, "", "[]", "{}", '{"wall_s": null}', '{"wall_s": "40"}', '{"wall_s": true}',
+             '{"wall_s": -1}', '{"wall_s": NaN}', '{"wall_s": 1e999}'],
+)  # fmt: skip
+def test_without_the_runs_clock_the_duration_is_not_known(tmp_path: Path, meta: str | None) -> None:
+    folder = copied("fix", tmp_path)
+    if meta is None:
+        (folder / "meta.json").unlink()
+    else:
+        (folder / "meta.json").write_text(meta)
+    assert ADAPTER.usage(RawArtifacts.of(folder)).duration_ms is None
 
 
 def test_a_request_that_was_not_counted_leaves_the_usage_unknown() -> None:
@@ -328,13 +405,23 @@ def test_a_request_that_was_not_counted_leaves_the_usage_unknown() -> None:
     assert (usage.input_tokens, usage.output_tokens, usage.cache_read_tokens) == (None,) * 3
 
 
-def test_without_the_relays_log_opencodes_own_sum_stands_alone() -> None:
-    whole = raw("fix")
-    usage = ADAPTER.usage(RawArtifacts(whole.native, whole.stderr, None, whole.exports))
-    assert (usage.input_tokens, usage.output_tokens) == (
-        ADAPTER.usage(whole).input_tokens, ADAPTER.usage(whole).output_tokens
-    )  # fmt: skip
-    assert (usage.sources_agree, usage.cache_read_tokens) == (None, None)
+def tokens(whole: RawArtifacts) -> tuple[int | None, ...]:
+    usage = ADAPTER.usage(whole)
+    return usage.input_tokens, usage.output_tokens, usage.cache_read_tokens, usage.sources_agree
+
+
+def test_without_the_relays_log_the_tokens_are_not_known() -> None:
+    """OpenCode's own sum can be short of a reply, and the agent can write it."""
+    assert tokens(replace(raw("fix"), relay=None)) == (None,) * 4
+
+
+@pytest.mark.parametrize("cut", ["no end line", "a damaged line"])
+def test_a_relay_log_that_is_not_whole_leaves_the_tokens_unknown(tmp_path: Path, cut: str) -> None:
+    folder = copied("fix", tmp_path)
+    lines = (folder / "relay.jsonl").read_text().splitlines(keepends=True)
+    lines = lines[:-1] if cut == "no end line" else ["{\n", *lines]
+    (folder / "relay.jsonl").write_text("".join(lines))
+    assert tokens(RawArtifacts.of(folder)) == (None,) * 4
 
 
 def test_cached_tokens_and_reasoning_are_part_of_the_sum(tmp_path: Path) -> None:
@@ -406,7 +493,9 @@ def damaged(name: str, change: Callable[[Any], Any], folder: Path) -> RawArtifac
     (folder / "native.ndjson").write_text("\n".join(lines))
     exported = "\n".join(json.dumps(change(session)) for session in sessions(whole))
     (folder / "0.out").write_text(exported)
-    return RawArtifacts(folder / "native.ndjson", folder / "err", None, {"0": folder / "0.out"})
+    return RawArtifacts(
+        folder / "native.ndjson", folder / "err", None, {"0": folder / "0.out"}, whole.relay
+    )
 
 
 JSON = st.recursive(
@@ -441,7 +530,8 @@ def test_a_damaged_log_is_read_as_far_as_it_goes(
     assert times == sorted(times) and times[:1] in ([], [0.0])
     assert all(Event.model_validate_json(event.model_dump_json()) == event for event in told)
     ADAPTER.usage(whole)
-    assert ADAPTER.classify_exit(whole, 1) == ExitClass("error", None)
+    # The relay tells how it ended, whatever the agent's log says.
+    assert ADAPTER.classify_exit(whole, 1) == ADAPTER.classify_exit(raw(name), 1)
 
 
 def line(number: int, **state: Any) -> bytes:

@@ -55,6 +55,13 @@ def _again(entry: RelayEntry) -> datetime | None:
     return None if entry.retry_after_s is None else over + timedelta(seconds=entry.retry_after_s)
 
 
+def _why(entry: RelayEntry) -> str:
+    """Why the provider took a request for a wrong one, in fixed words."""
+    if entry.upstream_status == 413:
+        return "too-long"
+    return entry.reason or "wrong-request"
+
+
 def _agree(one: tuple[int, int], other: tuple[int, int]) -> bool:
     return all(abs(a - b) <= max(a, b) / 100 for a, b in zip(one, other, strict=True))
 
@@ -136,35 +143,43 @@ class OpenCodeAdapter(AdapterBase):
         yield from read_log(raw).events
 
     def usage(self, raw: RawArtifacts) -> Usage:
-        """The relay has the provider's own counts. OpenCode adds up what it was told, which is
-        the second source. A request that the provider did not count leaves the sum unknown."""
+        """The tokens are the provider's own counts, as the relay has them. OpenCode adds up what
+        it was told, which only serves to check them: the agent can write it. A relay log that is
+        not whole, or a request that the provider did not count, leaves the sum unknown."""
         log, relay = read_log(raw), _relay_log(raw)
         counted = relay.used if relay.whole and not relay.estimated else None
-        used = counted if relay.whole else log.used
         cached = [entry.cached_tokens for entry in relay.entries if entry.counts == "provider"]
         told = [count for count in cached if count is not None]
-        lasted = round(log.events[-1].t * 1000) if log.events else 0
         return Usage(
-            input_tokens=used[0] if used else None,
-            output_tokens=used[1] if used else None,
+            input_tokens=counted[0] if counted else None,
+            output_tokens=counted[1] if counted else None,
             cache_read_tokens=sum(told) if counted and len(told) == len(cached) else None,
             cache_write_tokens=None,  # the provider has no such count
             cost_usd=0.0,
             cost_source="free",
             model_ids=log.models,
-            duration_ms=lasted or None,
+            duration_ms=None if raw.wall_s is None else round(raw.wall_s * 1000),
             sources_agree=_agree(counted, log.used) if counted and log.used else None,
         )
 
     def classify_exit(self, raw: RawArtifacts, exit_code: int | None) -> ExitClass:
-        """What ended the run. That the provider refused is taken from the relay's records alone:
-        the agent can write into its own log, and what it says can sound like a refusal."""
+        """What ended the run. Whose fault it was is taken from the relay's records alone: the
+        agent can write into its own log, and what it says can sound like a refusal."""
         relay = _relay_log(raw)
-        if relay.ended is None:
-            failed = exit_code != 0 or read_log(raw).failed
-            return ExitClass("error" if failed else "ok", None)
-        if relay.ended_by == "budget":
-            return ExitClass("out_of_budget", None)
-        if relay.ended_by == "key":
-            return ExitClass("auth_failed", None)
-        return ExitClass("rate_limited", _again(relay.ended))
+        # Our own fault comes first: it may be behind any other that the log shows.
+        if not relay.whole or any(entry.reason == "internal-error" for entry in relay.entries):
+            return ExitClass("relay_failed", None)
+        if relay.ended is not None:
+            if relay.ended_by == "budget":
+                return ExitClass("out_of_budget", None)
+            if relay.ended_by == "key":
+                return ExitClass("auth_failed", None)
+            return ExitClass("rate_limited", _again(relay.ended))
+        # The last request that went to the provider and was not cut off by the relay's own stop.
+        asked = [entry for entry in relay.entries if entry.tries and entry.outcome != "stopped"]
+        if asked and asked[-1].outcome == "failed":
+            return ExitClass("provider_failed", None)
+        if asked and asked[-1].outcome == "rejected":
+            return ExitClass("request_rejected", None, _why(asked[-1]))
+        failed = exit_code != 0 or read_log(raw).failed
+        return ExitClass("error" if failed else "ok", None)
