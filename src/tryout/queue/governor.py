@@ -1,0 +1,130 @@
+"""What follows from the end of a run: keep it, try it again, wait, or stop.
+
+The governor only decides. Whoever runs the jobs carries the actions out on the queue. It counts
+harness errors in memory, so the count starts afresh when the runner does.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+import yaml
+from pydantic import Field
+
+from tryout import config
+from tryout.agents.base import ExitClass
+from tryout.schema import RunRecord, Strict
+
+
+class Limits(Strict):
+    max_containers: int = Field(default=3, ge=1)
+    disk_floor_gb: float = Field(default=20, ge=0)
+    default_pause_minutes: float = Field(default=30, gt=0)
+    max_pause_hours: float = Field(default=24, gt=0)  # then the limit is tried again
+    max_harness_errors: int = Field(default=3, ge=1)
+    max_attempts: int = Field(default=3, ge=1)
+    max_runs: int = Field(default=10, ge=1)  # also those that were given back
+
+
+def load_limits() -> Limits:
+    """``limits.yaml`` at the root of the repository."""
+    text = (config.REPO_ROOT / "limits.yaml").read_text(encoding="utf-8")
+    return Limits.model_validate(yaml.safe_load(text))
+
+
+@dataclass(frozen=True)
+class Done:
+    """The run stands, whatever it shows."""
+
+    reason: str | None = None  # the limit that ended it, in words
+
+
+@dataclass(frozen=True)
+class Retry:
+    count_attempt: bool = True
+
+
+@dataclass(frozen=True)
+class PauseLane:
+    until: datetime
+
+
+@dataclass(frozen=True)
+class HaltLane:
+    reason: str
+
+
+@dataclass(frozen=True)
+class HaltAll:
+    reason: str
+
+
+Action = Done | Retry | PauseLane | HaltLane | HaltAll
+
+
+_LIMITS_RUN_INTO = {
+    "timeout": "the run used up its time",
+    "oom": "the run used up its memory",
+    "out_of_budget": "the run used up its token budget",
+    "over_limit": "too much output, or a change or workspace over the size limits",
+}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+class Governor:
+    def __init__(
+        self,
+        lanes: Mapping[str, str],
+        limits: Limits | None = None,
+        clock: Callable[[], datetime] = _now,
+    ) -> None:
+        """``lanes`` names the lane of each config id, as ``enqueue`` was told."""
+        self._lanes = dict(lanes)
+        self._limits = limits or Limits()
+        self._clock = clock
+        self._errors: dict[str, int] = {}  # harness errors in a row, by lane
+
+    def decide(
+        self, run: RunRecord, exit_class: ExitClass, scan_findings: int, disk_free_gb: float
+    ) -> list[Action]:
+        """Secrets that survived redaction stop everything, and the run is left as it is. A full
+        disk stops everything too, but the run is settled first like any other."""
+        if scan_findings > 0:
+            return [HaltAll("redaction failure")]
+        actions = self._settle(run, exit_class)
+        if disk_free_gb < self._limits.disk_floor_gb:
+            actions.append(HaltAll("disk"))
+        return actions
+
+    def _settle(self, run: RunRecord, exit_class: ExitClass) -> list[Action]:
+        lane = self._lanes[run.config_id]
+        ends = (run.exit, exit_class.kind)
+        errors = self._errors.pop(lane, 0)
+        # Before what the output reads like: a spent budget can read like a rate limit.
+        if run.exit in _LIMITS_RUN_INTO:
+            return [Done(_LIMITS_RUN_INTO[run.exit])]
+        if "auth_failed" in ends:
+            return [HaltLane("401: owner sign-in needed"), Retry(count_attempt=False)]
+        if "rate_limited" in ends:
+            return [PauseLane(self._until(exit_class.reset_at)), Retry(count_attempt=False)]
+        # Only our own faults end so, never a limit of the agent's: free, within ``max_runs``.
+        if run.exit == "harness_error":
+            errors += 1
+            if errors >= self._limits.max_harness_errors:
+                stop = HaltLane(f"{errors} harness errors in a row")
+                return [Retry(count_attempt=False), stop]
+            self._errors[lane] = errors
+            return [Retry(count_attempt=False)]
+        # A crash is the agent's result.
+        return [Done()]
+
+    def _until(self, reset_at: datetime | None) -> datetime:
+        now = self._clock()
+        if reset_at is not None and reset_at.tzinfo is not None and reset_at > now:
+            return min(reset_at, now + timedelta(hours=self._limits.max_pause_hours))
+        return now + timedelta(minutes=self._limits.default_pause_minutes)
