@@ -105,10 +105,11 @@ def test_a_run_that_never_started_gives_everything_back() -> None:
     assert left() == 10_000
 
 
-def test_a_run_whose_use_is_not_known_keeps_its_booking() -> None:
-    with pytest.raises(OSError), allowance.booked("a", SMALL) as use:
+@pytest.mark.parametrize("how", [OSError, KeyboardInterrupt])
+def test_a_run_whose_use_is_not_known_keeps_its_booking(how: type[BaseException]) -> None:
+    with pytest.raises(how), allowance.booked("a", SMALL) as use:
         use.unknown()
-        raise OSError("the relay is gone")
+        raise how("the relay is gone")
     assert left() == pytest.approx(10_000 - 4_998.6)
 
 

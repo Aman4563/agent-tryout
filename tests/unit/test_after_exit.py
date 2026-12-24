@@ -734,3 +734,22 @@ def test_no_other_model_is_booked_at_the_price_of_this_one(relayed: FakeDocker) 
             model="@cf/meta/llama-3.3-70b-instruct-fp8-fast",
         )  # fmt: skip
     assert _left() == 10_000 and relayed.calls == []
+
+
+@pytest.mark.parametrize("call", [_is_kill, _is_final_tar], ids=["at once", "while collecting"])
+def test_ctrl_c_once_the_agent_has_started_keeps_the_booking(
+    relayed: FakeDocker, call: Callable[[list[str]], bool]
+) -> None:
+    """What the agent used is not known until its relay's log is read."""
+    pressed: list[list[str]] = []
+
+    def once(args: list[str]) -> bool:
+        if call(args) and not pressed:
+            pressed.append(args)
+            return True
+        return False
+
+    relayed.interrupts = once
+    with pytest.raises(KeyboardInterrupt):
+        _run_relayed()
+    assert _left() == 10_000 - 4_999

@@ -95,6 +95,7 @@ def test_the_agent_gets_its_answer_and_nothing_of_the_key(
     status, body = json.loads(in_agent(box, "print(json.dumps(ask()))"))
     assert status == 200 and "Good" in body and body.endswith("data: [DONE]\n\n")
 
+    assert docker.run(["exec", box.relay_name, "id", "-u"]).stdout.strip() == b"65534"
     (asked,) = model.requests()
     account, token = CREDENTIAL.account_id, CREDENTIAL.api_token
     assert asked["line"] == f"POST /client/v4/accounts/{account}/ai/v1/chat/completions HTTP/1.1"

@@ -265,3 +265,16 @@ def test_the_relay_never_runs_as_root(monkeypatch: pytest.MonkeyPatch) -> None:
     users = [line.split()[1] for line in dockerfile.read_text().splitlines()
              if line.startswith("USER ")]  # fmt: skip
     assert users[-1:] == ["65534:65534"]
+
+
+def test_the_relay_starts_with_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = Calls(monkeypatch)
+    replace(_box(), relay=SETUP).start()
+    _, relay, _ = calls.one("run", "relay-unit-1")
+    given = {option: relay[relay.index(option) + 1] for option in
+             ("--memory", "--cpus", "--pids-limit", "--cap-drop", "--security-opt")}  # fmt: skip
+    assert given == {
+        "--memory": "256m", "--cpus": "0.5", "--pids-limit": "128", "--cap-drop": "ALL",
+        "--security-opt": "no-new-privileges",
+    }  # fmt: skip
+    assert "--read-only" in relay and "--cap-add" not in relay

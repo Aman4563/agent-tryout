@@ -1466,3 +1466,81 @@ def test_how_long_it_lasts_comes_from_the_environment(monkeypatch: pytest.Monkey
     monkeypatch.delenv("TRYOUT_RELAY_LASTS_S")
     with pytest.raises(SystemExit):
         relay.lasts_from_environment()
+
+
+# --- Rules that no other test holds ---
+
+
+def stopped_by_the_relay(line: str) -> None:
+    """A reply of one line that is stopped, and of which the agent sees nothing."""
+    answers: list[bytes] = []
+
+    async def talk(w: World) -> None:
+        answers.append(await w.send(post(ask())))
+
+    world = run(talk, [{"raw": f'data: {{"choices": []}}\n\n{line}\n\ndata: [DONE]\n\n'}])
+    assert world.lines()[0].outcome == "withheld", line
+    holds_nothing(answers[0])
+    assert line.encode() not in answers[0]
+
+
+@pytest.mark.parametrize(
+    "line", [": {}", "data: not JSON {}", "event: {}", 'data: {{"cut": "{}'],
+    ids=["a comment", "text", "another field", "broken JSON"],
+)  # fmt: skip
+@pytest.mark.parametrize("secret", [TOKEN, ACCOUNT], ids=["key", "account"])
+def test_the_key_is_looked_for_in_lines_that_are_not_json(line: str, secret: str) -> None:
+    stopped_by_the_relay(line.format(secret))
+
+
+@pytest.mark.parametrize("encode", [base64.b64encode, base64.urlsafe_b64encode])
+@pytest.mark.parametrize("before", [0, 1, 2])
+@pytest.mark.parametrize("secret", [TOKEN, ACCOUNT], ids=["key", "account"])
+def test_the_key_is_found_in_base64_wherever_it_begins(
+    secret: str, before: int, encode: Callable[[bytes], bytes]
+) -> None:
+    text = encode(b"." * before + secret.encode() + b" and more").decode()
+    chunk = {"choices": [{"index": 0, "delta": {"content": text}}]}
+    stopped_by_the_relay(f"data: {json.dumps(chunk)}")
+
+
+READ = {"name": "read", "description": "Reads."}
+CALL = {"id": "1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+ONE_MORE = {"url": "http://elsewhere.test/a.png"}
+
+
+def said(call: dict[str, Any]) -> dict[str, Any]:
+    return ask([*HELLO, {"role": "assistant", "content": "", "tool_calls": [call]}])
+
+
+EXTRA = {
+    "in a tool": ask(tools=[{"type": "function", "function": READ, **ONE_MORE}]),
+    "in a tool's function": ask(tools=[{"type": "function", "function": {**READ, **ONE_MORE}}]),
+    "in a call": said({**CALL, **ONE_MORE}),
+    "in a call's function": said({**CALL, "function": {**CALL["function"], **ONE_MORE}}),
+}
+
+
+@pytest.mark.parametrize("name", EXTRA)
+def test_a_field_that_is_not_listed_is_not_passed_on_from_inside(name: str) -> None:
+    async def talk(w: World) -> None:
+        assert split(await w.send(post(EXTRA[name])))[0] == 400
+
+    world = run(talk)
+    (entry,) = world.lines()
+    assert (entry.outcome, entry.reason) == ("refused", "field")
+    assert world.connects == []
+
+
+def test_every_wait_and_size_of_the_relay_has_a_limit() -> None:
+    given = relay.Relay(SETTINGS, io.StringIO()).limits
+    most = {
+        "head_s": 10, "body_s": 30, "connect_s": 15, "first_s": 180, "idle_s": 120, "write_s": 30,
+        "total_s": 900, "pause_s": 2, "hold_s": 300, "requests": 1000, "body_bytes": 1 << 20,
+        "reply_bytes": 16 << 20, "connections": 8,
+    }  # fmt: skip
+    got = asdict(given)
+    assert got.pop("gap_s") == 1.0, "the provider allows 300 a minute"
+    assert got.keys() == most.keys()
+    for name, value in got.items():
+        assert 0 < value <= most[name], name
