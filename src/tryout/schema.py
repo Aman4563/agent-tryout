@@ -180,7 +180,17 @@ class RunRecord(Strict):
     started_at: datetime
     ended_at: datetime
     wall_s: float
-    exit: Literal["ok", "timeout", "oom", "error", "rate_limited", "auth_failed", "harness_error"]
+    exit: Literal[
+        "ok",
+        "timeout",
+        "oom",
+        "out_of_budget",  # it used up its token budget
+        "over_limit",  # too much output, or a change or workspace over the size limits
+        "error",
+        "rate_limited",
+        "auth_failed",
+        "harness_error",  # a fault of ours, never a limit that the agent ran into
+    ]
     exit_code: int | None
     harness_reason: str | None
     timed_out: bool

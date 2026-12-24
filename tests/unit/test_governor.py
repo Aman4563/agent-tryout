@@ -22,6 +22,7 @@ from tryout.queue.governor import (
     Retry,
     load_limits,
 )
+from tryout.schema import RunRecord
 
 T = datetime(2026, 11, 3, 22, 0, tzinfo=UTC)
 LANES = {"one": "a", "two": "b", "three": "b"}
@@ -120,3 +121,25 @@ def test_the_limits_come_from_the_file_in_the_repository(
     (tmp_path / "limits.yaml").write_text("max_container: 1\n")
     with pytest.raises(ValidationError):
         load_limits()
+
+
+@pytest.mark.parametrize(
+    ("exit", "reason"),
+    [("out_of_budget", "the run used up its token budget"),
+     ("over_limit", "too much output, or a change or workspace over the size limits")],
+)  # fmt: skip
+def test_a_limit_of_the_agents_is_its_result_and_is_not_retried(exit: str, reason: str) -> None:
+    g = governor()
+    assert decide(g, exit) == [Done(reason)]
+    # Also where the agent's output reads like a rate limit, as a spent budget can.
+    assert decide(g, exit, "rate_limited") == [Done(reason)]
+
+
+@pytest.mark.parametrize("exit", ["timeout", "oom"])
+def test_time_and_memory_are_not_retried(exit: str) -> None:
+    assert decide(governor(), exit) == [Done()]
+
+
+def test_a_run_record_can_end_on_a_limit() -> None:
+    for exit in ("out_of_budget", "over_limit"):
+        RunRecord.model_validate({**factories.run_record().model_dump(), "exit": exit})

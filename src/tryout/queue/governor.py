@@ -38,6 +38,8 @@ def load_limits() -> Limits:
 class Done:
     """The run stands, whatever it shows."""
 
+    reason: str | None = None  # the limit that ended it, in words
+
 
 @dataclass(frozen=True)
 class Retry:
@@ -60,6 +62,12 @@ class HaltAll:
 
 
 Action = Done | Retry | PauseLane | HaltLane | HaltAll
+
+
+_LIMITS_RUN_INTO = {
+    "out_of_budget": "the run used up its token budget",
+    "over_limit": "too much output, or a change or workspace over the size limits",
+}
 
 
 def _now() -> datetime:
@@ -95,11 +103,14 @@ class Governor:
         lane = self._lanes[run.config_id]
         ends = (run.exit, exit_class.kind)
         errors = self._errors.pop(lane, 0)
+        # Before what the output reads like: a spent budget can read like a rate limit.
+        if run.exit in _LIMITS_RUN_INTO:
+            return [Done(_LIMITS_RUN_INTO[run.exit])]
         if "auth_failed" in ends:
             return [HaltLane("401: owner sign-in needed"), Retry(count_attempt=False)]
         if "rate_limited" in ends:
             return [PauseLane(self._until(exit_class.reset_at)), Retry(count_attempt=False)]
-        # A fault of Docker's or of ours, not of the agent's: free, within ``max_runs``.
+        # Only our own faults end so, never a limit of the agent's: free, within ``max_runs``.
         if run.exit == "harness_error":
             errors += 1
             if errors >= self._limits.max_harness_errors:
