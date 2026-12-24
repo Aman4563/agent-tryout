@@ -802,3 +802,76 @@ def test_errors_without_end_are_not_all_kept(tmp_path: Path) -> None:
     log = read_log(only(native))
     assert len([e for e in log.events if e.kind == "error"]) == 100
     assert log.failed and not log.complete
+
+
+# --- Single rules of the reading ---
+
+
+def relay_says(folder: Path, change: Callable[[list[Any]], None]) -> RawArtifacts:
+    """The run of ``fix``, with the lines of its relay's log changed."""
+    run = copied("fix", folder)
+    lines = [json.loads(line) for line in (run / "relay.jsonl").read_text().splitlines()]
+    change(lines[:-1])
+    (run / "relay.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    return RawArtifacts.of(run)
+
+
+def test_counts_of_what_came_out_have_to_agree_too(tmp_path: Path) -> None:
+    whole = relay_says(tmp_path, lambda entries: entries[0].update(output_tokens=1000))
+    assert ADAPTER.usage(whole).sources_agree is False
+
+
+def test_one_reply_without_a_count_of_its_cache_leaves_the_sum_unknown(tmp_path: Path) -> None:
+    def change(entries: list[Any]) -> None:
+        entries[0]["cached_tokens"] = 5
+        entries[1]["cached_tokens"] = None
+
+    usage = ADAPTER.usage(relay_says(tmp_path, change))
+    assert usage.cache_read_tokens is None and usage.input_tokens is not None
+
+
+def one_call(folder: Path, tool: str, **state: Any) -> Event:
+    native = folder / "native"
+    native.write_bytes(line(1, **state).replace(b'"bash"', f'"{tool}"'.encode()))
+    (call,) = [e for e in read_log(only(native)).events if e.kind == "tool_call"]
+    return call
+
+
+def test_a_web_tool_is_known_however_it_is_written(tmp_path: Path) -> None:
+    asked = {"tool": "WebFetch", "error": "Model tried to call unavailable tool 'WebFetch'."}
+    assert one_call(tmp_path, "invalid", input=asked).tool == "web"
+
+
+@pytest.mark.parametrize("code", ["0", True, 1.5])
+def test_an_exit_code_that_is_no_number_is_not_kept(tmp_path: Path, code: object) -> None:
+    native = tmp_path / "native"
+    native.write_bytes(line(1, metadata={"exit": code}))
+    (result,) = [e for e in read_log(only(native)).events if e.kind == "tool_result"]
+    assert (result.exit_code, result.is_error) == (None, True)
+
+
+@pytest.mark.parametrize(
+    "told",
+    [None, {}, {"exists": True}, {"exists": 0}],
+    ids=["no metadata", "not said", "it was there", "no yes or no"],
+)
+def test_a_written_file_is_new_only_if_that_is_said(tmp_path: Path, told: Any) -> None:
+    asked = {"filePath": CALC, "content": "x"}
+    more = {} if told is None else {"metadata": told}
+    assert one_call(tmp_path, "write", input=asked, **more).edit is None
+
+
+@pytest.mark.parametrize("field", ["input", "output", "reasoning"])
+def test_a_negative_count_is_no_count(tmp_path: Path, field: str) -> None:
+    good = {"input": 10, "output": 5, "reasoning": 3, "cache": {"read": 100, "write": 7}}
+    log = read_log(replied(tmp_path, {**good, field: -1}))
+    assert log.used is None and [event.tokens for event in log.events] == [None]
+
+
+def test_the_last_count_of_a_reply_replaces_the_one_before(tmp_path: Path) -> None:
+    """A reply that is asked for again goes on in the same message."""
+    first, last = (
+        {"input": n, "output": n, "reasoning": 0, "cache": {"read": 0, "write": 0}} for n in (7, 9)
+    )
+    log = read_log(replied(tmp_path, first, last))
+    assert log.used == (9, 9) and [event.tokens for event in log.events] == [9]
