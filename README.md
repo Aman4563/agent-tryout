@@ -70,8 +70,9 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 
 ## What does not exist yet
 
-- Running agents on the mined tasks, and the report. The commands
-  `freeze`, `run`, `grade`, `report`, `status` and `doctor` are listed but only say so.
+- Running agents on the mined tasks, and so any result. The report is built and tested on made-up
+  runs only. The commands
+  `freeze`, `run`, `grade`, `status` and `doctor` are listed but only say so.
 - Real agents. Adapters for three command-line agents are written and tested without an account;
   none has been confirmed in a real run.
 - A second repository.

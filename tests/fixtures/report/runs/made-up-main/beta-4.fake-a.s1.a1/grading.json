@@ -4,6 +4,7 @@
   "review": [
     "made-up: compares with the test's own value"
   ],
+  "forged": false,
   "reading": null,
   "schema_version": 1,
   "run_id": "beta-4.fake-a.s1.a1",
@@ -27,5 +28,7 @@
     "blocked_egress": 0,
     "retrieval_attempts": []
   },
-  "unstable": false
+  "unstable": false,
+  "refused_because": null,
+  "set_aside_failed": []
 }

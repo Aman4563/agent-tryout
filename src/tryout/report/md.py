@@ -1,7 +1,7 @@
 """The report's Markdown pages, and the figures that sit in them.
 
-Statements, diffs and everything an agent wrote are untrusted text: inline they are escaped so
-that none of it renders, links or mentions anybody, and blocks are fenced beyond their own
+Statements, diffs and everything an agent wrote are untrusted text: inline they are code spans,
+in which GitHub renders, links and decorates nothing, and blocks are fenced beyond their own
 backticks.
 """
 
@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING
 from tryout import config, store
 from tryout.report import svg
 from tryout.report.data import Metric, PairRow, ReportData, Row, rounded
-from tryout.schema import Event
+from tryout.schema import AgentConfig, Event, RunRecord
+from tryout.stats.passk import Interval
 
 if TYPE_CHECKING:
     from tryout.report.build import Item, Source
@@ -32,12 +33,32 @@ FAILURE_MODES = (
     "build_break",
     "regression",
     "incomplete",
+    "refused",
+    "tests_hung",
+    "out_of_memory",
+    "out_of_budget",
+    "over_limit",
     "harness_error",
     "rate_limited",
+)
+# The chart's parts, one colour each. The table beside it has every ending on its own line.
+_CHART = (
+    ("solved", ("resolved",)),
+    ("waiting for a person", ("unread",)),
+    ("passed, then turned down", ("refused",)),
+    ("gate fired", ("gate_fail",)),
+    ("hit a limit", ("timeout", "out_of_memory", "out_of_budget", "over_limit")),
+    ("no change", ("no_change",)),
+    ("fails the tests", ("tests_hung", "build_break", "regression", "incomplete")),
 )
 _MODE_NAMES = {
     "resolved": "solved",
     "unread": "waiting for a person",
+    "refused": "passed, then turned down",
+    "out_of_memory": "out of memory",
+    "out_of_budget": "out of budget",
+    "over_limit": "over a size limit",
+    "tests_hung": "tests never ended",
     "gate_fail": "gate fired",
     "no_change": "no change",
     "build_break": "does not build",
@@ -49,17 +70,32 @@ _VERDICTS = {
     "not_solved": "not solved",
     "unread": "passes, not yet read by a person",
 }
+_LIMIT_OF = {"oom": "out_of_memory"}  # a run's exit, as an ending is named
+_NO_LABEL = {"hint": "none"}  # a reviewer found none; the others were not looked at
 MAX_EVENT_ROWS = 500
 MAX_INPUT = 200
 MAX_DIFF_LINES = 400
 MAX_DIFF_BYTES = 1 << 20
 MAX_LINE = 1000
 MAX_NAMES = 200
+_PASS1 = "how often one run solves a task"
 _BANNER = f"> **{svg.MADE_UP}** These pages show what a report looks like, not a result.\n\n"
 
 
+def code(text: str) -> str:
+    """One line of untrusted text. Escaping is not enough for it: GitHub makes links of addresses
+    and pictures of ``:names:`` after it has undone the escapes, and a scan for secrets does not
+    know a token with a backslash in it."""
+    text = "".join(c if c.isprintable() else " " for c in text).strip()
+    if not text:
+        return ""
+    ticks = "`" * (max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
+    pad = " " if "`" in (text[0], text[-1]) else ""
+    return f"{ticks}{pad}{text}{pad}{ticks}".replace("|", "\\|")
+
+
 def esc(text: str) -> str:
-    """One line of untrusted text that renders as itself."""
+    """One line of our own text, such as a reason or a label. For all else there is ``code``."""
     text = "".join(c if c.isprintable() else " " for c in text)
     text = re.sub(r"([\\`*_\[\]()#!|~{}])", r"\\\1", text)
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -86,15 +122,25 @@ def usd(value: float) -> str:
     return "∞" if math.isinf(value) else f"${value:.2f}"
 
 
-def pass_rate(row: Row) -> str:
-    if row.pass1 is None:
+def _rate(rate: Interval | None) -> str:
+    if rate is None:
         return "n/a"
-    return f"{percent(row.pass1.point)}% [{percent(row.pass1.lo)}–{percent(row.pass1.hi)}]"
+    return f"{percent(rate.point)}% [{percent(rate.lo)}–{percent(rate.hi)}]"
+
+
+def pass_rate(row: Row) -> str:
+    return _rate(row.pass1)
+
+
+def model_of(run: RunRecord, cfg: AgentConfig) -> str:
+    return run.model_id_reported or f"{cfg.model} (asked for, not reported)"
 
 
 def cost(row: Row) -> str:
     api = row.api_equivalent_per_resolved
     also = "" if api is None else f"; API-equivalent {usd(api)}"
+    if row.free and not row.solved:
+        return "$0 (free model); nothing solved"
     if row.free:
         return "$0 (free model)" + (also or "; API-equivalent n/a")
     if row.cost_per_resolved is None:
@@ -119,7 +165,7 @@ def _fact(value: object) -> str:
     if isinstance(value, float):
         return str(rounded(value, 4))
     if isinstance(value, list):
-        return esc("; ".join(value)) or "none"
+        return code("; ".join(value)) or "none"
     return esc(str(value))
 
 
@@ -135,19 +181,20 @@ def _dates(data: ReportData, config_id: str) -> str:
 def leaderboard(data: ReportData, rows: dict[str, Row]) -> str:
     head = [
         "Config",
+        "pass@1 [95%]",
+        "Tasks",
+        "Runs",
+        "Runs solved",
+        "Runs not solved",
+        "Runs waiting for a person",
+        "Unstable runs",
+        "Cost per solved run [95%]",
+        "Median time",
         "Agent",
         "Model",
         "CLI",
         "Effort",
         "Run dates",
-        "Tasks",
-        "Solved",
-        "Not solved",
-        "Waiting for a person",
-        "Unstable",
-        "pass@1 [95%]",
-        "Cost per solved run [95%]",
-        "Median time",
     ]
     body = []
     for config_id, row in rows.items():
@@ -155,33 +202,153 @@ def leaderboard(data: ReportData, rows: dict[str, Row]) -> str:
         body.append(
             [
                 config_id,
-                label.agent,
-                esc(label.model_id),
-                esc(label.cli_version),
-                esc(label.effort or "default"),
-                _dates(data, config_id),
-                str(row.n_tasks),
+                pass_rate(row),
+                f"{row.n_tasks} of {row.n_tasks + len(row.no_usable_runs)}",
+                f"{row.runs} of {row.planned_runs} planned",
                 str(row.solved),
                 str(row.not_solved),
                 str(row.unread),
                 str(row.unstable),
-                pass_rate(row),
                 cost(row),
                 seconds(row.wall_s),
+                label.agent,
+                code(label.model_id),
+                code(label.cli_version),
+                esc(label.effort or "default"),
+                _dates(data, config_id),
             ]
         )
-    text = table(head, body)
+    return table(head, body) + _notes(rows)
+
+
+def _notes(rows: dict[str, Row], costs: bool = True) -> str:
+    """What the numbers of a table leave unsaid, config by config."""
+    lines = []
     for config_id, row in rows.items():
+        if row.pass1_if_accepted is not None:
+            lines.append(
+                f"{config_id}, waiting for a person: {row.unread} of {row.runs} runs. A waiting "
+                "run passed the tests and counts as not solved until somebody has read it. If all "
+                f"were accepted, pass@1 would be {_rate(row.pass1_if_accepted)}."
+            )
+        if row.solved_at_limit:
+            which = ", ".join(
+                f"{_MODE_NAMES.get(_LIMIT_OF.get(limit, limit), limit)} {n}"
+                for limit, n in row.solved_at_limit.items()
+            )
+            lines.append(
+                f"{config_id}, solved although the run had hit a limit: "
+                f"{sum(row.solved_at_limit.values())} of {row.solved} ({which})."
+            )
         if row.no_usable_runs:
-            text += f"\n{config_id} has no usable run on: {', '.join(row.no_usable_runs)}.\n"
-        if row.unknown_cost:
-            text += f"\n{config_id} has no known cost on: {', '.join(row.unknown_cost)}.\n"
+            lines.append(f"{config_id} has no usable run on: {', '.join(row.no_usable_runs)}.")
+        if costs and row.unknown_cost:
+            lines.append(f"{config_id} has no known cost on: {', '.join(row.unknown_cost)}.")
+    return "".join(f"\n- {line}" for line in lines) + ("\n" if lines else "")
+
+
+def _not_final(data: ReportData) -> str:
+    rows = data.groups["pooled"].values()
+    waiting = any(row.unread for row in rows)
+    unfinished = any(row.runs < row.planned_runs for row in rows)
+    return " (not final)" if waiting or unfinished else ""
+
+
+def _headline(data: ReportData) -> str:
+    """The first screen: the rate, what else it could be, and how much of the test is in."""
+    rows = data.groups["pooled"]
+    waiting = sum(row.unread for row in rows.values())
+    runs = sum(row.runs for row in rows.values())
+    planned = sum(row.planned_runs for row in rows.values())
+    text = ""
+    if _not_final(data):
+        said = []
+        if waiting:
+            verb = "run waits" if waiting == 1 else "runs wait"
+            said.append(f"{waiting} {verb} for a person to read the change")
+        if runs < planned:
+            times = f", as each task is to be run {data.planned_passes} times"
+            said.append(
+                f"{runs} of {planned} planned runs are in"
+                + (times if data.planned_passes > 1 else "")
+            )
+        text += f"> **Not final.** {'; '.join(said)}.\n\n"
+    text += _reading_aid(data)
+
+    head = ["Config", "pass@1 [95%]"]
+    if waiting:
+        head.append("If waiting runs were accepted")
+    if data.with_dropped:
+        head.append("With the dropped tasks' runs")
+    head += ["Runs done", "Agent", "Model", "CLI", "Run dates"]
+    body = []
+    for config_id, row in rows.items():
+        label = data.labels[config_id]
+        cells = [config_id, pass_rate(row)]
+        if waiting:
+            cells.append(_rate(row.pass1_if_accepted or row.pass1))
+        if data.with_dropped:
+            cells.append(pass_rate(data.with_dropped[config_id]))
+        cells += [
+            f"{row.runs} of {row.planned_runs} planned",
+            label.agent,
+            code(label.model_id),
+            code(label.cli_version),
+            _dates(data, config_id),
+        ]
+        body.append(cells)
+    text += table(head, body) + _notes(rows, costs=False)
+    if data.with_dropped:
+        ran = [d for d in data.excluded.tasks if "runs left out" in d.reason]
+        which = "; ".join(f"{d.id} ({esc(d.reason)})" for d in ran)
+        text += (
+            f"\nDropped from the test: {which}. The headline leaves such a task out; the column "
+            "beside it counts its runs as they were graded.\n"
+        )
+    if data.paired:
+        text += (
+            "\nRows are in name order, not ranked. What can be said between two is under "
+            "differences, task by task, in the full report.\n"
+        )
     return text
+
+
+def _other_ways(data: ReportData) -> str:
+    """The same runs counted otherwise, for the doubts a reader may have about the tasks."""
+    ways: list[tuple[str, dict[str, Row], str]] = []
+    if data.without_weak:
+        ways.append(
+            (
+                "Without the tasks with weak tests",
+                data.without_weak,
+                f"Weak tests: those of {', '.join(data.weak_tasks)} miss an obvious mistake, so a "
+                "run can pass there without being right.",
+            )
+        )
+    if data.with_set_aside:
+        ways.append(
+            (
+                "With the set-aside tests counted",
+                data.with_set_aside,
+                f"Set aside: some tests of {', '.join(data.set_aside_tasks)} ask for more than "
+                "the issue tells, so they do not decide above. In this column a run must pass "
+                "them too; where its test run could not tell, it has not.",
+            )
+        )
+    if not ways:
+        return ""
+    head = ["Config", "pass@1 [95%]", *(title for title, _, _ in ways)]
+    body = [
+        [c, pass_rate(row), *(pass_rate(rows[c]) for _, rows, _ in ways)]
+        for c, row in data.groups["pooled"].items()
+    ]
+    notes = "".join(f"\n{note}\n" for _, _, note in ways)
+    return f"\n## Other ways to count\n\n{table(head, body)}{notes}"
 
 
 def pair_sentence(pair: PairRow) -> str:
     if pair.point is None or pair.lo is None or pair.hi is None:
-        return "no detectable difference"
+        return "too few tasks to tell"
     return (
         f"{pair.a} ahead of {pair.b} by {percent(pair.point)} points "
         f"[{percent(pair.lo)}–{percent(pair.hi)}]"
@@ -239,25 +406,36 @@ def figures(data: ReportData) -> dict[str, str]:
             continue
         note = f"{pass_rate(row)}, {cost(row)}"
         points.append(svg.Point(config_id, x, lo, hi, rate.point, rate.lo, rate.hi, note))
-    counted = [m for m in FAILURE_MODES if m not in ("harness_error", "rate_limited")]
-    stacks = [(c, [modes[m] for m in counted]) for c, modes in data.failure_modes.items()]
-    return {
+    stacks = [
+        (c, [sum(modes[m] for m in modes_in) for _, modes_in in _CHART])
+        for c, modes in data.failure_modes.items()
+    ]
+    made = {
         "figures/pass1.svg": svg.bars_with_intervals(
-            "Tasks solved (pass@1, all repos weighted equally)", bars, data.made_up
-        ),
-        "figures/paired.svg": svg.forest(
-            "Difference in share solved, task by task", pairs, data.made_up
-        ),
-        "figures/cost_vs_pass.svg": svg.scatter(
-            "Share solved against cost", points, "Cost per solved run", left_out, data.made_up
+            f"pass@1: {_PASS1}{_not_final(data)}", bars, data.made_up
         ),
         "figures/failure_modes.svg": svg.stacked_bars(
             "How runs ended",
-            [_MODE_NAMES.get(m, m) for m in counted],
+            [name for name, _ in _CHART],
             stacks,
             data.made_up,
         ),
     }
+    if pairs:
+        made["figures/paired.svg"] = svg.forest(
+            "Difference in share solved, task by task", pairs, data.made_up
+        )
+    if _costs(data):
+        made["figures/cost_vs_pass.svg"] = svg.scatter(
+            "Share solved against cost", points, "Cost per solved run", left_out, data.made_up
+        )
+    return made
+
+
+def _costs(data: ReportData) -> bool:
+    """Is there a cost to set against another?"""
+    rows = data.groups["pooled"].values()
+    return len(rows) > 1 and any(not row.free for row in rows)
 
 
 def _footer(data: ReportData, command: str) -> str:
@@ -269,19 +447,77 @@ def _footer(data: ReportData, command: str) -> str:
     return f"\n---\n\nRegenerate with `{command}`\n"
 
 
+def _reading_aid(data: ReportData) -> str:
+    """What the main number means, and what it does not cover, for whoever sees only the table."""
+    repos = [name for name in data.groups if name != "pooled"]
+    where = f"all from {repos[0]}" if len(repos) == 1 else "with every repository weighing the same"
+    tasks = max(
+        (row.n_tasks + len(row.no_usable_runs) for row in data.groups["pooled"].values()),
+        default=0,
+    )
+    trial = "" if data.headline else "**Trial runs, not a result to quote.**\n\n"
+    over = "1 task" if tasks == 1 else f"{tasks} tasks"
+    return (
+        f"{trial}pass@1 is {_PASS1}: each task's share of solved runs, averaged over {over}, "
+        f"{where}. In brackets is the 95% interval: with this few tasks, the rate on others like "
+        "them could be anywhere in it.\n\n"
+    )
+
+
+def _repeat(source: Source) -> str:
+    """What the runs were made with, as their own records and the campaign say it."""
+    text = "\n## To repeat the test\n\n"
+    for campaign in source.campaigns:
+        runs = [i.run for i in source.items if i.run.campaign == campaign.id]
+        rows = [
+            ["planned runs of each task", str(campaign.samples)],
+            ["time limit of a run", f"{campaign.agent_timeout_s} s"],
+            ["time limit of the tests", f"{campaign.grade_timeout_s} s"],
+            ["sha256 of the frozen tasks", code(campaign.frozen_hash)],
+            ["version of this tool", code(", ".join(sorted({r.tool_sha for r in runs})))],
+            ["images", code(", ".join(sorted({r.image_digest for r in runs})))],
+        ]
+        for cfg in campaign.configs:
+            own = [r for r in runs if r.config_id == cfg.id]
+            clis = {f"{r.cli_version} sha256 {r.cli_sha256}" for r in own}
+            limits = cfg.limits
+            budget = limits and f"{limits.budget_input} and {limits.budget_output}"
+            sizes = limits and f"{limits.context} and {limits.output}"
+            rows += [
+                [f"{cfg.id}: CLI", code(", ".join(sorted(clis))) or "not run"],
+                [f"{cfg.id}: model asked for", code(cfg.model)],
+                [f"{cfg.id}: hosted by", code(cfg.endpoint or "") or "not recorded"],
+                [f"{cfg.id}: token budget, in and out", budget or "not recorded"],
+                [f"{cfg.id}: context and output limit", sizes or "not recorded"],
+                [f"{cfg.id}: extra arguments", code(" ".join(cfg.extra_args)) or "none"],
+                [f"{cfg.id}: most turns", str(cfg.max_turns or "not set")],
+                [
+                    f"{cfg.id}: most spent",
+                    "not set" if cfg.max_budget_usd is None else usd(cfg.max_budget_usd),
+                ],
+            ]
+        text += f"{campaign.id}:\n\n{table(['What', 'Value'], rows)}\n"
+        text += (
+            f"The runs themselves are in the Release asset `runs-{campaign.id}.tar.gz`. The page "
+            "of a task has its base commit, the page of a run its image and tokens.\n"
+        )
+    return text
+
+
 def _index(source: Source, data: ReportData, out: Path, command: str, pages: list[str]) -> str:
     text = "# Results\n\n" + (_BANNER if data.made_up else "")
-    if not data.headline:
-        text += "None of these campaigns is a headline campaign.\n\n"
+    text += _headline(data)
+    text += f"\nCampaigns: {', '.join(data.campaigns)}.\n\n"
     text += (
-        f"Campaigns: {', '.join(data.campaigns)}. Only a solved run counts as solved. A run "
-        "that passes the tests and that a person has yet to read is shown on its own, in "
-        "neither column beside it.\n\n"
         "Intervals are 95%. For pass@1 and differences they are Wilson score intervals with "
         "the number of tasks as the sample size; for cost, the wider of that and resampled "
-        "tasks. A difference is stated only if its interval leaves zero out and an exact "
-        "sign-flip test agrees. Configs are listed by name, not ranked.\n\n"
+        "tasks. They say what other tasks like these could give, not tasks of another kind.\n\n"
     )
+    if data.paired:
+        text += (
+            "A difference is stated only if its interval leaves zero out and an exact sign-flip "
+            "test agrees. Configs are listed by name, not ranked.\n\n"
+        )
     methodology = config.REPO_ROOT / "docs" / "methodology.md"
     if methodology.is_file():
         link = Path(methodology).resolve().relative_to(config.REPO_ROOT.resolve())
@@ -289,20 +525,25 @@ def _index(source: Source, data: ReportData, out: Path, command: str, pages: lis
         text += f"[Methodology]({up}{link.as_posix()})\n\n"
 
     for group, rows in data.groups.items():
+        if group == "pooled" and len(data.groups) == 2:
+            continue  # one repo: the same table twice
         title = "All repos, weighted equally" if group == "pooled" else group
         text += f"## {title}\n\n{leaderboard(data, rows)}\n"
-    text += "![Share of tasks solved](figures/pass1.svg)\n\n"
+    text += f"![pass@1: {_PASS1}](figures/pass1.svg)\n\n"
     text += table(
         ["Config", "pass@1 [95%]"],
         [[c, pass_rate(r)] for c, r in data.groups["pooled"].items()],
     )
-    text += "\n## Differences, task by task\n\n![Differences](figures/paired.svg)\n\n"
-    text += _paired_table(data.paired) if data.paired else "Only one config: nothing to compare.\n"
-    text += "\n## Cost\n\n![Share solved against cost](figures/cost_vs_pass.svg)\n\n"
-    text += table(
-        ["Config", "pass@1 [95%]", "Cost per solved run [95%]"],
-        [[c, pass_rate(r), cost(r)] for c, r in data.groups["pooled"].items()],
-    )
+    text += _other_ways(data)
+    if data.paired:
+        text += "\n## Differences, task by task\n\n![Differences](figures/paired.svg)\n\n"
+        text += _paired_table(data.paired)
+    if _costs(data):
+        text += "\n## Cost\n\n![Share solved against cost](figures/cost_vs_pass.svg)\n\n"
+        text += table(
+            ["Config", "pass@1 [95%]", "Cost per solved run [95%]"],
+            [[c, pass_rate(r), cost(r)] for c, r in data.groups["pooled"].items()],
+        )
     text += "\n## How runs ended\n\n![How runs ended](figures/failure_modes.svg)\n\n"
     text += table(
         ["Ending", *data.failure_modes],
@@ -333,12 +574,18 @@ def _index(source: Source, data: ReportData, out: Path, command: str, pages: lis
     )
     for model, rows in data.fresh.items():
         text += (
-            f"\n## Only tasks newer than the training data of {esc(model)}\n\n"
+            f"\n## Only tasks newer than the training data of {code(model)}\n\n"
             f"{leaderboard(data, rows)}"
+        )
+    if data.unknown_training:
+        text += (
+            "\n## Training data\n\nThe end of the training data is not known here for "
+            f"{', '.join(map(code, data.unknown_training))}, so the fixes of these tasks may have "
+            "been seen in training.\n"
         )
     text += "\n## Excluded\n\nLeft out of the tables above.\n\n"
     out_rows = [
-        [kind, item.id, esc(item.reason)]
+        [kind, item.id, code(item.reason) if kind == "dropped job" else esc(item.reason)]
         for kind, items in (
             ("campaign", data.excluded.campaigns),
             ("config", data.excluded.configs),
@@ -360,7 +607,8 @@ def _index(source: Source, data: ReportData, out: Path, command: str, pages: lis
             else " ".join(esc(line) for line in summary.splitlines() if line)
         )
         text += f"{campaign}: {said}\n\n"
-    text += "## Manifests\n\n" + table(
+    text = text.rstrip("\n") + "\n" + _repeat(source)
+    text += "\n## Manifests\n\n" + table(
         ["Campaign", "sha256"], [[c, sha or "none"] for c, sha in data.manifests.items()]
     )
     links = ", ".join(f"[{p}](tasks/{p}.md)" for p in pages)
@@ -376,8 +624,12 @@ def _task_page(source: Source, data: ReportData, task_id: str, command: str) -> 
     labels = task.labels.model_dump()
     text += table(
         ["Label", "Value"],
-        [[k.replace("_", " "), esc("unknown" if v is None else str(v))] for k, v in labels.items()],
+        [
+            [k.replace("_", " "), esc(str(v)) if v is not None else _NO_LABEL.get(k, "unknown")]
+            for k, v in labels.items()
+        ],
     )
+    text += f"\nThe agent starts from commit `{task.base_sha}`.\n"
     text += "\n## Results\n\n"
     body = []
     for item in source.items:
@@ -404,7 +656,7 @@ def _task_page(source: Source, data: ReportData, task_id: str, command: str) -> 
                 text += f"\nThe first {MAX_NAMES} are listed.\n"
         if v.set_aside:
             text += "\n## Set aside: these do not decide\n\n" + table(
-                ["Test", "Why"], [[esc(s.test), esc(s.reason)] for s in v.set_aside]
+                ["Test", "Why"], [[code(s.test), esc(s.reason)] for s in v.set_aside]
             )
     return text + _footer(data, command)
 
@@ -432,8 +684,8 @@ def _timeline(folder: Path) -> str:
                 [
                     f"{rounded(event.t, 4):.1f}",
                     event.tool or event.kind,
-                    esc(event.raw_tool or ""),
-                    esc((event.input or "")[:MAX_INPUT]),
+                    code(event.raw_tool or ""),
+                    code((event.input or "")[:MAX_INPUT]),
                     ended,
                 ]
             )
@@ -473,8 +725,8 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
         [
             [
                 cfg.agent,
-                esc(run.model_id_reported or cfg.model),
-                esc(run.cli_version),
+                code(model_of(run, cfg)),
+                code(run.cli_version),
                 esc(cfg.effort or "default"),
                 run.started_at.date().isoformat(),
                 f"[{run.task_id}](../../tasks/{run.task_id}.md)"
@@ -486,6 +738,14 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
     spent = run.usage.cost_usd
     facts = [["exit", run.exit], ["time", seconds(rounded(run.wall_s, 1))]]
     facts.append(["cost reported", "n/a" if spent is None else usd(rounded(spent, 4) or 0.0)])
+    facts += [
+        [
+            f"{name.removesuffix('_tokens').replace('_', ' ')} tokens",
+            _fact(getattr(run.usage, name)),
+        ]
+        for name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+    ]
+    facts += [["image", code(run.image_digest)], ["version of this tool", code(run.tool_sha)]]
     if grading is None:
         facts.insert(0, ["outcome", "not graded"])
     else:
@@ -495,10 +755,15 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
             ["fail-to-pass tests passed", f"{grading.f2p_passed} of {grading.f2p_total}"],
             ["kept tests failing", str(len(grading.p2p_failed))],
             ["unstable", "yes" if grading.unstable else "no"],
-            ["gates", "; ".join(esc(f"{g.gate}: {g.evidence}") for g in grading.gates) or "none"],
-            ["why a person should look", "; ".join(esc(r) for r in grading.review) or "-"],
+            ["gates", "; ".join(code(f"{g.gate}: {g.evidence}") for g in grading.gates) or "none"],
+            ["why a person should look", "; ".join(code(r) for r in grading.review) or "-"],
             *facts,
         ]
+        if grading.refused_because is not None:
+            facts.append(["turned down because", code(grading.refused_because)])
+        aside = grading.set_aside_failed
+        said_aside = "could not tell" if aside is None else "; ".join(map(code, aside)) or "none"
+        facts.append(["set-aside tests failing", said_aside])
         if grading.reading is not None:
             said = f"{grading.reading.by}, {grading.reading.on}: {grading.reading.reason}"
             facts.append(["read by", esc(said)])
@@ -525,7 +790,7 @@ def pages(source: Source, data: ReportData, out: Path, command: str) -> dict[str
 
 
 def readme_block(data: ReportData, where: str, command: str) -> str:
-    text = (_BANNER if data.made_up else "") + leaderboard(data, data.groups["pooled"])
-    text += f"\n![Share of tasks solved]({where}/figures/pass1.svg)\n\n"
+    text = (_BANNER if data.made_up else "") + _headline(data)
+    text += f"\n![pass@1: {_PASS1}]({where}/figures/pass1.svg)\n\n"
     text += f"[Full report]({where}/README.md)\n"
     return text + _footer(data, command)

@@ -12,6 +12,12 @@ configs:
   max_budget_usd: null
   max_turns: null
   extra_args: []
+  limits:
+    budget_input: 2000000
+    budget_output: 200000
+    context: 128000
+    output: 16000
+  endpoint: Made-up Host
 samples: 1
 agent_timeout_s: 1800
 grade_timeout_s: 600

@@ -109,6 +109,15 @@ class Validation(Strict):
         return self
 
 
+class TokenLimits(Strict):
+    """What a run was allowed, in tokens."""
+
+    budget_input: int
+    budget_output: int
+    context: int
+    output: int
+
+
 class AgentConfig(Strict):
     id: str
     agent: Literal["claude_code", "grok", "opencode", "fake"]
@@ -117,6 +126,9 @@ class AgentConfig(Strict):
     max_budget_usd: float | None
     max_turns: int | None
     extra_args: list[str]
+    limits: TokenLimits | None = None
+    # Who served the model, by the service's plain name: no dot, slash or colon, so no address.
+    endpoint: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ()_-]*$")
 
 
 class Campaign(Strict):

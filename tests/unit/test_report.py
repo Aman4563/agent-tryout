@@ -1,20 +1,28 @@
 """The report, built from the made-up runs in ``tests/fixtures/report``."""
 
+# Ranges are written with an en dash.
+# ruff: noqa: RUF001
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import get_args
 
 import pytest
 import yaml
 from defusedxml import ElementTree
+from markdown_it import MarkdownIt
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from tryout import config
 from tryout.cli import app
 from tryout.report import build as report_build
+from tryout.report import md, svg
 from tryout.report.build import (
     END,
     START,
@@ -25,13 +33,14 @@ from tryout.report.build import (
 )
 from tryout.report.check import check_report
 from tryout.report.data import Price, ReportData
-from tryout.schema import ProcessMetrics, Usage
+from tryout.schema import AgentConfig, FailureMode, ProcessMetrics, Usage
 from tryout.secrets.redact import scan_tree
 from tryout.stats.bootstrap import Paired
 from tryout.stats.passk import Interval, TaskScore
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "report"
 BOTH = ["made-up-main", "made-up-trial"]
+LIMITS = {"budget_input": 9, "budget_output": 8, "context": 7, "output": 6}
 
 
 def copy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -77,6 +86,17 @@ def edit_json(path: Path, change: Callable[[dict[str, object]], None]) -> None:
     data = json.loads(path.read_text())
     change(data)
     path.write_text(json.dumps(data))
+
+
+def pretend_real(root: Path) -> None:
+    """Take away both things that mark a made-up run: its record and the scripted agent."""
+    for path in (root / "runs").rglob("run.json"):
+        edit_json(path, lambda data: data.update(synthetic=False))
+    for path in (root / "campaigns").glob("*.yaml"):
+        doc = yaml.safe_load(path.read_text())
+        for cfg in doc["configs"]:
+            cfg.update(agent="opencode", endpoint="Some Host", limits=LIMITS)
+        path.write_text(yaml.safe_dump(doc))
 
 
 def test_report_refuses_synthetic_runs(repo: Path) -> None:
@@ -227,7 +247,7 @@ def test_no_ranking_when_interval_includes_zero(built: tuple[Path, ReportData]) 
     text = (root / "report" / "README.md").read_text()
     for pair in silent:
         row = next(x for x in text.splitlines() if x.startswith(f"| {pair.a} and {pair.b} |"))
-        assert "no detectable difference" in row and "ahead" not in row and "[" not in row
+        assert "too few tasks to tell" in row and "ahead" not in row and "[" not in row
 
 
 def test_a_difference_is_oriented_towards_who_is_ahead(built: tuple[Path, ReportData]) -> None:
@@ -304,7 +324,7 @@ def test_headline_excludes_nonheadline_items(repo: Path) -> None:
         doc = yaml.safe_load(path.read_text())
         for cfg in doc["configs"]:
             if cfg["id"] == "fake-d":
-                cfg["agent"] = "opencode"
+                cfg.update(agent="opencode", endpoint="Some Host", limits=LIMITS)
         path.write_text(yaml.safe_dump(doc))
     data = build(repo)
     for rows in data.groups.values():
@@ -312,9 +332,9 @@ def test_headline_excludes_nonheadline_items(repo: Path) -> None:
     assert [d.id for d in data.excluded.configs] == ["fake-d"]
     assert [(d.id, d.reason) for d in data.excluded.tasks] == [
         ("alpha-9", "made-up: its image no longer builds"),
-        ("beta-9", "flaky_f2p"),
+        ("beta-9", "flaky_f2p; runs left out: 3, solved: 0"),
     ]
-    assert [d.id for d in data.excluded.jobs] == ["made-up-main/alpha-2/fake-b/s2"]
+    assert [d.id for d in data.excluded.jobs] == ["alpha-2.fake-b"]
     assert [d.id for d in data.excluded.campaigns] == ["made-up-trial"]
     # Neither the trial's run nor the dropped task's is counted.
     assert data.groups["pooled"]["fake-a"].runs == 8
@@ -340,8 +360,9 @@ def test_fresh_table_covers_only_newer_tasks(built: tuple[Path, ReportData]) -> 
 
 def test_run_pages_escape_what_an_agent_wrote(built: tuple[Path, ReportData]) -> None:
     page = (built[0] / "report" / "runs" / "made-up-main" / "alpha-1.fake-a.s1.a1.md").read_text()
-    assert "<script>" not in page and "@nobody" not in page and "https://example" not in page
-    assert "pytest -q \\| tail -1" in page and "exit 1" in page
+    # GitHub undoes escapes before it links addresses, so only a code span keeps them quiet.
+    assert "| `pytest -q \\| tail -1 <script>` |" in page and "exit 1" in page
+    assert "| `src/calc.py @nobody https://example.invalid` |" in page
     assert "````diff" in page  # the diff holds three backticks
 
 
@@ -404,8 +425,7 @@ def test_a_readme_without_one_pair_of_markers_is_left_alone(repo: Path, text: st
 
 def test_the_command_regenerates_a_real_report(repo: Path) -> None:
     """Runs that are not synthetic, to see the footer and the command line itself."""
-    for path in (repo / "runs").rglob("run.json"):
-        edit_json(path, lambda data: data.update(synthetic=False))
+    pretend_real(repo)
     args = ["report", "--campaign", "made-up-main", "--out", "report/x"]
     assert CliRunner().invoke(app, [*args, "--readme", "README.md"]).exit_code == 0
     page = (repo / "report" / "x" / "README.md").read_text()
@@ -419,8 +439,6 @@ def test_the_command_regenerates_a_real_report(repo: Path) -> None:
 
 
 def test_every_generated_link_resolves(built: tuple[Path, ReportData]) -> None:
-    import re
-
     root, _ = built
     for page in (root / "report").rglob("*.md"):
         for target in re.findall(r"\]\(([^)]+)\)", page.read_text()):
@@ -449,3 +467,358 @@ def test_report_output_scans_clean(built: tuple[Path, ReportData]) -> None:
 def test_render_writes_nothing(repo: Path) -> None:
     render_report(BOTH, repo / "runs", repo / "report", None, allow_synthetic=True)
     assert not (repo / "report").exists()
+
+
+MAIN = Path("runs") / "made-up-main"
+RUN_A = "alpha-1.fake-a.s1.a1"
+NOT_SOLVED = {"verdict": "not_solved", "failure_mode": "incomplete"}
+
+
+def add_run(root: Path, name: str, grading: dict[str, object], **changes: object) -> Path:
+    """One more run: a copy of the first one with these changes to its record and its grading."""
+    folder = root / MAIN / name
+    shutil.copytree(root / MAIN / RUN_A, folder)
+    edit_json(folder / "run.json", lambda data: data.update(run_id=name, **changes))
+    edit_json(folder / "grading.json", lambda data: data.update(run_id=name, **grading))
+    return folder
+
+
+def test_the_headline_is_a_mean_over_tasks_and_then_over_repos(repo: Path) -> None:
+    """With one run for each task and repos of equal size, simpler and wrong rates look the same."""
+    for n in (2, 3, 4):
+        shutil.rmtree(repo / MAIN / f"beta-{n}.fake-a.s1.a1")
+    add_run(repo, "alpha-1.fake-a.s2.a1", NOT_SOLVED, sample=2)
+    rate = build(repo).groups["pooled"]["fake-a"].pass1
+    # alpha: (1/2 + 1 + 1 + 1) / 4, beta: 1. Five of the six runs are solved, which is 83%.
+    assert rate is not None and (rate.point, rate.lo, rate.hi) == (0.9375, 0.474, 0.9934)
+
+
+def test_what_is_missing_is_said_beside_the_number(repo: Path) -> None:
+    path = repo / "campaigns" / "made-up-main.yaml"
+    path.write_text(path.read_text().replace("samples: 1", "samples: 3"))
+    shutil.rmtree(repo / MAIN / "beta-1.fake-a.s1.a1")
+    build(repo)
+    for page in ("README.md", "report/README.md"):
+        text = (repo / page).read_text()
+        row = next(line for line in text.splitlines() if line.startswith("| fake-a |"))
+        assert "| 7 of 24 planned |" in row, page
+        assert "fake-a has no usable run on: beta-1." in text
+        assert "waiting for a person: 1 of 7 runs" in text and "pass@1 would be 100% [" in text
+
+
+def test_a_trial_is_called_one_wherever_its_numbers_are(repo: Path) -> None:
+    build(repo, campaigns=["made-up-trial"])
+    for page in ("README.md", "report/README.md"):
+        assert "Trial runs, not a result to quote." in (repo / page).read_text()
+
+
+def test_a_rate_limited_run_has_its_own_line(repo: Path) -> None:
+    folder = add_run(repo, "alpha-1.fake-a.s1.a2", {}, attempt=2, exit="rate_limited")
+    (folder / "grading.json").unlink()
+    modes = build(repo).failure_modes["fake-a"]
+    assert (modes["rate_limited"], modes["harness_error"], modes["resolved"]) == (1, 0, 7)
+
+
+def test_every_failure_mode_has_a_line(built: tuple[Path, ReportData]) -> None:
+    assert set(get_args(FailureMode)) <= set(md.FAILURE_MODES)
+    chart = (built[0] / "report" / "figures" / "failure_modes.svg").read_text()
+    # Every run of the agent is in some part of its bar.
+    for config_id, row in built[1].groups["pooled"].items():
+        parts = re.findall(rf"<title>{config_id}, [^:]+: (\d+)</title>", chart)
+        assert sum(map(int, parts)) == row.runs, config_id
+    assert len(svg.SERIES) == 8  # the checked palette, and no colour beyond it
+
+
+def test_a_solved_run_that_hit_a_limit_is_told(repo: Path) -> None:
+    edit_json(repo / MAIN / RUN_A / "run.json", lambda data: data.update(exit="timeout"))
+    other = repo / MAIN / "alpha-2.fake-a.s1.a1" / "run.json"
+    edit_json(other, lambda data: data.update(exit="error"))  # not a limit
+    build(repo)
+    for page in ("README.md", "report/README.md"):
+        text = (repo / page).read_text()
+        assert "fake-a, solved although the run had hit a limit: 2 of 7 (timeout 2)." in text
+
+
+def test_the_chart_draws_the_interval_that_the_table_prints(
+    built: tuple[Path, ReportData],
+) -> None:
+    text = (built[0] / "report" / "figures" / "pass1.svg").read_text()
+    mark = text.split("<title>fake-a: 88% [54")[1].split("</g>")[0]
+    whisker = re.search(r'<line x1="([0-9.]+)" y1="[0-9.]+" x2="([0-9.]+)"', mark)
+    # 0.5426 and 0.9772 of the 340 pixels that start at 210.
+    assert whisker is not None and whisker.groups() == ("394.5", "542.2")
+
+
+def test_the_page_of_an_unread_run_does_not_say_solved(built: tuple[Path, ReportData]) -> None:
+    page = (built[0] / "report" / MAIN / "beta-4.fake-a.s1.a1.md").read_text()
+    assert "| outcome | passes, not yet read by a person |" in page
+    assert "| solved |" not in page
+
+
+def test_a_verdict_and_a_failure_mode_that_disagree_stop_the_report(repo: Path) -> None:
+    edit_json(repo / MAIN / RUN_A / "grading.json", lambda data: data.update(failure_mode="unread"))
+    with pytest.raises(ReportError, match="disagree"):
+        build(repo)
+
+
+@pytest.mark.parametrize("mark", ["record", "agent"])
+def test_one_made_up_run_or_the_scripted_agent_is_enough(repo: Path, mark: str) -> None:
+    pretend_real(repo)
+    if mark == "record":
+        edit_json(repo / MAIN / RUN_A / "run.json", lambda data: data.update(synthetic=True))
+    else:
+        path = repo / "campaigns" / "made-up-main.yaml"
+        path.write_text(path.read_text().replace("agent: opencode", "agent: fake", 1))
+    result = CliRunner().invoke(app, ["report", "--campaign", "made-up-main"])
+    assert result.exit_code == 1 and "synthetic runs cannot be reported" in result.output
+
+
+def test_check_lists_pages_that_no_run_made(repo: Path) -> None:
+    build(repo)
+    made = [repo / "report" / MAIN / "alpha-1.fake-a.s9.a1.md", repo / "report/tasks/alpha-99.md"]
+    for path in made:
+        path.write_text("| outcome | solved |")
+    found = check_report(BOTH, repo / "runs", repo / "report", None, allow_synthetic=True)
+    assert found == sorted(map(str, made))
+
+
+def test_a_secret_in_a_run_stops_the_command(repo: Path) -> None:
+    pretend_real(repo)
+    secret = "gh" + "p_" + "aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"
+    path = repo / MAIN / RUN_A / "trajectory.jsonl"
+    first = json.loads(path.read_text().splitlines()[0])
+    path.write_text(json.dumps(first | {"kind": "tool_call", "input": f"export T={secret}"}) + "\n")
+    result = CliRunner().invoke(app, ["report", "--campaign", "made-up-main"])
+    assert result.exit_code == 1 and "may hold a secret" in result.output
+    assert secret not in result.output and not (repo / "report").exists()
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("a | b", "`a \\| b`"),
+        ("`x`", "`` `x` ``"),
+        ("one\n| two |", "`one \\| two \\|`"),
+        ("solved \u202e x", "`solved   x`"),
+        (" ", ""),
+    ],
+)
+def test_untrusted_text_is_a_code_span(text: str, shown: str) -> None:
+    assert md.code(text) == shown
+
+
+PAGE = FIXTURES.parent / "report-page"
+
+
+def first_screen(root: Path) -> str:
+    """What stands above the first section of the report."""
+    return (root / "report" / "README.md").read_text().split("\n## ")[0]
+
+
+def headline_row(root: Path, config_id: str) -> list[str]:
+    line = next(x for x in first_screen(root).splitlines() if x.startswith(f"| {config_id} |"))
+    return [cell.strip() for cell in line.strip("|").split(" | ")]
+
+
+def test_the_first_screen_has_every_rate_that_changes_the_reading(
+    built: tuple[Path, ReportData],
+) -> None:
+    root, data = built
+    row = headline_row(root, "fake-a")
+    # The headline, then if the waiting run were accepted, then with the dropped task's run.
+    assert [cell.split("%")[0] for cell in row[1:4]] == ["88", "100", "80"]
+    assert row[4] == "8 of 24 planned"
+    top = first_screen(root)
+    assert "**Not final.**" in top and "1 run waits for a person" in top
+    assert "32 of 96 planned runs are in" in top
+    assert "counts as not solved" in top
+    assert data.with_dropped["fake-a"].runs == 9
+    # A stranger can tell how big the test is, what was dropped and that this is no ranking.
+    assert "over 8 tasks" in top and "each task is to be run 3 times" in top
+    assert r"beta-9 (flaky\_f2p; runs left out: 3, solved: 0)" in top
+    assert "alpha-9" not in top  # dropped before any run: it changes no number
+    assert "not ranked" in top and "no known cost" not in top
+    block = (root / "README.md").read_text()
+    assert "**Not final.**" in block and "| 88% [54–98] | 100% [" in block
+
+
+def test_without_weak_tests_and_with_set_aside_tests(built: tuple[Path, ReportData]) -> None:
+    root, data = built
+    assert data.weak_tasks == ["alpha-1", "beta-1"]
+    assert data.set_aside_tasks == ["beta-2"]
+    rates = {
+        name: rows["fake-a"].pass1.point if rows["fake-a"].pass1 else None
+        for name, rows in (("weak", data.without_weak), ("aside", data.with_set_aside))
+    }
+    assert rates == {"weak": 0.8333, "aside": 0.875}
+    aside = data.with_set_aside["fake-c"].pass1
+    assert aside is not None and aside.point == 0.625  # one solved run fails a set-aside test
+    assert data.groups["pooled"]["fake-c"].pass1 is not None
+    text = (root / "report" / "README.md").read_text()
+    section = text.split("## Other ways to count")[1].split("\n## ")[0]
+    row = next(line for line in section.splitlines() if line.startswith("| fake-c |"))
+    assert row.startswith("| fake-c | 75% [") and "| 63% [" in row
+
+
+def test_a_set_aside_result_that_could_not_tell_is_not_a_pass(repo: Path) -> None:
+    run = repo / MAIN / "beta-2.fake-a.s1.a1" / "grading.json"
+    edit_json(run, lambda data: data.update(set_aside_failed=None))
+    rows = build(repo).with_set_aside
+    assert rows["fake-a"].solved == 6
+
+
+def test_every_new_ending_has_its_line(built: tuple[Path, ReportData]) -> None:
+    modes = built[1].failure_modes["fake-d"]
+    for mode in ("over_limit", "out_of_budget", "refused", "tests_hung"):
+        assert modes[mode] == 1, mode
+    assert built[1].failure_modes["fake-c"]["out_of_memory"] == 1
+    assert set(md.FAILURE_MODES) == set(get_args(FailureMode))
+
+
+def test_what_the_test_was_run_with_is_shown(built: tuple[Path, ReportData]) -> None:
+    text = (built[0] / "report" / "README.md").read_text()
+    section = text.split("## To repeat the test")[1].split("\n## ")[0]
+    for said in (
+        "| planned runs of each task | 3 |",
+        "| time limit of a run | 1800 s |",
+        "| time limit of the tests | 600 s |",
+        "`" + "0" * 64 + "`",
+        "0.0-made-up sha256 " + "f" * 64,
+        "sha256:" + "c" * 64,
+        "| fake-a: hosted by | `Made-up Host` |",
+        "| fake-a: token budget, in and out | 2000000 and 200000 |",
+        "| fake-a: context and output limit | 128000 and 16000 |",
+        "| fake-c: hosted by | not recorded |",
+        "| fake-c: token budget, in and out | not recorded |",
+    ):
+        assert said in section, said
+    page = (built[0] / "report" / MAIN / "alpha-1.fake-a.s1.a1.md").read_text()
+    assert "| input tokens | 100000 |" in page and "c" * 64 in page
+    task = (built[0] / "report" / "tasks" / "alpha-1.md").read_text()
+    assert "a" * 40 in task
+
+
+@pytest.mark.parametrize("missing", ["limits", "endpoint"])
+def test_a_headline_campaign_with_a_hosted_model_needs_limits_and_endpoint(
+    repo: Path, missing: str
+) -> None:
+    pretend_real(repo)
+    path = repo / "campaigns" / "made-up-main.yaml"
+    doc = yaml.safe_load(path.read_text())
+    doc["configs"][0][missing] = None
+    path.write_text(yaml.safe_dump(doc))
+    with pytest.raises(ReportError, match=r"fake-a.*token limits and endpoint"):
+        build(repo, campaigns=["made-up-main"])
+    doc["headline"] = False
+    path.write_text(yaml.safe_dump(doc))
+    build(repo, campaigns=["made-up-main"])
+    assert "not recorded" in (repo / "report" / "README.md").read_text()
+
+
+@pytest.mark.parametrize("address", ["https://api.example.invalid", "api.example.invalid", "a/b"])
+def test_an_endpoint_is_a_name_and_never_an_address(address: str) -> None:
+    plain = AgentConfig(
+        id="x", agent="opencode", model="m", effort=None, max_budget_usd=None,
+        max_turns=None, extra_args=[], endpoint="Made-up Host",
+    )  # fmt: skip
+    assert plain.endpoint == "Made-up Host"
+    with pytest.raises(ValidationError):
+        AgentConfig(
+            id="x", agent="opencode", model="m", effort=None, max_budget_usd=None,
+            max_turns=None, extra_args=[], endpoint=address,
+        )  # fmt: skip
+
+
+def test_too_few_tasks_to_tell(built: tuple[Path, ReportData]) -> None:
+    for name in ("README.md", "figures/paired.svg"):
+        text = (built[0] / "report" / name).read_text()
+        assert "too few tasks to tell" in text and "no detectable" not in text
+
+
+def test_every_model_with_unknown_training_data_is_named(built: tuple[Path, ReportData]) -> None:
+    text = (built[0] / "report" / "README.md").read_text()
+    assert "not known here for `made-up-model-b`, `made-up-model-c`, `made-up-model-d`" in text
+
+
+def test_an_ungraded_run_of_a_dropped_task_does_not_stop_the_report(repo: Path) -> None:
+    (repo / MAIN / "beta-9.fake-a.s1.a1" / "grading.json").unlink()
+    data = build(repo)
+    assert data.with_dropped["fake-a"].runs == 8
+    assert (
+        "runs left out: 3, solved: 0, never graded: 1" in [d.reason for d in data.excluded.tasks][1]
+    )
+
+
+def test_with_one_agent_there_is_nothing_to_compare(repo: Path) -> None:
+    build(repo, campaigns=["made-up-trial"])
+    text = (repo / "report" / "README.md").read_text()
+    assert "## Differences" not in text and "## Cost" not in text
+    assert "## All repos" not in text
+    assert sorted(p.name for p in (repo / "report" / "figures").iterdir()) == [
+        "failure_modes.svg",
+        "pass1.svg",
+    ]
+
+
+def test_the_pages_of_runs_are_not_ignored() -> None:
+    root = Path(__file__).resolve().parents[2]
+    ignored = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "-q", "report/runs/r1/a.md"], check=False
+    )
+    assert ignored.returncode == 1
+    raw = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "-q", "runs/r1/a/run.json"], check=False
+    )
+    assert raw.returncode == 0
+
+
+def test_no_hostile_text_leaves_its_code_span(built: tuple[Path, ReportData]) -> None:
+    """Read back as Markdown: what an agent wrote is never a link, a picture or markup."""
+    for page in (built[0] / "report").rglob("*.md"):
+        for token in MarkdownIt("gfm-like", {"linkify": False}).parse(page.read_text()):
+            for child in token.children or []:
+                if child.type == "link_open":
+                    target = str(child.attrGet("href"))
+                    assert "evil" not in target and "example.invalid" not in target, page
+                assert child.type != "html_inline", (page, child.content)
+    text = (built[0] / "report" / MAIN / "alpha-1.fake-a.s1.a1.md").read_text()
+    row = next(line for line in text.splitlines() if "[click]" in line)
+    cells = [t for t in MarkdownIt("gfm-like", {"linkify": False}).parse(
+        "|a|b|c|d|e|\n|-|-|-|-|-|\n" + row + "\n") if t.type == "td_open"]  # fmt: skip
+    assert len(cells) == 5
+
+
+def test_the_kept_page_is_what_these_runs_give(built: tuple[Path, ReportData]) -> None:
+    """``scripts/make_report_fixtures.py`` writes it, for reading where Markdown is rendered."""
+    assert files(PAGE) == files(built[0] / "report")
+
+
+def test_a_free_agent_that_solved_nothing_shows_no_price(repo: Path) -> None:
+    for path in (repo / MAIN).glob("*.fake-c.*/grading.json"):
+        edit_json(path, lambda data: data.update(NOT_SOLVED, review=[]))
+    build(repo)
+    row = headline_table_row(repo, "fake-c", "## alpha")
+    assert "$0 (free model); nothing solved" in row and "API-equivalent" not in row
+
+
+def test_a_model_that_was_only_asked_for_is_called_that(repo: Path) -> None:
+    for path in (repo / MAIN).glob("*.fake-b.*/run.json"):
+        edit_json(path, lambda data: data.update(model_id_reported=None))
+    assert build(repo).labels["fake-b"].model_id == "made-up-model-b (asked for, not reported)"
+
+
+def headline_table_row(root: Path, config_id: str, section: str) -> str:
+    text = (root / "report" / "README.md").read_text().split(f"\n{section}\n")[1]
+    return next(line for line in text.splitlines() if line.startswith(f"| {config_id} |"))
+
+
+def test_the_project_readme_lists_the_commands_that_do_nothing_yet() -> None:
+    text = (Path(__file__).resolve().parents[2] / "README.md").read_text()
+    said = text.split("## What does not exist yet")[1].split("\n## ")[0]
+    stubs = [
+        name
+        for name in ("freeze", "run", "grade", "report", "status", "doctor")
+        if "not implemented yet" in CliRunner().invoke(app, [name]).output
+    ]
+    listed = said.split("The commands")[1].split("are listed")[0]
+    assert re.findall(r"`(\w+)`", listed) == stubs

@@ -1,5 +1,5 @@
 # Run artifacts (published only as a scanned Release asset)
-runs/
+/runs/
 staging/
 dist/
 # Queue databases
@@ -18,5 +18,3 @@ __pycache__/
 .superpowers/
 # How long a validation took on this machine
 tasks/*/*/timing.json
-# The report tests read made-up runs.
-!tests/fixtures/report/runs/

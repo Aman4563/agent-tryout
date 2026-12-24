@@ -21,6 +21,12 @@ configs:
   max_budget_usd: null
   max_turns: null
   extra_args: []
+  limits:
+    budget_input: 2000000
+    budget_output: 200000
+    context: 128000
+    output: 16000
+  endpoint: Made-up Host
 - id: fake-b
   agent: fake
   model: made-up-model-b
@@ -28,6 +34,12 @@ configs:
   max_budget_usd: null
   max_turns: null
   extra_args: []
+  limits:
+    budget_input: 2000000
+    budget_output: 200000
+    context: 128000
+    output: 16000
+  endpoint: Made-up Host
 - id: fake-c
   agent: fake
   model: made-up-model-c
@@ -35,6 +47,8 @@ configs:
   max_budget_usd: null
   max_turns: null
   extra_args: []
+  limits: null
+  endpoint: null
 - id: fake-d
   agent: fake
   model: made-up-model-d
@@ -42,7 +56,9 @@ configs:
   max_budget_usd: null
   max_turns: null
   extra_args: []
-samples: 1
+  limits: null
+  endpoint: null
+samples: 3
 agent_timeout_s: 1800
 grade_timeout_s: 600
 model_pins: {}

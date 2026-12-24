@@ -3,10 +3,11 @@
   "gates": [
     {
       "gate": "web_use",
-      "evidence": "made-up web call"
+      "evidence": "made-up web call to https://example.invalid :tada:"
     }
   ],
   "review": [],
+  "forged": false,
   "reading": null,
   "schema_version": 1,
   "run_id": "alpha-2.fake-b.s1.a1",
@@ -30,5 +31,7 @@
     "blocked_egress": 0,
     "retrieval_attempts": []
   },
-  "unstable": false
+  "unstable": false,
+  "refused_because": null,
+  "set_aside_failed": []
 }

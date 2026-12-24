@@ -12,7 +12,14 @@
       "effort": null,
       "max_budget_usd": null,
       "max_turns": null,
-      "extra_args": []
+      "extra_args": [],
+      "limits": {
+        "budget_input": 2000000,
+        "budget_output": 200000,
+        "context": 128000,
+        "output": 16000
+      },
+      "endpoint": "Made-up Host"
     },
     {
       "id": "fake-b",
@@ -21,7 +28,14 @@
       "effort": null,
       "max_budget_usd": null,
       "max_turns": null,
-      "extra_args": []
+      "extra_args": [],
+      "limits": {
+        "budget_input": 2000000,
+        "budget_output": 200000,
+        "context": 128000,
+        "output": 16000
+      },
+      "endpoint": "Made-up Host"
     },
     {
       "id": "fake-c",
@@ -30,7 +44,9 @@
       "effort": null,
       "max_budget_usd": null,
       "max_turns": null,
-      "extra_args": []
+      "extra_args": [],
+      "limits": null,
+      "endpoint": null
     },
     {
       "id": "fake-d",
@@ -39,7 +55,9 @@
       "effort": null,
       "max_budget_usd": null,
       "max_turns": null,
-      "extra_args": []
+      "extra_args": [],
+      "limits": null,
+      "endpoint": null
     }
   ],
   "frozen_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",

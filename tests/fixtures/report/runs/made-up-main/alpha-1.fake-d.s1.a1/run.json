@@ -14,7 +14,7 @@
   "started_at": "2026-11-01T12:00:00Z",
   "ended_at": "2026-11-01T12:01:08Z",
   "wall_s": 75.0,
-  "exit": "ok",
+  "exit": "over_limit",
   "exit_code": 0,
   "harness_reason": null,
   "timed_out": false,

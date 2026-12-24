@@ -16,7 +16,13 @@
   "status": "valid",
   "drop_reason": null,
   "drop_detail": null,
-  "set_aside": [],
+  "set_aside": [
+    {
+      "test": "tests/test_calc.py::test_extra",
+      "group": "f2p",
+      "reason": "made-up: nobody asked for it"
+    }
+  ],
   "incomplete_fix": {
     "resolves": false,
     "rejected_by_f2p": [

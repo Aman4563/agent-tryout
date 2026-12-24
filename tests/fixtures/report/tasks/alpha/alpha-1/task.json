@@ -21,7 +21,7 @@
   "labels": {
     "ai_coauthored": false,
     "solution_in_statement": false,
-    "weak_tests": null,
+    "weak_tests": true,
     "interface_note": true,
     "hint": null
   }

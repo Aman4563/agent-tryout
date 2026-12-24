@@ -2,6 +2,7 @@
   "verdict": "solved",
   "gates": [],
   "review": [],
+  "forged": false,
   "reading": null,
   "schema_version": 1,
   "run_id": "beta-3.fake-c.s1.a1",
@@ -25,5 +26,7 @@
     "blocked_egress": 0,
     "retrieval_attempts": []
   },
-  "unstable": false
+  "unstable": false,
+  "refused_because": null,
+  "set_aside_failed": []
 }

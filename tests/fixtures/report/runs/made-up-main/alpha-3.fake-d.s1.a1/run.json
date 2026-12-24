@@ -14,7 +14,7 @@
   "started_at": "2026-11-03T12:00:00Z",
   "ended_at": "2026-11-03T12:01:08Z",
   "wall_s": 89.0,
-  "exit": "ok",
+  "exit": "out_of_budget",
   "exit_code": 0,
   "harness_reason": null,
   "timed_out": false,

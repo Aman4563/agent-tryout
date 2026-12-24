@@ -8,6 +8,7 @@ import math
 import os
 import re
 import shlex
+from collections import Counter
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
@@ -17,6 +18,7 @@ import yaml
 
 from tryout import config, store
 from tryout.agents.base import load_decisions
+from tryout.grade.failure import NOT_GRADED
 from tryout.mine.freshness import freshness, load_cutoffs
 from tryout.report import md
 from tryout.report.data import (
@@ -53,6 +55,7 @@ __all__ = ["ReportError", "api_equivalent_usd", "build_report", "render_report"]
 START, END = "<!-- tryout:results:start -->", "<!-- tryout:results:end -->"
 # Ids become file names and link targets.
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
+_MODE_OF = {"solved": "resolved", "unread": "unread"}  # no other failure mode goes with these
 
 
 def api_equivalent_usd(usage: Usage, model_id: str, prices: list[Price]) -> float | None:
@@ -138,8 +141,17 @@ def _items(campaign: Campaign, runs_root: Path) -> list[Item]:
             raise ReportError(f"{run.run_id}: its config is not in campaign {campaign.id}")
         graded = path.parent / "grading.json"
         grading = Grading.model_validate_json(graded.read_bytes()) if graded.is_file() else None
+        if grading is not None:
+            mode = grading.failure_mode if grading.failure_mode in _MODE_OF.values() else None
+            if _MODE_OF.get(grading.verdict) != mode:
+                raise ReportError(f"{run.run_id}: its verdict and its failure mode disagree")
         found.append(Item(run, grading, path.parent))
     return found
+
+
+def _made_up(items: list[Item], configs: dict[str, AgentConfig]) -> bool:
+    """Is any run not a real agent's? The scripted agent's never is, whatever its record says."""
+    return any(i.run.synthetic or configs[i.run.config_id].agent == "fake" for i in items)
 
 
 def _load(campaign_ids: list[str], runs_root: Path, allow_synthetic: bool) -> Source:
@@ -149,13 +161,21 @@ def _load(campaign_ids: list[str], runs_root: Path, allow_synthetic: bool) -> So
     items = [item for campaign in campaigns for item in _items(campaign, runs_root)]
     if not items:
         raise ReportError("no runs to report")
-    if not allow_synthetic and any(item.run.synthetic for item in items):
-        raise ReportError("synthetic runs cannot be reported")
     configs: dict[str, AgentConfig] = {}
     for campaign in campaigns:
         for cfg in campaign.configs:
             if configs.setdefault(_safe(cfg.id), cfg) != cfg:
                 raise ReportError(f"config {cfg.id} differs between campaigns")
+    for campaign in campaigns:
+        for cfg in campaign.configs:
+            unrecorded = cfg.limits is None or cfg.endpoint is None
+            if campaign.headline and cfg.agent != "fake" and unrecorded:
+                raise ReportError(
+                    f"{cfg.id} in {campaign.id}: a headline campaign needs the token limits and "
+                    "endpoint of a hosted model"
+                )
+    if not allow_synthetic and _made_up(items, configs):
+        raise ReportError("synthetic runs cannot be reported")
     tasks: dict[str, TaskSpec] = {}
     for task_id in sorted({t for c in campaigns for t in c.task_ids}):
         if (store.task_dir(_safe(task_id)) / "task.json").is_file():
@@ -176,10 +196,46 @@ def _dropped_tasks(task_ids: set[str]) -> dict[str, str]:
     return {t: reason for t, reason in sorted(dropped.items()) if t in task_ids}
 
 
-def _row(source: Source, items: list[Item], tasks: list[str]) -> tuple[Row, dict[str, TaskScore]]:
+def _hit_a_limit(run: RunRecord) -> bool:
+    return run.timed_out or run.exit in ("timeout", "oom", "out_of_budget", "over_limit")
+
+
+def _slug(source: Source, task_id: str) -> str:
+    spec = source.tasks.get(task_id)
+    return spec.slug if spec else task_id.rpartition("-")[0]
+
+
+def _must_pass_set_aside(item: Item, tasks: set[str]) -> Item:
+    """The run as it would count if the set-aside tests decided too. Where the test run could not
+    tell how they ended, it has not passed them."""
+    grading = item.grading
+    if (
+        grading is None
+        or item.run.task_id not in tasks
+        or grading.set_aside_failed == []
+        or grading.verdict == "not_solved"
+    ):
+        return item
+    update = {"verdict": "not_solved", "failure_mode": "incomplete"}
+    return Item(item.run, grading.model_copy(update=update), item.folder)
+
+
+def _countable(item: Item) -> bool:
+    """Has this run a grading, or is it one that never gets one?"""
+    return item.grading is not None or item.run.exit in NOT_GRADED
+
+
+def _row(
+    source: Source, counted: list[Campaign], config_id: str, items: list[Item], tasks: list[str]
+) -> tuple[Row, dict[str, TaskScore]]:
     """One config's row over ``tasks``, and its scores on those it has a usable run for."""
+    planned = sum(
+        c.samples * len(set(tasks) & set(c.task_ids))
+        for c in counted
+        if any(cfg.id == config_id for cfg in c.configs)
+    )
     by_task = {t: [i for i in items if i.run.task_id == t] for t in tasks}
-    every = {t: task_score(t, source.tasks[t].slug, [i.graded for i in by_task[t]]) for t in tasks}
+    every = {t: task_score(t, _slug(source, t), [i.graded for i in by_task[t]]) for t in tasks}
     scores = {t: s for t, s in every.items() if s.n}
     counts = tally([i.graded for t in tasks for i in by_task[t]])
     usable = [i for t in scores for i in by_task[t] if tally([i.graded]).runs]
@@ -210,15 +266,24 @@ def _row(source: Source, items: list[Item], tasks: list[str]) -> tuple[Row, dict
             repos = by_repo(priced)
             api = rounded(math.fsum(cost_per_resolved(r) for r in repos) / len(repos), 4)
 
+    limits = [
+        "timeout" if i.run.timed_out else i.run.exit
+        for i in usable
+        if i.grading is not None and i.grading.verdict == "solved" and _hit_a_limit(i.run)
+    ]
+    accepted = [s.model_copy(update={"c": s.c + s.unread, "unread": 0}) for s in scores.values()]
     row = Row(
         n_tasks=len(scores),
         runs=counts.runs,
+        planned_runs=planned,
         solved=counts.solved,
         not_solved=counts.not_solved,
         unread=counts.unread,
         unstable=counts.unstable,
+        solved_at_limit=dict(sorted(Counter(limits).items())),
         not_counted=counts.not_counted,
         pass1=rounded_interval(rate_interval(list(scores.values()))) if scores else None,
+        pass1_if_accepted=rounded_interval(rate_interval(accepted)) if counts.unread else None,
         free=free,
         cost_per_resolved=cost,
         api_equivalent_per_resolved=api,
@@ -280,13 +345,23 @@ def _pair(a: str, b: str, scores: dict[str, dict[str, TaskScore]], rows: dict[st
     )
 
 
+def _with_runs(reason: str, items: list[Item]) -> str:
+    """Why something is left out, with what the reader does not get to see because of it."""
+    if not items:
+        return reason
+    solved = tally([i.graded for i in items if _countable(i)]).solved
+    text = f"{reason}; runs left out: {len(items)}, solved: {solved}"
+    ungraded = sum(not _countable(i) for i in items)
+    return text + (f", never graded: {ungraded}" if ungraded else "")
+
+
 def _label(cfg: AgentConfig, items: list[Item]) -> Label:
     runs = [i.run for i in items]
     days = sorted(r.started_at.date() for r in runs)
     return Label(
         agent=cfg.agent,
         cli_version=", ".join(sorted({r.cli_version for r in runs})) or "not run",
-        model_id=", ".join(sorted({r.model_id_reported or cfg.model for r in runs})) or cfg.model,
+        model_id=", ".join(sorted({md.model_of(r, cfg) for r in runs})) or cfg.model,
         effort=cfg.effort,
         first_run_date=days[0] if days else None,
         last_run_date=days[-1] if days else None,
@@ -356,11 +431,11 @@ def _data(source: Source) -> ReportData:
     rows: dict[str, Row] = {}
     scores: dict[str, dict[str, TaskScore]] = {}
     for c in configs:
-        rows[c], scores[c] = _row(source, items[c], tasks)
+        rows[c], scores[c] = _row(source, counted, c, items[c], tasks)
     groups = {"pooled": rows}
     for slug in sorted({source.tasks[t].slug for t in tasks}):
         own = [t for t in tasks if source.tasks[t].slug == slug]
-        groups[slug] = {c: _row(source, items[c], own)[0] for c in configs}
+        groups[slug] = {c: _row(source, counted, c, items[c], own)[0] for c in configs}
 
     labels = {c: _label(source.configs[c], items[c]) for c in configs}
     cutoffs_file = config.REPO_ROOT / "data" / "model_cutoffs.yaml"
@@ -372,14 +447,62 @@ def _data(source: Source) -> ReportData:
         newer = [
             t for t in tasks if freshness(source.tasks[t].merged_at, model, cutoffs) == "fresh"
         ]
-        fresh[model] = {c: _row(source, items[c], newer)[0] for c in configs}
+        fresh[model] = {c: _row(source, counted, c, items[c], newer)[0] for c in configs}
+    weak = [t for t in tasks if source.tasks[t].labels.weak_tests]
+    others = [t for t in tasks if t not in weak]
+    without_weak = {
+        c: _row(source, counted, c, items[c], others)[0] for c in configs if weak and others
+    }
+
+    set_aside = [
+        t
+        for t in tasks
+        if (store.task_dir(t) / "validation.json").is_file() and store.read_validation(t).set_aside
+    ]
+    with_set_aside = {
+        c: _row(
+            source,
+            counted,
+            c,
+            [_must_pass_set_aside(i, set(set_aside)) for i in items[c]],
+            tasks,
+        )[0]
+        for c in configs
+        if set_aside
+    }
+    left_out = {
+        c: [
+            i
+            for i in source.items
+            if i.run.config_id == c
+            and i.run.campaign in ids
+            and i.run.task_id in dropped
+            and _countable(i)
+        ]
+        for c in configs
+    }
+    ran_dropped = sorted({i.run.task_id for found in left_out.values() for i in found})
+    with_dropped = {
+        c: _row(source, counted, c, items[c] + left_out[c], sorted(tasks + ran_dropped))[0]
+        for c in configs
+        if ran_dropped
+    }
+    unknown_training = sorted(
+        {
+            md.model_of(i.run, source.configs[c])
+            for c in configs
+            for i in items[c]
+            if not any((i.run.model_id_reported or "").startswith(cut.match) for cut in cutoffs)
+            or i.run.model_id_reported is None
+        }
+    )
 
     modes = {
         c: {m: [_mode(i) for i in items[c]].count(m) for m in md.FAILURE_MODES} for c in configs
     }
     manifests = {c.id: _manifest(c.id) for c in source.campaigns}
     jobs = [
-        Dropped(id=d["job_id"], reason=d["reason"])
+        Dropped(id=f"{d['task_id']}.{d['config_id']}", reason=d["reason"])
         for c in source.campaigns
         for d in _jsonl(config.REPO_ROOT / "campaigns" / c.id / "drops.jsonl")
     ]
@@ -387,14 +510,24 @@ def _data(source: Source) -> ReportData:
         campaigns=[
             Dropped(
                 id=c.id,
-                reason=f"not a headline campaign "
-                f"({sum(i.run.campaign == c.id for i in source.items)} runs)",
+                reason=_with_runs(
+                    "not a headline campaign", [i for i in source.items if i.run.campaign == c.id]
+                ),
             )
             for c in source.campaigns
             if c not in counted
         ],
         configs=[Dropped(id=c, reason="terms of use in doubt") for c in sorted(in_doubt)],
-        tasks=[Dropped(id=t, reason=reason) for t, reason in dropped.items()],
+        tasks=[
+            Dropped(
+                id=t,
+                reason=_with_runs(
+                    reason,
+                    [i for i in source.items if i.run.task_id == t and i.run.campaign in ids],
+                ),
+            )
+            for t, reason in dropped.items()
+        ],
         jobs=jobs,
         amendments=[a for c in source.campaigns for a in manifests[c.id][1]],
     )
@@ -403,12 +536,19 @@ def _data(source: Source) -> ReportData:
     return ReportData(
         campaigns=[c.id for c in source.campaigns],
         headline=headline,
-        made_up=any(i.run.synthetic for i in source.items),
+        made_up=_made_up(source.items, source.configs),
         manifests={c: sha for c, (sha, _) in manifests.items()},
         labels=labels,
         groups=groups,
         paired=[_pair(a, b, scores, rows) for a, b in combinations(configs, 2)],
         fresh=fresh,
+        weak_tasks=weak,
+        without_weak=without_weak,
+        set_aside_tasks=set_aside,
+        with_set_aside=with_set_aside,
+        with_dropped=with_dropped,
+        planned_passes=max(c.samples for c in counted),
+        unknown_training=unknown_training,
         failure_modes=modes,
         process={c: _process(items[c]) for c in configs},
         grader=Agreement(agreeing=total - unstable, double_graded=total, unstable=unstable),

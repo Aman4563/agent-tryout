@@ -155,6 +155,7 @@ def report_command(
     from tryout import config
     from tryout.report.build import ReportError, build_report
     from tryout.report.check import check_report
+    from tryout.secrets.redact import scan_tree
 
     out = config.REPO_ROOT / out
     readme = None if readme is None else config.REPO_ROOT / readme
@@ -164,7 +165,12 @@ def report_command(
             stale = check_report(campaign, runs, out, readme)
             for path in stale:
                 typer.echo(path)
+            if readme is None:
+                typer.echo("not checked: the results block of a README (give --readme)", err=True)
             raise typer.Exit(1 if stale else 0)
+        for name in campaign:
+            if found := scan_tree(runs / name, []):
+                raise ReportError(f"runs/{name}/{found[0].path} may hold a secret; nothing written")
         data = build_report(campaign, runs, out, readme)
     except (OSError, ValueError, ReportError) as error:
         typer.echo(f"tryout report: {error}", err=True)

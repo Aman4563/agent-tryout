@@ -47,12 +47,15 @@ class Row(_Model):
 
     n_tasks: int  # tasks with a usable run
     runs: int
+    planned_runs: int  # on these tasks, in all passes; the rest is to come or was dropped
     solved: int
     not_solved: int
     unread: int  # pass the tests and wait for a person: not solved, and not "not solved"
     unstable: int
+    solved_at_limit: dict[str, int]  # solved runs that had run into a limit, by which
     not_counted: int
     pass1: Interval | None
+    pass1_if_accepted: Interval | None  # if every waiting result were accepted; None if none waits
     free: bool
     cost_per_resolved: Interval | None  # None for a free model, or with an unknown cost
     api_equivalent_per_resolved: float | None  # for a free model or an unreported cost
@@ -119,6 +122,13 @@ class ReportData(_Model):
     groups: dict[str, dict[str, Row]]  # "pooled" and each repo, then config id
     paired: list[PairRow]
     fresh: dict[str, dict[str, Row]]  # model id, then config id, on tasks newer than its data
+    weak_tasks: list[str]  # tasks whose tests miss an obvious mistake
+    without_weak: dict[str, Row]  # by config id; empty if there are none, or no others
+    set_aside_tasks: list[str]  # tasks with tests that do not decide
+    with_set_aside: dict[str, Row]  # a run must pass those tests too; empty without such tasks
+    planned_passes: int  # the most runs of each task that any campaign plans
+    with_dropped: dict[str, Row]  # the dropped tasks' graded runs counted; empty without any
+    unknown_training: list[str]  # models whose end of training data is not known
     failure_modes: dict[str, dict[str, int]]
     process: dict[str, dict[str, Metric]]
     grader: Agreement
@@ -129,7 +139,8 @@ class ReportData(_Model):
 def rounded(value: float | None, digits: int) -> float | None:
     if value is None or not math.isfinite(value):
         return value
-    return round(value, digits) + 0.0  # never -0.0
+    # Sums of money land exactly halfway often enough, and there the last bit would decide.
+    return round(value + 1e-9, digits) + 0.0  # never -0.0
 
 
 def rounded_interval(interval: Interval, digits: int = 4) -> Interval:

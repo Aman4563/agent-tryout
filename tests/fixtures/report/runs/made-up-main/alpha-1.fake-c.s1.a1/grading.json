@@ -2,6 +2,7 @@
   "verdict": "not_solved",
   "gates": [],
   "review": [],
+  "forged": false,
   "reading": null,
   "schema_version": 1,
   "run_id": "alpha-1.fake-c.s1.a1",
@@ -11,7 +12,7 @@
   "discarded_test_edits": [],
   "protected_edits_removed": [],
   "collection_error": false,
-  "failure_mode": "incomplete",
+  "failure_mode": "out_of_memory",
   "process": {
     "steps": 5,
     "turns": 3,
@@ -25,5 +26,7 @@
     "blocked_egress": 0,
     "retrieval_attempts": []
   },
-  "unstable": false
+  "unstable": false,
+  "refused_because": null,
+  "set_aside_failed": []
 }

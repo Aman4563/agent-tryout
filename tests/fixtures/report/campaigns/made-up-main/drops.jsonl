@@ -1,1 +1,1 @@
-{"job_id": "made-up-main/alpha-2/fake-b/s2", "task_id": "alpha-2", "config_id": "fake-b", "reason": "made-up: out of attempts", "attempts": 3, "at": "2026-11-02T12:00:00+00:00"}
+{"job_id": "made-up-main/alpha-2/fake-b/s2", "task_id": "alpha-2", "config_id": "fake-b", "reason": "made-up: out of attempts, see https://example.invalid :tada:", "attempts": 3, "at": "2026-11-02T12:00:00+00:00"}
