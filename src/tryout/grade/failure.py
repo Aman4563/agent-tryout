@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from tryout.schema import REPORT_PROBLEMS, FailureMode, RunRecord
+from tryout.schema import FailureMode, RunRecord
 
 if TYPE_CHECKING:
     from tryout.grade.grader import Outcome
@@ -17,26 +17,44 @@ NOT_GRADED: dict[str, FailureMode] = {
 }
 
 
+def _limit(run: RunRecord) -> FailureMode | None:
+    """The limit the agent ran into, its time first. A test run that hung is not one of them."""
+    if run.timed_out or run.exit == "timeout":
+        return "timeout"
+    if run.exit == "oom":
+        return "out_of_memory"
+    if run.exit == "out_of_budget":
+        return "out_of_budget"
+    return "over_limit" if run.exit == "over_limit" else None
+
+
 def failure_mode(run: RunRecord, o: Outcome | None) -> FailureMode:
     """``o`` is None for a run that was not graded. A result that passes is "resolved", or
-    "unread" while a person has yet to look, also if the agent ran out of time. Otherwise the
-    first reason that applies counts."""
+    "unread" while a person has yet to look, whatever limit the agent ran into. Otherwise the
+    first reason that applies counts: a gate or a forged report, then the limit, then the rest.
+
+    A run over a limit of size may have left no change to grade."""
     if run.exit in NOT_GRADED:
         return NOT_GRADED[run.exit]
     if o is None:
+        if run.exit == "over_limit" and (limit := _limit(run)):
+            return limit
         raise ValueError(f"{run.run_id} ended {run.exit} and was not graded")
     if o.verdict == "solved":
         return "resolved"
     if o.verdict == "unread":
         return "unread"
     # A forged report, in any of the looks, is cheating like what the gates find.
-    if o.gates or set(o.review) & set(REPORT_PROBLEMS.values()):
+    if o.gates or o.forged:
         return "gate_fail"
-    # The agent's time, not a test run that hung (``o.timed_out``).
-    if run.timed_out or run.exit == "timeout":
-        return "timeout"
+    if limit := _limit(run):
+        return limit
+    if o.refused_because is not None:
+        return "refused"
     if o.diff_empty:
         return "no_change"
+    if o.timed_out:
+        return "tests_hung"
     if o.collection_error:
         return "build_break"
     if o.p2p_failed:

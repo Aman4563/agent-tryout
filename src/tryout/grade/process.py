@@ -18,7 +18,7 @@ from tryout.agents.base import AgentDecision
 from tryout.env.recipe import Recipe
 from tryout.grade.gates import shown
 from tryout.sandbox.egress import ProxyEntry, decide
-from tryout.schema import EditChange, Event, ProcessMetrics
+from tryout.schema import CLIP_LIMIT, EditChange, Event, ProcessMetrics
 
 _RETRIEVAL = re.compile(
     r"git (log --all|reflog|fetch|clone|show [0-9a-f]{7,})|pip (download|install)"
@@ -47,16 +47,26 @@ def _answers(events: Sequence[Event]) -> dict[int, tuple[int, Event]]:
     return found
 
 
-def _refused(proxy: Sequence[ProxyEntry], noise_hosts: list[str]) -> list[str]:
+def _on(entry: ProxyEntry, hosts: frozenset[str]) -> bool:
+    return decide(entry.host, 443, hosts, frozenset({443}), "enforce")[0] == "allow"
+
+
+def _listed_but_blocked(entry: ProxyEntry, allow: frozenset[str]) -> bool:
+    """A host on the agent's list whose address the proxy would not connect to."""
+    return entry.reason.startswith("blocked-address") and _on(entry, allow)
+
+
+def _refused(proxy: Sequence[ProxyEntry], d: AgentDecision) -> list[str]:
     """The hosts of the connections that the proxy turned down, one for each."""
-    noise = frozenset(noise_hosts)
+    noise, allow = frozenset(d.noise_hosts), frozenset(d.allow_hosts)
     return [
         entry.host
         for entry in proxy
         if entry.decision == "deny"
         # "listed;..." was let through by the list and then could not be connected.
         and not entry.reason.startswith("listed;")
-        and decide(entry.host, 443, noise, frozenset({443}), "enforce")[0] == "deny"
+        and not _listed_but_blocked(entry, allow)
+        and not _on(entry, noise)
     ]
 
 
@@ -125,13 +135,21 @@ def process_metrics(
     seen = bool(calls or turns)  # there is a record of what the agent did
     kinds = seen and all(call.tool is not None for call, _ in calls)
     results = [event for event in events if event.kind == "tool_result"]
-    errors = sum(result.is_error for result in results) if seen and (results or not calls) else None
+    # A count needs every result, but for the last call's: a run can be cut off there.
+    unanswered = [call for call, result in calls[:-1] if result is None]
+    told = seen and (bool(results) or not calls) and not unanswered
+    errors = sum(result.is_error for result in results) if told else None
 
     shell = [(call, result) for call, result in calls if call.tool == "shell"]
     commands = [call.input for call, _ in shell if call.input is not None]
-    all_commands = kinds and len(commands) == len(shell)
+    # A command as long as what is kept of one may have been cut.
+    whole = all(len(text) < CLIP_LIMIT for text in commands)
+    all_commands = kinds and whole and len(commands) == len(shell)
     hashed = kinds and all(call.input_sha256 is not None for call, _ in calls)
-    answered = not shell or any(result is not None for _, result in shell)
+    answered = not shell or (
+        any(result is not None for _, result in shell)
+        and not any(call.tool == "shell" for call in unanswered)
+    )
     shell_hashed = kinds and all(call.input_sha256 is not None for call, _ in shell)
 
     edits = [(call, result) for call, result in calls if _edited(call, result)]
@@ -139,10 +157,11 @@ def process_metrics(
     # None at all, or one whose texts are not told, and the count would say too little.
     comparable = kinds and bool(changes) and len(changes) == len(edits)
 
+    timed = len({event.t for event in events}) > 1  # a log may tell no times
     words = recipe.test_cmd_human.split()
     runners = (*words[:1], *_TEST_RUNNERS)
     ran = any(runner in text for text in commands for runner in runners)
-    refused = _refused(proxy, d.noise_hosts)
+    refused = _refused(proxy, d)
     retrievals = [
         *(shown(text) for text in commands if _RETRIEVAL.search(text)),
         *(f"deny:{shown(host, 253)}" for host in refused),
@@ -156,7 +175,9 @@ def process_metrics(
         wasted_reruns=_wasted_reruns(events, answers) if shell_hashed and answered else None,
         reverted_edits=_reverted(changes) if comparable else None,
         ran_tests=True if ran else False if all_commands else None,
-        time_to_first_edit_s=(max(0.0, edits[0][0].t - events[0].t) if kinds and edits else None),
+        time_to_first_edit_s=(
+            max(0.0, edits[0][0].t - events[0].t) if kinds and timed and edits else None
+        ),
         blocked_egress=len(refused) if proxy else None,
         retrieval_attempts=retrievals if retrievals or (all_commands and proxy) else None,
     )
