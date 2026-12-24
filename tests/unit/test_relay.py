@@ -1390,7 +1390,7 @@ def test_a_reply_clearly_longer_than_asked_is_broken_off_and_paid_for(name: str)
     got = sum(relay._text_bytes(c["delta"]) for o in objects(body) for c in o["choices"])
     assert b"[DONE]" not in body and got <= 16 * 100 + 4096, "no more than that is passed on"
     # What had come by then was more than asked for, so it is charged as that.
-    assert 16 * 100 < 4 * entry.output_tokens and entry.output_tokens >= 100
+    assert 4 * entry.output_tokens > 16 * 100, "not only the 100 that were asked for"
     assert world.relay.meter.output_left == SETTINGS.budget_output - entry.output_tokens
 
 
@@ -1425,7 +1425,7 @@ def serve_until_its_end(lasts_s: float, *, sleeps: Callable[[], None] | None = N
         running = asyncio.create_task(relay.serve(SETTINGS, "127.0.0.1", port, log, lasts_s))
         for _ in range(200):
             with contextlib.suppress(OSError):
-                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                _, writer = await asyncio.open_connection("127.0.0.1", port)
                 break
             await asyncio.sleep(0.01)
         writer.write(b"POST /v1/chat/completions HTTP/1.1\r\n")

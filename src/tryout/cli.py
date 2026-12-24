@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+import signal
 import subprocess
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from enum import StrEnum
 from pathlib import Path
+from types import FrameType
 from typing import TYPE_CHECKING, Annotated
 
 import typer
@@ -367,6 +370,29 @@ def secrets_login(
     typer.echo(f"stored {auth.keychain} ({count} bytes)")
 
 
+@contextmanager
+def _ending_as_on_ctrl_c() -> Iterator[None]:
+    """Closing the terminal (SIGHUP) and ``kill`` (SIGTERM) end the block as Ctrl-C does, so
+    that everything it started is removed. A signal that is ignored already, as under
+    ``nohup``, stays ignored. Only the first one counts."""
+    signals = (signal.SIGHUP, signal.SIGTERM)
+
+    def interrupt(number: int, frame: FrameType | None) -> None:
+        for each in signals:
+            signal.signal(each, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    before = {each: signal.getsignal(each) for each in signals}
+    for each in signals:
+        if before[each] is signal.SIG_DFL:
+            signal.signal(each, interrupt)
+    try:
+        yield
+    finally:
+        for each in signals:
+            signal.signal(each, before[each])
+
+
 class SpikePrompt(StrEnum):
     trivial = "trivial"
     web = "web"
@@ -391,5 +417,6 @@ def spike_command(
     """Run one agent once on the toy repo in the sandbox and record what it did."""
     from tryout import spike
 
-    path = spike.run_spike(cli, prompt.value, egress.value, record, model=model)
+    with _ending_as_on_ctrl_c():
+        path = spike.run_spike(cli, prompt.value, egress.value, record, model=model)
     typer.echo(str(path))

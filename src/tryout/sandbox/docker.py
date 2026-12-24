@@ -69,17 +69,24 @@ def rm_by_label(run_id: str) -> list[str]:
             found = _lines([*listing, "--filter", selector])
             if found:
                 run([*removal, *found], check=False)
-    left: list[str] = []
+    return by_label(run_id)
+
+
+def by_label(run_id: str) -> list[str]:
+    """The containers, networks and volumes labelled ``tryout.run=<run_id>`` ("volume NAME"),
+    and what could not be listed."""
+    selector = f"label=tryout.run={run_id}"
+    found: list[str] = []
     for kind, listing in (
         ("container", ["ps", "-a", "--format", "{{.Names}}"]),
         ("network", ["network", "ls", "--format", "{{.Name}}"]),
         ("volume", ["volume", "ls", "--format", "{{.Name}}"]),
     ):
         try:
-            left += [f"{kind} {name}" for name in _lines([*listing, "--filter", selector])]
+            found += [f"{kind} {name}" for name in _lines([*listing, "--filter", selector])]
         except (subprocess.SubprocessError, OSError) as exc:
-            left.append(f"{kind}s that could not be listed ({type(exc).__name__})")
-    return left
+            found.append(f"{kind}s that could not be listed ({type(exc).__name__})")
+    return found
 
 
 def network_create_internal(name: str, *, labels: dict[str, str] | None = None) -> None:

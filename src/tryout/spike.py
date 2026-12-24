@@ -18,16 +18,19 @@ deletes the run.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -35,7 +38,7 @@ from typing import Literal
 from tryout import config
 from tryout.agents import opencode
 from tryout.agents.base import AgentAdapter, AgentDecision, SessionIdRejected, get_adapter
-from tryout.sandbox import allowance, collect, docker, toy
+from tryout.sandbox import allowance, collect, docker, leftovers, toy
 from tryout.sandbox.container import WORKSPACE, AgentSandbox, RelaySetup
 from tryout.sandbox.relay import RelayLog, read_relay_log
 from tryout.sandbox.workspace import populate
@@ -936,6 +939,17 @@ def _relay_summary(log: RelayLog | None) -> dict[str, object] | None:
     }
 
 
+@contextmanager
+def _undisturbed() -> Iterator[None]:
+    """Ignore the signals that end the program for the block."""
+    before = {each: signal.signal(each, signal.SIG_IGN) for each in (signal.SIGHUP, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for each, handler in before.items():
+            signal.signal(each, handler)
+
+
 def _remove(box: AgentSandbox) -> None:
     """Remove everything the run started. A failure is printed, not raised: it would hide a run
     already kept, or the error that ended it. What is still there is named: a container may hold
@@ -951,7 +965,10 @@ def _remove(box: AgentSandbox) -> None:
             problems.append(f"still there: {', '.join(left)}")
     except Exception as exc:
         problems.append(f"removal by label failed ({type(exc).__name__})")
-    if problems:
+    if not problems:
+        leftovers.forget(box.run_id)  # or the next start looks for them again
+        return
+    with contextlib.suppress(OSError):  # the terminal may be closed
         print(
             f"warning: could not remove everything of {box.run_id}: {'; '.join(problems)}. "
             "A container may hold its credentials, a volume unredacted output. Find them with "
@@ -995,18 +1012,21 @@ def run_spike(
     cfg = _config(cli, model)
     setup = _relay(cfg, secret_override)
     run_id = f"spike-{cli.replace('_', '-')}-{prompt}-{secrets.token_hex(3)}"
-    if setup is None or secret_override is not None:  # a test's credential: not the day's allowance
-        staging = _run_once(
-            adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, allowance.Use()
-        )
-    else:
-        try:
-            with allowance.booked(run_id, setup.limits) as use:
-                staging = _run_once(
-                    adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, use
-                )
-        except allowance.NoRoom as exc:
-            raise SpikeError(str(exc)) from None
+    leftovers.sweep()
+    with leftovers.held(run_id):
+        if setup is None or secret_override is not None:  # a test's credential: not booked
+            staging = _run_once(
+                adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, allowance.Use()
+            )
+        else:
+            try:
+                with allowance.booked(run_id, setup.limits) as use:
+                    staging = _run_once(
+                        adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, use
+                    )
+            except allowance.NoRoom as exc:
+                leftovers.forget(run_id)
+                raise SpikeError(str(exc)) from None
     if not record:
         return staging
     root = fixtures_root if fixtures_root is not None else config.REPO_ROOT / FIXTURES
@@ -1138,6 +1158,8 @@ def _run_once(
             shutil.rmtree(staging, ignore_errors=True)
         raise
     finally:
-        _remove(box)
+        # Another signal to end must not cut the removal short.
+        with _undisturbed():
+            _remove(box)
 
     return staging

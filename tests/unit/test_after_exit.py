@@ -116,6 +116,7 @@ def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
     (folder / "docker").chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    monkeypatch.setattr(config, "CACHE", tmp_path / "cache")
     monkeypatch.setattr(docker, "run", engine.run)
     monkeypatch.setattr(collect, "stream_to_file", engine.stream)
     monkeypatch.setattr(container, "egress_image", lambda: "egress:x")
@@ -614,6 +615,7 @@ def _left() -> int:
 def test_a_run_keeps_the_log_of_its_relay_and_says_what_it_used(relayed: FakeDocker) -> None:
     folder, meta = _run_relayed()
     assert meta["void_reason"] is None
+    assert list((config.CACHE / "runs").iterdir()) == [], "nothing to look for later"
     assert (folder / "relay.jsonl").read_bytes() == relayed.relay_log
     assert meta["relay"] == {
         "requests": 2, "unlogged": 0, "input_tokens": 2000, "output_tokens": 20, "estimated": 0,
@@ -726,7 +728,7 @@ def test_the_relay_of_a_run_outlasts_the_agent_by_five_minutes(
 
 
 def test_no_other_model_is_booked_at_the_price_of_this_one(relayed: FakeDocker) -> None:
-    with pytest.raises(spike.SpikeError, match="only @cf/zai-org/glm-4.7-flash"):
+    with pytest.raises(spike.SpikeError, match=r"only @cf/zai-org/glm-4\.7-flash"):
         spike.run_spike(
             "opencode", "trivial", "enforce", record=False,
             model="@cf/meta/llama-3.3-70b-instruct-fp8-fast",

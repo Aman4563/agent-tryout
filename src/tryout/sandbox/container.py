@@ -380,20 +380,25 @@ class AgentSandbox:
             feeder.start()
         timed_out = False
         deadline = started + timeout_s
-        while proc.poll() is None:
-            if over_cap.is_set():
-                # Killing the docker client would leave the agent running in the container.
-                self._signal_all("KILL")
-                self._reap(proc, _KILL_WAIT_S)
-                break
-            if time.monotonic() >= deadline:
-                timed_out = True
-                self._signal_all("TERM")
-                if not self._reap(proc, grace_s):
+        try:
+            while proc.poll() is None:
+                if over_cap.is_set():
+                    # Killing the docker client would leave the agent running in the container.
                     self._signal_all("KILL")
                     self._reap(proc, _KILL_WAIT_S)
-                break
-            time.sleep(_POLL_S)
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    self._signal_all("TERM")
+                    if not self._reap(proc, grace_s):
+                        self._signal_all("KILL")
+                        self._reap(proc, _KILL_WAIT_S)
+                    break
+                time.sleep(_POLL_S)
+        except BaseException:  # the run is stopped: the docker client goes with it
+            proc.kill()
+            proc.wait()
+            raise
         if proc.poll() is None:
             proc.kill()
             proc.wait()
