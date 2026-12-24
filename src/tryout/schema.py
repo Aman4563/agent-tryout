@@ -231,6 +231,8 @@ class RunRecord(Strict):
         "oom",
         "out_of_budget",  # it used up its token budget
         "over_limit",  # too much output, or a change or workspace over the size limits
+        "provider_failed",  # the model's provider did, at the end of the run
+        "request_rejected",  # the provider took a request of the agent for a wrong one
         "error",
         "rate_limited",
         "auth_failed",
@@ -240,6 +242,9 @@ class RunRecord(Strict):
     harness_reason: str | None
     timed_out: bool
     log_cut: bool = False  # the agent's log lacks its last line's end; see ``log_cut``
+    # Why the provider's faults, and not the agent, ended the run. Then it says nothing about the
+    # agent and is made again, once for each sample. ``exit`` still tells how it ended.
+    given_back: str | None = None
     usage: Usage
     synthetic: bool
     tool_sha: str
@@ -325,9 +330,12 @@ FailureMode = Literal[
     "out_of_memory",
     "out_of_budget",
     "over_limit",
+    "provider_failed",
+    "request_rejected",
     "tests_hung",
     "harness_error",
     "rate_limited",
+    "given_back",  # the provider ended the run, and it was made again
     "gate_fail",
     "timeout",
     "no_change",

@@ -59,6 +59,13 @@ def test_a_run_that_is_not_the_agents_doing_is_not_counted(exit_: str) -> None:
     assert (found.runs, found.solved, found.not_counted) == (1, 1, 1)
 
 
+def test_a_run_that_was_given_back_is_not_counted() -> None:
+    first = graded(1, exit="provider_failed")
+    given = first.run.model_copy(update={"given_back": "the provider failed"})
+    found = tally([GradedRun(given, None), graded(1, "not_solved", 2, exit="provider_failed")])
+    assert (found.runs, found.not_solved, found.not_counted) == (1, 1, 1)
+
+
 def test_a_grading_that_blames_the_harness_is_not_counted() -> None:
     found = tally([graded(1, "not_solved", failure_mode="harness_error")])
     assert (found.runs, found.not_counted, found.unstable) == (0, 1, 0)

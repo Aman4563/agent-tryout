@@ -24,6 +24,7 @@ class Limits(Strict):
     default_pause_minutes: float = Field(default=30, gt=0)
     max_pause_hours: float = Field(default=24, gt=0)  # then the limit is tried again
     max_harness_errors: int = Field(default=3, ge=1)
+    max_relay_faults: int = Field(default=2, ge=0)  # of one job; at one more the lane halts
     max_attempts: int = Field(default=3, ge=1)
     max_runs: int = Field(default=10, ge=1)  # also those that were given back
 
@@ -38,7 +39,7 @@ def load_limits() -> Limits:
 class Done:
     """The run stands, whatever it shows."""
 
-    reason: str | None = None  # the limit that ended it, in words
+    reason: str | None = None  # what ended it, in words, if it was not the agent
 
 
 @dataclass(frozen=True)
@@ -64,11 +65,13 @@ class HaltAll:
 Action = Done | Retry | PauseLane | HaltLane | HaltAll
 
 
-_LIMITS_RUN_INTO = {
+_ENDED_BY = {
     "timeout": "the run used up its time",
     "oom": "the run used up its memory",
     "out_of_budget": "the run used up its token budget",
     "over_limit": "too much output, or a change or workspace over the size limits",
+    "provider_failed": "the model's provider failed, and the run is not made again",
+    "request_rejected": "the model's provider took a request of the agent for a wrong one",
 }
 
 
@@ -90,24 +93,33 @@ class Governor:
         self._errors: dict[str, int] = {}  # harness errors in a row, by lane
 
     def decide(
-        self, run: RunRecord, exit_class: ExitClass, scan_findings: int, disk_free_gb: float
+        self,
+        run: RunRecord,
+        exit_class: ExitClass,
+        scan_findings: int,
+        disk_free_gb: float,
+        relay_faults: int = 0,
     ) -> list[Action]:
         """Secrets that survived redaction stop everything, and the run is left as it is. A full
-        disk stops everything too, but the run is settled first like any other."""
+        disk stops everything too, but the run is settled first like any other. ``relay_faults``:
+        how many runs of this job the relay has ended, this one included."""
         if scan_findings > 0:
             return [HaltAll("redaction failure")]
-        actions = self._settle(run, exit_class)
+        actions = self._settle(run, exit_class, relay_faults)
         if disk_free_gb < self._limits.disk_floor_gb:
             actions.append(HaltAll("disk"))
         return actions
 
-    def _settle(self, run: RunRecord, exit_class: ExitClass) -> list[Action]:
+    def _settle(self, run: RunRecord, exit_class: ExitClass, relay_faults: int) -> list[Action]:
         lane = self._lanes[run.config_id]
         ends = (run.exit, exit_class.kind)
         errors = self._errors.pop(lane, 0)
+        # The provider ended it, not the agent. Some time may cure the provider.
+        if run.given_back is not None:
+            return [PauseLane(self._until(None)), Retry(count_attempt=False)]
         # Before what the output reads like: a spent budget can read like a rate limit.
-        if run.exit in _LIMITS_RUN_INTO:
-            return [Done(_LIMITS_RUN_INTO[run.exit])]
+        if run.exit in _ENDED_BY:
+            return [Done(_ENDED_BY[run.exit])]
         if "auth_failed" in ends:
             return [HaltLane("401: owner sign-in needed"), Retry(count_attempt=False)]
         if "rate_limited" in ends:
@@ -115,6 +127,10 @@ class Governor:
         # Only our own faults end so, never a limit of the agent's: free, within ``max_runs``.
         if run.exit == "harness_error":
             errors += 1
+            # An agent may have found out how to break it, and each fault is a free run.
+            if relay_faults > self._limits.max_relay_faults:
+                stop = HaltLane(f"the relay failed {relay_faults} times in the same job")
+                return [Retry(count_attempt=False), stop]
             if errors >= self._limits.max_harness_errors:
                 stop = HaltLane(f"{errors} harness errors in a row")
                 return [Retry(count_attempt=False), stop]

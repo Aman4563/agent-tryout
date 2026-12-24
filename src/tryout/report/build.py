@@ -18,7 +18,7 @@ import yaml
 
 from tryout import config, store
 from tryout.agents.base import load_decisions
-from tryout.grade.failure import NOT_GRADED
+from tryout.grade.failure import not_graded
 from tryout.mine.freshness import freshness, load_cutoffs
 from tryout.report import md
 from tryout.report.data import (
@@ -226,7 +226,7 @@ def _must_pass_set_aside(item: Item, tasks: set[str]) -> Item:
 
 def _countable(item: Item) -> bool:
     """Has this run a grading, or is it one that never gets one?"""
-    return item.grading is not None or item.run.exit in NOT_GRADED
+    return item.grading is not None or not_graded(item.run) is not None
 
 
 def _counts(item: Item) -> bool:
@@ -390,7 +390,7 @@ def _label(cfg: AgentConfig, items: list[Item]) -> Label:
 def _mode(item: Item) -> str:
     if item.grading is not None:
         return item.grading.failure_mode
-    return NOT_GRADED.get(item.run.exit, "harness_error")
+    return not_graded(item.run) or "harness_error"
 
 
 def _process(items: list[Item]) -> dict[str, Metric]:
@@ -551,6 +551,11 @@ def _data(source: Source) -> ReportData:
             for t, reason in dropped.items()
         ],
         jobs=jobs,
+        given_back=[
+            Dropped(id=i.run.run_id, reason=i.run.given_back)
+            for i in source.items
+            if i.run.given_back is not None
+        ],
         amendments=[a for c in source.campaigns for a in manifests[c.id][1]],
     )
     # A change too large to collect was never tested, so no two test runs agree on it.

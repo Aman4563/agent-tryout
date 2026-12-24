@@ -64,7 +64,7 @@
   "bootstrap_seed": 4563,
   "amendments": [
     {
-      "night": "2026-11-02",
+      "day": "2026-11-02",
       "reason": "made-up amendment"
     }
   ]

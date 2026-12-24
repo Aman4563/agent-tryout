@@ -113,6 +113,7 @@ class Excluded(_Model):
     configs: list[Dropped]
     tasks: list[Dropped]
     jobs: list[Dropped]
+    given_back: list[Dropped]  # runs that the model's provider ended, and that were made again
     amendments: list[dict[str, str]]
 
 

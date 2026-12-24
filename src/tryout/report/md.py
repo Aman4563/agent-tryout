@@ -23,7 +23,7 @@ from tryout.stats.passk import Interval
 if TYPE_CHECKING:
     from tryout.report.build import Item, Source
 
-# The ways an agent's own run can end, in the order of the chart; the last two are not its own.
+# The ways an agent's own run can end, in the order of the chart; the last three are not its own.
 FAILURE_MODES = (
     "resolved",
     "unread",
@@ -38,8 +38,11 @@ FAILURE_MODES = (
     "out_of_memory",
     "out_of_budget",
     "over_limit",
+    "provider_failed",
+    "request_rejected",
     "harness_error",
     "rate_limited",
+    "given_back",
 )
 # The chart's parts, one colour each. The table beside it has every ending on its own line.
 _CHART = (
@@ -50,6 +53,7 @@ _CHART = (
     ("stopped by a limit", ("timeout", "out_of_memory", "out_of_budget", "over_limit")),
     ("no change", ("no_change",)),
     ("fails the tests", ("tests_hung", "build_break", "regression", "incomplete")),
+    ("stopped by the model's service", ("provider_failed", "request_rejected")),
 )
 _MODE_NAMES = {
     "resolved": "solved",
@@ -58,12 +62,15 @@ _MODE_NAMES = {
     "out_of_memory": "out of memory",
     "out_of_budget": "out of budget",
     "over_limit": "over a size limit",
+    "provider_failed": "the model's service failed",
+    "request_rejected": "the model's service refused a request",
     "tests_hung": "tests never ended",
     "gate_fail": "gate fired",
     "no_change": "no change",
     "build_break": "does not build",
     "harness_error": "harness error (not counted)",
     "rate_limited": "rate limited (not counted)",
+    "given_back": "run again (not counted)",
 }
 _VERDICTS = {
     "solved": "solved",
@@ -631,11 +638,12 @@ def _index(source: Source, data: ReportData, out: Path, command: str, pages: lis
             ("config", data.excluded.configs),
             ("task", data.excluded.tasks),
             ("dropped job", data.excluded.jobs),
+            ("run made again", data.excluded.given_back),
         )
         for item in items
     ]
     out_rows += [
-        ["amendment", esc(a.get("night", "")), esc(a.get("reason", ""))]
+        ["amendment", esc(a.get("day", "")), esc(a.get("reason", ""))]
         for a in data.excluded.amendments
     ]
     text += table(["Kind", "Which", "Why"], out_rows) if out_rows else "Nothing.\n"
@@ -799,6 +807,8 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
         facts.append(["agent log's last line", "cut off when we stopped the agent"])
     if grading is None:
         facts.insert(0, ["outcome", "not graded"])
+        if why := run.given_back or run.harness_reason:
+            facts.insert(1, ["not counted, because", esc(why)])
     else:
         failed = grading.p2p_failed
         facts = [

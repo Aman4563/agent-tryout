@@ -17,15 +17,26 @@ NOT_GRADED: dict[str, FailureMode] = {
 }
 
 
+# What can have ended a run before the agent was done, besides its time.
+_CUT_SHORT: dict[str, FailureMode] = {
+    "oom": "out_of_memory",
+    "out_of_budget": "out_of_budget",
+    "over_limit": "over_limit",
+    "provider_failed": "provider_failed",
+    "request_rejected": "request_rejected",
+}
+
+
+def not_graded(run: RunRecord) -> FailureMode | None:
+    """Why the run says nothing about the agent's work, or None if it does and is graded."""
+    return "given_back" if run.given_back is not None else NOT_GRADED.get(run.exit)
+
+
 def _limit(run: RunRecord) -> FailureMode | None:
-    """The limit the agent ran into, its time first. A test run that hung is not one of them."""
+    """What cut the run short, its time first. A test run that hung is not one of them."""
     if run.timed_out or run.exit == "timeout":
         return "timeout"
-    if run.exit == "oom":
-        return "out_of_memory"
-    if run.exit == "out_of_budget":
-        return "out_of_budget"
-    return "over_limit" if run.exit == "over_limit" else None
+    return _CUT_SHORT.get(run.exit)
 
 
 def failure_mode(run: RunRecord, o: Outcome | None) -> FailureMode:
@@ -36,8 +47,8 @@ def failure_mode(run: RunRecord, o: Outcome | None) -> FailureMode:
     solving the task.
 
     A run over a limit of size may have left no change to grade."""
-    if run.exit in NOT_GRADED:
-        return NOT_GRADED[run.exit]
+    if mode := not_graded(run):
+        return mode
     if o is None:
         if run.exit == "over_limit" and (limit := _limit(run)):
             return limit

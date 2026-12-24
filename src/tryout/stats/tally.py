@@ -2,7 +2,8 @@
 
 A run has one of three results. Only "solved" counts as solved, and "unread" (it passes the tests
 and a person has yet to read it) is counted on its own. A run that the harness, a rate limit or a
-failed sign-in ended says nothing about the agent: it is counted apart and scores nothing.
+failed sign-in ended, or that was given back as the model's provider failed, says nothing about the
+agent: it is counted apart and scores nothing.
 """
 
 from __future__ import annotations
@@ -11,7 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from statistics import median
 
-from tryout.grade.failure import NOT_GRADED
+from tryout.grade.failure import NOT_GRADED, not_graded
 from tryout.schema import Grading, RunRecord, Strict
 from tryout.stats.passk import TaskScore
 
@@ -43,7 +44,7 @@ def _usable(runs: Sequence[GradedRun]) -> list[tuple[RunRecord, Grading]]:
         run, grading = item.run, item.grading
         if grading is not None and grading.run_id != run.run_id:
             raise ValueError(f"the grading of {run.run_id} belongs to {grading.run_id}")
-        if run.exit in NOT_GRADED:
+        if not_graded(run):
             continue
         if grading is None:
             raise ValueError(f"{run.run_id} has no grading")

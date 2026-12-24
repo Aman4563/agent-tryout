@@ -346,7 +346,7 @@ def test_headline_excludes_nonheadline_items(repo: Path) -> None:
         "beta-9",
         "dropped job",
         "out of attempts",
-        "made-up amendment",
+        "| amendment | 2026-11-02 | made-up amendment |",
     ):
         assert item in excluded
 
@@ -516,6 +516,33 @@ def test_a_rate_limited_run_has_its_own_line(repo: Path) -> None:
     (folder / "grading.json").unlink()
     modes = build(repo).failure_modes["fake-a"]
     assert (modes["rate_limited"], modes["harness_error"], modes["resolved"]) == (1, 0, 7)
+
+
+GIVEN_BACK = "the model's provider failed at the end of the run"
+
+
+def test_a_run_that_was_given_back_is_told_with_its_reason(repo: Path) -> None:
+    name = "alpha-1.fake-a.s1.a2"
+    folder = add_run(repo, name, {}, attempt=2, exit="provider_failed", given_back=GIVEN_BACK)
+    (folder / "grading.json").unlink()
+    data = build(repo)
+    assert data.failure_modes["fake-a"]["given_back"] == 1
+    assert data.groups["pooled"]["fake-a"].runs == 8, "as without it"
+    text = (repo / "report" / "README.md").read_text()
+    assert "| run again (not counted) | 1 | 0 | 0 | 0 |" in text
+    assert f"| run made again | {name} | {GIVEN_BACK} |" in text.split("## Excluded")[1]
+    page = (repo / "report" / MAIN / f"{name}.md").read_text()
+    assert f"| not counted, because | {GIVEN_BACK} |" in page
+
+
+def test_a_fault_of_ours_is_told_on_the_runs_page(repo: Path) -> None:
+    name = "alpha-1.fake-a.s1.a2"
+    why = "relay_failed: the relay did not stop cleanly"
+    folder = add_run(repo, name, {}, attempt=2, exit="harness_error", harness_reason=why)
+    (folder / "grading.json").unlink()
+    build(repo)
+    page = (repo / "report" / MAIN / f"{name}.md").read_text()
+    assert "| not counted, because | relay\\_failed: the relay did not stop cleanly |" in page
 
 
 def test_every_failure_mode_has_a_line(built: tuple[Path, ReportData]) -> None:

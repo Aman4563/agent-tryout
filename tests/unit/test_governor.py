@@ -40,9 +40,13 @@ def decide(
     findings: int = 0,
     disk: float = 100.0,
     name: str = "one",
+    given_back: str | None = None,
+    relay_faults: int = 0,
 ) -> list[Action]:
-    record = factories.run_record().model_copy(update={"exit": exit, "config_id": name})
-    return g.decide(record, ExitClass(kind, reset), findings, disk)  # type: ignore[arg-type]
+    record = factories.run_record().model_copy(
+        update={"exit": exit, "config_id": name, "given_back": given_back}
+    )
+    return g.decide(record, ExitClass(kind, reset), findings, disk, relay_faults)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize("exit", ["ok", "error"])
@@ -101,6 +105,21 @@ def test_no_pause_is_longer_than_the_limit(hours: int, waits: int) -> None:
     assert pause == PauseLane(T + timedelta(hours=waits))
 
 
+@pytest.mark.parametrize("exit", ["provider_failed", "out_of_budget"])
+def test_a_run_that_is_given_back_is_made_again_after_a_pause(exit: str) -> None:
+    """Whatever ailed the provider, it gets some time to pass."""
+    pause = PauseLane(T + timedelta(minutes=30))
+    assert decide(governor(), exit, given_back="the provider failed") == [pause, FREE]
+
+
+def test_the_relay_may_fail_twice_in_one_job_and_then_a_person_looks() -> None:
+    """Or an agent that found out how to break it could earn one free run after the other."""
+    for faults in (1, 2):
+        assert decide(governor(), "harness_error", relay_faults=faults) == [FREE]
+    stop = HaltLane("the relay failed 3 times in the same job")
+    assert decide(governor(), "harness_error", relay_faults=3) == [FREE, stop]
+
+
 def test_any_other_end_breaks_the_row_of_errors() -> None:
     g = governor()
     for exit in ("harness_error", "harness_error", "ok", "harness_error", "harness_error"):
@@ -124,7 +143,9 @@ def test_the_limits_come_from_the_file_in_the_repository(
     [("timeout", "the run used up its time"),
      ("oom", "the run used up its memory"),
      ("out_of_budget", "the run used up its token budget"),
-     ("over_limit", "too much output, or a change or workspace over the size limits")],
+     ("over_limit", "too much output, or a change or workspace over the size limits"),
+     ("provider_failed", "the model's provider failed, and the run is not made again"),
+     ("request_rejected", "the model's provider took a request of the agent for a wrong one")],
 )  # fmt: skip
 def test_a_limit_of_the_agents_is_its_result_and_is_not_retried(exit: str, reason: str) -> None:
     g = governor()
@@ -134,5 +155,5 @@ def test_a_limit_of_the_agents_is_its_result_and_is_not_retried(exit: str, reaso
 
 
 def test_a_run_record_can_end_on_a_limit() -> None:
-    for exit in ("out_of_budget", "over_limit"):
+    for exit in ("out_of_budget", "over_limit", "provider_failed", "request_rejected"):
         RunRecord.model_validate({**factories.run_record().model_dump(), "exit": exit})

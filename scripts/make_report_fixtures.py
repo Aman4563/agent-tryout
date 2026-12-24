@@ -175,7 +175,7 @@ put(
         configs=cfgs,
         frozen_hash="d" * 64,
         bootstrap_seed=4563,
-        amendments=[{"night": "2026-11-02", "reason": "made-up amendment"}],
+        amendments=[{"day": "2026-11-02", "reason": "made-up amendment"}],
     ),
 )
 

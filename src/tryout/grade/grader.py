@@ -25,7 +25,7 @@ from tryout.agents.base import AgentDecision
 from tryout.env.recipe import Recipe
 from tryout.env.testrun import PatchError, TestRun, apply_patches, run_tests
 from tryout.grade.apply import FilteredDiff, HarnessVoid, Trees, filter_diff
-from tryout.grade.failure import NOT_GRADED, failure_mode
+from tryout.grade.failure import failure_mode, not_graded
 from tryout.grade.gates import gate_hits, shown
 from tryout.grade.process import process_metrics
 from tryout.mine.split import parse_diff_files
@@ -372,8 +372,9 @@ def grade(
 
     A run that says nothing about the agent is not to be graded: a ValueError.
     """
-    if run.exit in NOT_GRADED:
-        raise ValueError(f"{run.run_id}: a run that ended {run.exit} is never graded")
+    if not_graded(run):
+        how = run.exit if run.given_back is None else f"{run.exit} and was given back"
+        raise ValueError(f"{run.run_id}: a run that ended {how} is never graded")
     if run.exit == "over_limit" and not (run_dir / "agent.diff").is_file():
         return _nothing_collected(v, recipe, run_dir, d, run, proxy)
     o = grade_outcome(task, v, recipe, image, run_dir, timeout_s)

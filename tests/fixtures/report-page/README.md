@@ -127,8 +127,11 @@ Set aside: some tests of beta-2 ask for more than the issue tells, so they do no
 | out of memory | 0 | 0 | 1 | 0 |
 | out of budget | 0 | 0 | 0 | 1 |
 | over a size limit | 0 | 0 | 0 | 1 |
+| the model's service failed | 0 | 0 | 0 | 0 |
+| the model's service refused a request | 0 | 0 | 0 | 0 |
 | harness error (not counted) | 0 | 0 | 1 | 0 |
 | rate limited (not counted) | 0 | 0 | 0 | 0 |
+| run again (not counted) | 0 | 0 | 0 | 0 |
 | of all these: had hit a limit | 1 | 1 | 1 | 2 |
 
 ## Process
@@ -259,7 +262,7 @@ The runs themselves are in the Release asset `runs-made-up-trial.tar.gz`. The pa
 
 | Campaign | sha256 |
 | --- | --- |
-| made-up-main | 5f799fc30882785b66c42fca2d75d7df7cc4ac8c04cc351edf513f22fd6e9b6d |
+| made-up-main | ca07187995141248cb2bce0b62e7fe983d980b113e430a8899aca45c6c5a6db5 |
 | made-up-trial | none |
 
 ## Tasks
