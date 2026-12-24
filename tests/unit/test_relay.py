@@ -11,6 +11,7 @@ import base64
 import io
 import json
 import logging
+import socket
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -849,6 +850,7 @@ async def test_no_header_of_the_provider_is_passed_on(w: World) -> None:
 
 
 BODY = json.dumps(ask()).encode()
+MOST = 1 << 20
 SECOND = post(ask(model="another"))
 WRONG: dict[str, tuple[bytes, str]] = {
     "another path": (post(ask(), line="POST /v1/models HTTP/1.1"), "path"),
@@ -888,6 +890,7 @@ WRONG: dict[str, tuple[bytes, str]] = {
                            "size"),
     "too much": (b"POST /v1/chat/completions HTTP/1.1\r\nContent-Length: 999999999\r\n\r\n",
                  "size"),
+    "a byte too much": (post(BODY.ljust(MOST + 1)), "size"),
     "not JSON": (post(b"{"), "json"),
     "no object": (post([ask()]), "json"),
     "not a number": (post(BODY[:-1] + b', "temperature": NaN}'), "json"),
@@ -899,6 +902,11 @@ WRONG: dict[str, tuple[bytes, str]] = {
     "very many tools": (post(ask(tools=[{"type": "function", "function": {"name": "a"}}] * 999)),
                         "size"),
 }  # fmt: skip
+
+
+@scenario()
+async def test_the_longest_body_is_taken(w: World) -> None:
+    assert split(await w.send(post(BODY.ljust(MOST))))[0] == 200
 
 
 @pytest.mark.parametrize("name", WRONG)
@@ -951,7 +959,12 @@ async def test_a_client_that_sends_one_byte_at_a_time_is_dropped(w: World) -> No
 
 @scenario({"text": "x" * 120_000}, limits=replace(QUICK, total_s=20))
 async def test_a_client_that_does_not_read_is_dropped_and_still_pays(w: World) -> None:
-    _, writer = await asyncio.open_connection("127.0.0.1", w.port, limit=1024)
+    # The system would hold a reply of this length for the client, unless it is told not to.
+    w._relay.sockets[0].setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    client = socket.socket()
+    client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    client.connect(("127.0.0.1", w.port))
+    _, writer = await asyncio.open_connection(sock=client, limit=1024)
     writer.write(post(ask()))
     await until(w.lines)
     (entry,) = w.lines()
