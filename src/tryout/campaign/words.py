@@ -3,6 +3,7 @@ and what to do about it."""
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta
 
 from tryout import config
@@ -51,6 +52,14 @@ KEY_FOUND = "a key was found in what a run left"
 DISK = "disk"  # the governor's word
 
 
+_CODE = re.compile(r"[a-z]+(_[a-z]+)*: ")
+
+
+def plain(reason: str) -> str:
+    """A reason of ours without the code that it begins with."""
+    return _CODE.sub("", reason, count=1)
+
+
 def when(moment: datetime) -> str:
     """A time on the clock of whoever reads it."""
     return f"{moment.astimezone():%H:%M on %-d %B}"
@@ -64,8 +73,8 @@ def how_long(time: timedelta) -> str:
     return f"{hours} h {rest} min" if rest else f"{hours} h"
 
 
-def count(number: int, what: str) -> str:
-    return f"{number} {what}{'' if number == 1 else 's'}"
+def count(number: int, one: str, more: str | None = None) -> str:
+    return f"{number} {one if number == 1 else more or one + 's'}"
 
 
 def stopped(reason: str, campaign: str, floor_gb: float) -> str:

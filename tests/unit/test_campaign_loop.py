@@ -165,7 +165,8 @@ def test_a_run_that_a_sleep_of_the_computer_ended_is_made_again(scene: Scene) ->
     assert scene.run() == "finished"
     assert scene.names()[:3] == [FIRST, AGAIN, ALL[1]]
     assert record(FIRST).exit == "harness_error" and FIRST not in scene.graded
-    assert scene.told("made again", "relay")
+    assert scene.told("the relay reached the end of its time")
+    assert scene.told("the run is made again")
 
 
 def test_a_relay_that_fails_again_and_again_in_one_job_waits_for_a_person(scene: Scene) -> None:

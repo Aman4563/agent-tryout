@@ -83,7 +83,11 @@ def grade_campaign(campaign_id: str, *, say: Callable[[str], None] = print) -> l
     those that still have no grading."""
     setup = load(campaign_id)
     with _runner(setup, read_keys(setup), None, None, say) as runner:
-        runner.recover()
+        try:
+            runner.recover()
+        except KeyboardInterrupt:
+            runner.interrupted()
+            raise
         return [run.run_id for run in runner.ungraded()]
 
 
@@ -98,7 +102,11 @@ def _runner(
     campaign = setup.campaign
     journal = Journal(campaign.id, say, setup.lanes, keys.known())
     with alone(campaign.id):
-        _wait_for_docker(journal, lambda: False)
+        try:
+            _wait_for_docker(journal, lambda: False)
+        except KeyboardInterrupt:
+            say("Stopped. Nothing had begun.")
+            raise
         before = manifest.read(campaign.id)
         images = manifest.images(setup)
         made_with = manifest.keep(setup, images, clock.now().astimezone(UTC).date(), amend)
@@ -270,7 +278,8 @@ class Runner:
             self._finish(job, "retry", words.ALLOWANCE, count_attempt=False)
             return
         took = words.how_long(run.ended_at - run.started_at)
-        self.say(f"After {took}, {words.ENDED[run.exit]}.")
+        why = f": {words.plain(run.harness_reason)}" if run.harness_reason else ""
+        self.say(f"After {took}, {words.ENDED[run.exit]}{why}.")
         self._settle(job, run)
 
     def _cost(self, lane: str) -> float:
@@ -409,10 +418,10 @@ class Runner:
         if settled.state == "dropped":
             self.say(
                 f"{job.task_id}, pass {job.sample}, is given up after {settled.runs} runs without "
-                f"a result, the last because {why}. The report names it."
+                f"a result. The last one: {words.plain(why or '')}. The report names it."
             )
         elif settled.state == "retry":
-            self.say(f"This says nothing about the agent, so the run is made again: {why}.")
+            self.say("That says nothing about the agent, so the run is made again.")
 
     # --- The end ---
 
