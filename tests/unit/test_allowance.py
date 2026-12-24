@@ -91,6 +91,27 @@ def test_a_run_is_booked_and_settled_once() -> None:
         settle("never-booked", 1, 1, NOON)
 
 
+def test_a_booking_follows_what_is_known_about_the_run() -> None:
+    with allowance.booked("a", SMALL) as use:
+        assert left() == pytest.approx(10_000 - 4_998.6)
+        use.unknown()
+        use.tokens = 100_000, 0
+    assert left() == pytest.approx(10_000 - 550)
+
+
+def test_a_run_that_never_started_gives_everything_back() -> None:
+    with pytest.raises(OSError), allowance.booked("a", SMALL):
+        raise OSError("no containers today")
+    assert left() == 10_000
+
+
+def test_a_run_whose_use_is_not_known_keeps_its_booking() -> None:
+    with pytest.raises(OSError), allowance.booked("a", SMALL) as use:
+        use.unknown()
+        raise OSError("the relay is gone")
+    assert left() == pytest.approx(10_000 - 4_998.6)
+
+
 @pytest.mark.parametrize("damage", ["", "{", "[]", '{"a": 1}', '{"a": {"cost": "x"}}'])
 def test_a_damaged_ledger_starts_no_run(cache: Path, damage: str) -> None:
     book("a", SMALL, NOON)

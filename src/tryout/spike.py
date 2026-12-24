@@ -6,6 +6,9 @@ in those credentials and in the session files, plus token patterns) and scanned 
 anything else reads it; meta.json is written last. With ``record``, the redacted copy is
 written as a CLI fixture.
 
+An agent whose model is reached through the run's relay gets no credential. Its run is booked
+against the day's free allowance before it starts, and settled with the relay's own counts.
+
 Everything derived from a file the agent can write (the read-back credential file, the
 session files) is untrusted: allow-listed, capped, matched in linear time and processed inside
 the redaction budget. A failure agent input can cause ends as a void run with meta.json kept;
@@ -25,17 +28,19 @@ import tempfile
 import time
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
 
 from tryout import config
+from tryout.agents import opencode
 from tryout.agents.base import AgentAdapter, AgentDecision, SessionIdRejected, get_adapter
-from tryout.sandbox import collect, docker, toy
-from tryout.sandbox.container import WORKSPACE, AgentSandbox
+from tryout.sandbox import allowance, collect, docker, toy
+from tryout.sandbox.container import WORKSPACE, AgentSandbox, RelaySetup
+from tryout.sandbox.relay import RelayLog, read_relay_log
 from tryout.sandbox.workspace import populate
 from tryout.schema import AgentConfig
-from tryout.secrets import keychain
+from tryout.secrets import cloudflare, keychain
 from tryout.secrets.redact import (
     ACCOUNT_ID_HARVEST_CAPPED,
     ID_KINDS,
@@ -67,10 +72,17 @@ REDACTION_BUDGET_S = 300
 EXPORT_TIMEOUT_S = 120.0
 DEFAULT_MODELS = {
     "claude_code": ("sonnet", "high"),
-    "opencode": ("opencode/deepseek-v4.1-flash-free", None),
+    "opencode": (opencode.MODEL, None),
     "fake": ("noop", None),
 }
-RECORDED = ("native.ndjson", "stderr.log", "proxy.jsonl", "meta.json", "agent.diff")
+RECORDED = (
+    "native.ndjson",
+    "stderr.log",
+    "proxy.jsonl",
+    "relay.jsonl",
+    "meta.json",
+    "agent.diff",
+)
 
 
 class SpikeError(RuntimeError):
@@ -82,6 +94,7 @@ def _config(cli: str, model: str | None) -> AgentConfig:
     chosen = model or default_model
     if chosen is None:
         raise SpikeError(f"{cli} needs --model (take it from the CLI's own model list)")
+    relayed = cli == "opencode"
     return AgentConfig(
         id=f"spike-{cli}",
         agent=cli,  # type: ignore[arg-type]
@@ -90,7 +103,22 @@ def _config(cli: str, model: str | None) -> AgentConfig:
         max_budget_usd=None,
         max_turns=None,
         extra_args=[],
+        limits=opencode.LIMITS["small"] if relayed else None,
+        endpoint=opencode.ENDPOINT if relayed else None,
     )
+
+
+def _relay(cfg: AgentConfig, override: dict[str, str] | None) -> RelaySetup | None:
+    """What the run's relay needs, or None if the agent reaches its model without one."""
+    if cfg.endpoint is None or cfg.limits is None:
+        return None
+    try:
+        found = cloudflare.load() if override is None else cloudflare.Credential(**override)
+    except KeyError:
+        raise SpikeError(
+            f"no key for {cfg.endpoint} is stored yet: run `uv run tryout secrets cloudflare`"
+        ) from None
+    return RelaySetup(found, cfg.model, cfg.limits)
 
 
 def _credentials(
@@ -211,10 +239,13 @@ DIFF = "agent.diff"
 
 META_ONLY = "the evidence is deleted, only meta.json is kept"
 PROXY = "proxy.jsonl"
+RELAY = "relay.jsonl"
 META = "meta.json"
 # The staging folder's top-level entries, all named by the spike: never renamed by redaction
 # (a planted value could otherwise move the proxy log or the trajectory out of the record).
-FIXED_NAMES = frozenset({"native.ndjson", "stderr.log", PROXY, META, DIFF, "session", "exports"})
+FIXED_NAMES = frozenset(
+    {"native.ndjson", "stderr.log", PROXY, RELAY, META, DIFF, "session", "exports"}
+)
 
 # Every void reason is a fixed code, then fixed text with kinds, counts and fixed limits only:
 # never a value, a path or other agent-chosen text, so none can be planted or erased.
@@ -780,6 +811,7 @@ class _Collected:
     final_tar: Path | None = None
     exports_skipped: str | None = None
     proxy_log_capped: bool = False
+    relay: RelayLog | None = None  # None too if it is not whole
 
 
 def _collect(
@@ -854,6 +886,13 @@ def _collect_into(
         if capped is not None:
             got.proxy_log_capped = capped.stream == "stdout"
             got.reasons.append(_proxy_capped_reason(capped))
+    if box.relay is not None:
+        got.relay = _relay_log(box, staging / RELAY)
+        if got.relay is None:
+            got.reasons.append(
+                "relay_log_incomplete: the relay did not stop cleanly or a line of its log is "
+                "damaged, so requests may be missing from it"
+            )
     box.stop()
     if refused is not None:
         got.reasons.append(_session_reason(refused))
@@ -866,6 +905,31 @@ def _collect_into(
         got.reasons.append(
             f"tree_unreadable: the final workspace could not be collected ({type(exc).__name__})"
         )
+
+
+def _relay_log(box: AgentSandbox, dest: Path) -> RelayLog | None:
+    """Stop the relay and read its log, if it is whole. What there is of it is kept anyway."""
+    stopped = box.stop_relay()
+    try:
+        capped = box.save_relay_log(dest)
+        log = read_relay_log(dest.read_text("utf-8", "replace"))
+    except (collect.CollectError, OSError):
+        return None
+    return log if stopped and capped is None and log.whole else None
+
+
+def _relay_summary(log: RelayLog | None) -> dict[str, object] | None:
+    if log is None:
+        return None
+    input_tokens, output_tokens = log.used
+    return {
+        "requests": len(log.entries),
+        "unlogged": log.unlogged,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "estimated": log.estimated,
+        "ended_by": log.ended_by,
+    }
 
 
 def _remove(box: AgentSandbox) -> None:
@@ -925,13 +989,63 @@ def run_spike(
         # its secret fields no value of it could be taken safely.
         raise SpikeError(f"{cli} reads a credential file back but declares no secret fields")
     cfg = _config(cli, model)
+    setup = _relay(cfg, secret_override)
+    run_id = f"spike-{cli.replace('_', '-')}-{prompt}-{secrets.token_hex(3)}"
+    if setup is None or secret_override is not None:  # a test's credential: not the day's allowance
+        staging = _run_once(
+            adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, allowance.Use()
+        )
+    else:
+        try:
+            with allowance.booked(run_id, setup.limits) as use:
+                staging = _run_once(
+                    adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, use
+                )
+        except allowance.NoRoom as exc:
+            raise SpikeError(str(exc)) from None
+    if not record:
+        return staging
+    root = fixtures_root if fixtures_root is not None else config.REPO_ROOT / FIXTURES
+    return _to_fixture(staging, root / cli / d.version / prompt)
+
+
+def _to_fixture(staging: Path, target: Path) -> Path:
+    """Move what is kept of a run to the place of its fixture."""
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    # agent.diff is absent when the tree is void; a capped harvest leaves meta.json only.
+    for name in RECORDED:
+        if (staging / name).exists():
+            shutil.copy2(staging / name, target / name)
+    for name in ("session", "exports"):
+        if (staging / name).is_dir():
+            shutil.copytree(staging / name, target / name)
+    shutil.rmtree(staging)
+    return target
+
+
+def _run_once(
+    adapter: AgentAdapter,
+    cfg: AgentConfig,
+    prompt: Prompt,
+    egress_mode: EgressMode,
+    secret_override: dict[str, str] | None,
+    run_id: str,
+    setup: RelaySetup | None,
+    use: allowance.Use,
+) -> Path:
+    """One run, from its sandbox to its redacted staging folder, which is returned."""
+    d = adapter.decision()
+    cli = adapter.name
     prompt_text = (config.REPO_ROOT / PROMPTS_DIR / f"{prompt}.md").read_text(encoding="utf-8")
     secret_env, cred_file = _credentials(d, secret_override)
     before = [v.encode() for v in secret_env.values()] + ([cred_file] if cred_file else [])
+    if setup is not None:  # the agent never has it: should it get out all the same, it is redacted
+        before.append(json.dumps(asdict(setup.credential)).encode())
     harvest = _harvest_ids(before)
     ids = harvest.ids
 
-    run_id = f"spike-{cli.replace('_', '-')}-{prompt}-{secrets.token_hex(3)}"
     staging = config.STAGING / run_id
     staging.mkdir(parents=True)
     volume = f"tryout-ws-{run_id}"
@@ -947,6 +1061,8 @@ def run_spike(
         egress=d.egress,
         env=dict(d.env),
         secret_env=secret_env,
+        mounts=adapter.mounts(),
+        relay=setup,
     )
     recorded = False  # an interrupted run whose void meta.json is written
     try:
@@ -966,6 +1082,7 @@ def run_spike(
             open(staging / "native.ndjson", "wb") as out,
             open(staging / "stderr.log", "wb") as err,
         ):
+            use.unknown()
             result = box.exec_agent(argv, out, err, stdin, timeout_s=AGENT_TIMEOUT_S)
         shown = [a for a in argv if not (adapter.prompt_via == "arg" and a == prompt_text)]
         meta: dict[str, object] = {
@@ -978,6 +1095,7 @@ def run_spike(
             "proxy_log_capped": None,  # both known once collected
             "exports_skipped": None,
             "model": cfg.model,
+            "relay": None,
         }
         # Inside the try: a harness failure while concluding purges staging too. Failures that
         # agent input can cause end inside _conclude, with meta.json kept.
@@ -986,6 +1104,9 @@ def run_spike(
             got = _collect(box, adapter, d, staging, credential_written=written)
             meta["proxy_log_capped"] = got.proxy_log_capped
             meta["exports_skipped"] = got.exports_skipped
+            meta["relay"] = _relay_summary(got.relay)
+            if got.relay is not None:
+                use.tokens = got.relay.used
             reasons = got.reasons
             if result.capped:
                 reasons.insert(0, f"agent {result.capped} went over its cap, agent killed")
@@ -1015,20 +1136,4 @@ def run_spike(
     finally:
         _remove(box)
 
-    if not record:
-        return staging
-    version = d.version
-    root = fixtures_root if fixtures_root is not None else config.REPO_ROOT / FIXTURES
-    target = root / cli / version / prompt
-    if target.exists():
-        shutil.rmtree(target)
-    target.mkdir(parents=True)
-    # agent.diff is absent when the tree is void; a capped harvest leaves meta.json only.
-    for name in RECORDED:
-        if (staging / name).exists():
-            shutil.copy2(staging / name, target / name)
-    for name in ("session", "exports"):
-        if (staging / name).is_dir():
-            shutil.copytree(staging / name, target / name)
-    shutil.rmtree(staging)
-    return target
+    return staging

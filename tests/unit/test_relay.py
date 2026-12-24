@@ -21,7 +21,7 @@ from tests.e2e.model.scripted_model import MODEL, ScriptedModel, Step
 from tests.unit.tokens import FAKE_CF_ACCOUNT, fake_cf_token
 from tryout import config
 from tryout.sandbox import relay
-from tryout.sandbox.relay import Limits, Relay, Settings, read_relay_log
+from tryout.sandbox.relay import Limits, Relay, RelayEntry, Settings, read_relay_log
 from tryout.secrets.redact import Redactor
 
 ACCOUNT = FAKE_CF_ACCOUNT
@@ -237,6 +237,38 @@ def test_the_log_tells_whether_it_is_whole() -> None:
     assert read_relay_log(world.log.getvalue()).whole
     halfway = world.log.getvalue()[:-20]
     assert not read_relay_log(halfway).whole
+
+
+def lines(*entries: dict[str, Any], end: bool = True) -> relay.RelayLog:
+    text = "".join(json.dumps(asdict(RelayEntry("t", **entry))) + "\n" for entry in entries)
+    last = {"event": "end", "logged": len(entries), "unlogged": 3}
+    return read_relay_log(text + (json.dumps(last) + "\n") * end)
+
+
+def test_the_log_tells_what_a_run_used_and_what_ended_it() -> None:
+    counted = {"outcome": "answered", "input_tokens": 100, "output_tokens": 7, "counts": "provider"}
+    guessed = {**counted, "outcome": "failed", "counts": "estimate"}
+    refused = {"outcome": "refused", "reason": "path"}
+    log = lines(counted, guessed, refused)
+    assert (log.used, log.estimated, log.ended_by) == ((200, 14), 1, None)
+    for outcome in ("budget", "allowance", "key"):
+        assert lines(counted, {"outcome": outcome}).ended_by == outcome
+    assert lines({**counted, "outcome": "cut"}, {"outcome": "refused"}).ended_by == "budget"
+    assert lines({"outcome": "rate"}, counted).ended_by is None
+
+
+def test_only_a_whole_log_is_whole() -> None:
+    entry = {"outcome": "answered"}
+    good = json.dumps(asdict(RelayEntry("t", "answered"))) + "\n"
+    end = json.dumps({"event": "end", "logged": 1, "unlogged": 0}) + "\n"
+    assert lines(entry).whole and read_relay_log(good + end).whole
+    for text in (
+        "", good, end, good + good + end, good + end + good, good + end + end, good + end[:-9],
+        good[:-9] + "\n" + end,
+        good.replace("answered", "another word") + end, good.replace('"ts"', '"tt"') + end,
+        "[]\n" + good + end,
+    ):  # fmt: skip
+        assert not read_relay_log(text).whole, text
 
 
 # --- What the provider says when it does not answer ---

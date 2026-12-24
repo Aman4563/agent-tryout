@@ -73,6 +73,8 @@ Outcome = Literal[
     "stopped",  # the relay was stopped before the end
 ]
 
+Ending = Literal["budget", "allowance", "key"]
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -131,6 +133,29 @@ class RelayLog:
     whole: bool
     unlogged: int  # requests that were not sent, and only counted
 
+    @property
+    def used(self) -> tuple[int, int]:
+        """The run's input and output tokens."""
+        return (
+            sum(entry.input_tokens for entry in self.entries),
+            sum(entry.output_tokens for entry in self.entries),
+        )
+
+    @property
+    def estimated(self) -> int:
+        """How many of the requests the provider did not count."""
+        return sum(entry.counts == "estimate" for entry in self.entries)
+
+    @property
+    def ended_by(self) -> Ending | None:
+        """What ended the run, if something did: after that nothing more was sent."""
+        for entry in self.entries:
+            if entry.outcome == "cut":
+                return "budget"
+            if entry.outcome in ("budget", "allowance", "key"):
+                return entry.outcome
+        return None
+
 
 def read_relay_log(text: str) -> RelayLog:
     entries: list[RelayEntry] = []
@@ -142,6 +167,7 @@ def read_relay_log(text: str) -> RelayLog:
         try:
             raw = json.loads(line)
             if raw.get("event") == "end":
+                damaged = damaged or end is not None
                 end = raw
                 continue
             entry = RelayEntry(**raw)

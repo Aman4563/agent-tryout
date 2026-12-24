@@ -108,6 +108,29 @@ def book(run_id: str, limits: TokenLimits, now: datetime | None = None) -> None:
         found[run_id] = _Booking(cost=cost, start=day)
 
 
+class Use:
+    """What is known about the tokens a run used: none, until its agent starts."""
+
+    tokens: tuple[int, int] | None = (0, 0)
+
+    def unknown(self) -> None:
+        """From here on only the relay's log can tell."""
+        self.tokens = None
+
+
+@contextmanager
+def booked(run_id: str, limits: TokenLimits) -> Iterator[Use]:
+    """Book a run for the block, and settle it by what is known at the end. If that is nothing,
+    the booking stands."""
+    book(run_id, limits)
+    use = Use()
+    try:
+        yield use
+    finally:
+        if use.tokens is not None:
+            settle(run_id, *use.tokens)
+
+
 def settle(run_id: str, input_tokens: int, output_tokens: int, now: datetime | None = None) -> None:
     """Put what a run used in the place of its booking."""
     with _bookings() as found:
