@@ -184,7 +184,10 @@ def test_ctrl_c_typed_again_does_not_cut_the_removal_short(running: Running) -> 
     things included."""
     os.write(running.terminal, b"\x03")
     running.wait_for((running.state / "removing").exists)
-    os.write(running.terminal, b"\x03")
+    deadline = time.monotonic() + 30
+    while running.process.poll() is None and time.monotonic() < deadline:
+        os.write(running.terminal, b"\x03")  # again and again, as long as it takes
+        time.sleep(0.1)
     nothing_is_left(running)
 
 
