@@ -14,9 +14,11 @@ SCRIPT.json is a list of steps. A step is a reply or a refusal:
 
     {"reasoning": "...", "text": "...", "tools": [{"name": "read", "arguments": {...}}]}
     {"text": "...", "usage": {"prompt_tokens": 26000}, "finish": "length", "pause_s": 0.1}
+    {"text": "...", "usage": null}         a whole reply that says nothing about its counts
     {"status": 429, "code": 3036, "message": "You have used up ..."}
     {"text": "...", "break_after": 3}      the connection breaks after that many chunks
     {"raw": "data: ...\\n\\n"}                 these bytes, as they are
+    {"silent_s": 3}                        the connection ends after 3 s without a word
 
 A string instead of an object for ``arguments`` is sent as it is, so it can be broken JSON.
 """
@@ -48,7 +50,7 @@ def _pieces(text: str, size: int = 24) -> Iterator[str]:
 
 def chunks(step: Step, prompt: int, serial: int, model: str = MODEL) -> list[dict[str, Any]]:
     """The reply of one step as the objects of its ``data:`` lines."""
-    given = step.get("usage", {})
+    given = step.get("usage") or {}
     done = 0
 
     def chunk(delta: dict[str, Any] | None, finish: str | None = None) -> dict[str, Any]:
@@ -133,6 +135,9 @@ class ScriptedModel:
                 await writer.wait_closed()
 
     async def _reply(self, writer: asyncio.StreamWriter, step: Step, prompt: int) -> None:
+        if "silent_s" in step:
+            await asyncio.sleep(step["silent_s"])
+            return
         if "status" in step:
             text = step.get("body")
             if text is None:

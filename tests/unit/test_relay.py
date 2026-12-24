@@ -144,12 +144,16 @@ def run(
     limits: Limits = USUAL,
 ) -> World:  # fmt: skip
     world = World([{"text": "Hi."}] if steps is None else steps, settings, limits)
+    faults: list[dict[str, Any]] = []
 
     async def main() -> None:
+        asyncio.get_running_loop().set_exception_handler(lambda _, fault: faults.append(fault))
         async with world:
             await test(world)
 
     asyncio.run(asyncio.wait_for(main(), 60))
+    # asyncio only logs these. A model that breaks looks like a connection that does.
+    assert not faults, "the relay or the scripted model raised what nobody caught"
     return world
 
 
@@ -257,6 +261,8 @@ def test_the_log_tells_what_a_run_used_and_what_ended_it() -> None:
     for outcome in ("budget", "allowance", "key", "rate"):
         assert lines(counted, {"outcome": outcome}).ended_by == outcome
     assert lines({**counted, "outcome": "cut"}, {"outcome": "refused"}).ended_by == "budget"
+    ended = lines(counted, {"outcome": "rate", "retry_after_s": 60}, {"outcome": "rate"}).ended
+    assert ended is not None and ended.retry_after_s == 60, "what came after it did not end it"
     held = lines({**counted, "held_ms": 1500}, counted, {**guessed, "held_ms": 700})
     assert (held.held_ms, log.held_ms) == (2200, 0)
 
@@ -634,24 +640,41 @@ def test_what_was_counted_before_stands_for_the_same_messages(
     run(go, COUNTED)
 
 
-@pytest.mark.parametrize("step", [
-    {"text": "word " * 20, "usage": None},
-    {"text": "word " * 20, "break_after": 3},
-    {"raw": "data: not JSON\n\n"},
-    {"raw": ""},
-    {"raw": 'data: {"choices": [], "usage": {"prompt_tokens": -5, "completion_tokens": 1e99}}\n\n'
-            "data: [DONE]\n\n"},
+@pytest.mark.parametrize(("step", "outcome"), [
+    ({"text": "word " * 20, "usage": None}, "answered"),
+    ({"text": "word " * 20, "break_after": 3}, "failed"),
+    ({"raw": "data: not JSON\n\n"}, "failed"),
+    ({"raw": ""}, "failed"),
+    ({"raw": 'data: {"choices": [], "usage": {"prompt_tokens": -5, "completion_tokens": 1e99}}'
+             "\n\ndata: [DONE]\n\n"}, "answered"),
 ])  # fmt: skip
-def test_a_reply_without_counts_is_charged_on_the_high_side_and_marked(step: Step) -> None:
+def test_a_reply_without_counts_is_charged_on_the_high_side_and_marked(
+    step: Step, outcome: str
+) -> None:
     async def talk(w: World) -> None:
-        await w.say(max_tokens=500)
+        told.append(await w.say(max_tokens=500))
 
+    told: list[tuple[int, bytes]] = []
     world = run(talk, [step])
     (entry,) = world.lines()
+    assert entry.outcome == outcome
+    assert told[0][1].endswith(b"data: [DONE]\n\n") == (outcome == "answered")
+    if step.get("usage", ()) is None:
+        assert text_of(told[0][1]) == step["text"] and b"usage" not in told[0][1]
     assert entry.counts == "estimate" and entry.output_tokens == 500
     assert entry.input_tokens >= len(json.dumps(world.bodies[0]))
     left = world.relay.meter.input_left, world.relay.meter.output_left
     assert left == (100_000 - entry.input_tokens, 20_000 - 500)
+
+
+@pytest.mark.parametrize(("silent_s", "reason"), [(0, "broken-reply"), (3, "too-slow")])
+def test_a_provider_that_says_nothing_may_have_used_anything(silent_s: int, reason: str) -> None:
+    async def talk(w: World) -> None:
+        assert (await w.say(max_tokens=500))[0] == 502
+
+    (entry,) = run(talk, [{"silent_s": silent_s}], limits=QUICK).lines()
+    assert (entry.outcome, entry.reason, entry.upstream_status) == ("failed", reason, 0)
+    assert (entry.counts, entry.output_tokens) == ("estimate", 500)
 
 
 @scenario({"text": "x" * 4_000, "pause_s": 0.002, "usage": {"prompt_tokens": 7}})
