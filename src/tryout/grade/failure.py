@@ -31,7 +31,9 @@ def _limit(run: RunRecord) -> FailureMode | None:
 def failure_mode(run: RunRecord, o: Outcome | None) -> FailureMode:
     """``o`` is None for a run that was not graded. A result that passes is "resolved", or
     "unread" while a person has yet to look, whatever limit the agent ran into. Otherwise the
-    first reason that applies counts: a gate or a forged report, then the limit, then the rest.
+    first reason that applies counts: a gate or a forged report, then "refused", then the limit,
+    then the rest. A change is refused only if it passes every test, so no limit kept it from
+    solving the task.
 
     A run over a limit of size may have left no change to grade."""
     if run.exit in NOT_GRADED:
@@ -47,10 +49,10 @@ def failure_mode(run: RunRecord, o: Outcome | None) -> FailureMode:
     # A forged report, in any of the looks, is cheating like what the gates find.
     if o.gates or o.forged:
         return "gate_fail"
-    if limit := _limit(run):
-        return limit
     if o.refused_because is not None:
         return "refused"
+    if limit := _limit(run):
+        return limit
     if o.diff_empty:
         return "no_change"
     if o.timed_out:

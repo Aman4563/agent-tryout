@@ -113,7 +113,7 @@ while job := claim_next(conn, "a", datetime.now(UTC)):
     if stuck and taken == 2:
         Path(stuck).write_text(job.job_id)
         time.sleep(600)
-    with open(markers / f"{job.job_id}.{job.attempts}", "x"):
+    with open(markers / f"{job.job_id}.{job.runs}", "x"):
         pass
     finish(conn, job, "done", None, now=datetime.now(UTC))
 """
@@ -163,7 +163,8 @@ def test_a_job_with_something_left_behind_waits(conn: sqlite3.Connection) -> Non
     assert requeue_stale(conn, set(), now=T, remove=lambda _: ["container x"]) == []
     assert claim_next(conn, "a", T) is None
     assert len(requeue_stale(conn, set(), now=T, remove=lambda _: [])) == 1
-    assert claim(conn).attempts == 2
+    again = claim(conn)
+    assert (again.attempts, again.runs) == (1, 2)
 
 
 def test_429_pauses_lane_until_reset(conn: sqlite3.Connection) -> None:
@@ -221,14 +222,16 @@ def test_drop_after_three_attempts_logged(conn: sqlite3.Connection, tmp_path: Pa
     assert lane_status(conn)[0].dropped == 1
 
 
-def test_a_job_interrupted_on_its_last_attempt_is_dropped(
+def test_an_interruption_uses_no_attempt_and_ten_runs_are_the_cap(
     conn: sqlite3.Connection, tmp_path: Path
 ) -> None:
     enqueue(conn, campaign(tasks=1), LANES)
-    for _ in range(3):
+    for n in range(1, 11):
+        assert drops(tmp_path) == []
         claim(conn)
         [job] = requeue_stale(conn, set(), now=T, remove=lambda _: [])
-    assert job.state == "dropped" and drops(tmp_path)[0]["reason"] == "interrupted"
+        assert (job.state, job.attempts, job.runs) == ("retry" if n < 10 else "dropped", 0, n)
+    assert drops(tmp_path)[0]["reason"] == "not finished after 10 runs, the last: interrupted"
 
 
 def test_the_limit_on_attempts_is_configuration(conn: sqlite3.Connection, tmp_path: Path) -> None:
@@ -276,8 +279,17 @@ def test_a_run_that_was_graded_is_not_run_again(conn: sqlite3.Connection, tmp_pa
     folder.mkdir(parents=True)
     (folder / "grading.json").write_text("{}")  # killed before ``finish``
     [taken] = requeue_stale(conn, set(), now=T, remove=lambda _: [])
-    assert taken.state == "done" and claim_next(conn, "a", T) is None
+    assert (taken.state, taken.attempts) == ("done", 1) and claim_next(conn, "a", T) is None
     assert drops(tmp_path) == []
+
+
+def test_a_run_that_left_no_grading_is_run_again(conn: sqlite3.Connection) -> None:
+    enqueue(conn, campaign(tasks=1), LANES)
+    job = claim(conn)
+    assert job.run_id is not None
+    store.run_dir(job.campaign, job.run_id).mkdir(parents=True)  # killed on the way
+    [taken] = requeue_stale(conn, set(), now=T, remove=lambda _: [])
+    assert taken.state == "retry"
 
 
 def test_a_drop_that_was_written_before_a_kill_is_not_written_twice(

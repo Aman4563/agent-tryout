@@ -224,9 +224,9 @@ def requeue_stale(
     limits: Limits | None = None,
 ) -> list[Job]:
     """Take back the jobs of runs that are gone: remove what they left in Docker, then queue
-    them again, or drop them if that was the last attempt. A run that left its grading is done.
-    A job whose leftovers could not be removed stays "running", for the next call. Returns the
-    jobs that were taken back."""
+    them again. The interruption is ours, so it uses no attempt; a job that has had all its runs
+    is dropped. A run that left its grading is done. A job whose leftovers could not be removed
+    stays "running", for the next call. Returns the jobs that were taken back."""
     now = _utc(now)
     rows = conn.execute("SELECT job_id FROM jobs WHERE state = 'running'").fetchall()
     taken = []
@@ -239,7 +239,7 @@ def requeue_stale(
         outcome: Literal["done", "retry"] = "done" if graded else "retry"
         error = None if graded else "interrupted"
         with _writing(conn):
-            taken.append(_settle(conn, job, outcome, error, True, now, limits or Limits()))
+            taken.append(_settle(conn, job, outcome, error, graded, now, limits or Limits()))
     return taken
 
 

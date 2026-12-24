@@ -45,7 +45,7 @@ def decide(
     return g.decide(record, ExitClass(kind, reset), findings, disk)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("exit", ["ok", "timeout", "error"])
+@pytest.mark.parametrize("exit", ["ok", "error"])
 def test_what_the_agent_did_is_done_and_not_tried_again(exit: str) -> None:
     assert decide(governor(), exit) == [Done()]
 
@@ -78,10 +78,6 @@ def test_without_a_usable_reset_time_the_pause_is_the_configured_one(
         g = governor(default_pause_minutes=minutes)
         pause = decide(g, "error", "rate_limited", reset)[0]
         assert pause == PauseLane(T + timedelta(minutes=minutes))
-
-
-def test_out_of_memory_is_the_runs_result_and_is_not_tried_again() -> None:
-    assert decide(governor(), "oom") == [Done()]
 
 
 FREE = Retry(count_attempt=False)
@@ -125,7 +121,9 @@ def test_the_limits_come_from_the_file_in_the_repository(
 
 @pytest.mark.parametrize(
     ("exit", "reason"),
-    [("out_of_budget", "the run used up its token budget"),
+    [("timeout", "the run used up its time"),
+     ("oom", "the run used up its memory"),
+     ("out_of_budget", "the run used up its token budget"),
      ("over_limit", "too much output, or a change or workspace over the size limits")],
 )  # fmt: skip
 def test_a_limit_of_the_agents_is_its_result_and_is_not_retried(exit: str, reason: str) -> None:
@@ -133,11 +131,6 @@ def test_a_limit_of_the_agents_is_its_result_and_is_not_retried(exit: str, reaso
     assert decide(g, exit) == [Done(reason)]
     # Also where the agent's output reads like a rate limit, as a spent budget can.
     assert decide(g, exit, "rate_limited") == [Done(reason)]
-
-
-@pytest.mark.parametrize("exit", ["timeout", "oom"])
-def test_time_and_memory_are_not_retried(exit: str) -> None:
-    assert decide(governor(), exit) == [Done()]
 
 
 def test_a_run_record_can_end_on_a_limit() -> None:

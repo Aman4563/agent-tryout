@@ -65,6 +65,8 @@ Action = Done | Retry | PauseLane | HaltLane | HaltAll
 
 
 _LIMITS_RUN_INTO = {
+    "timeout": "the run used up its time",
+    "oom": "the run used up its memory",
     "out_of_budget": "the run used up its token budget",
     "over_limit": "too much output, or a change or workspace over the size limits",
 }
@@ -118,7 +120,7 @@ class Governor:
                 return [Retry(count_attempt=False), stop]
             self._errors[lane] = errors
             return [Retry(count_attempt=False)]
-        # A crash, a timeout or running out of memory is the agent's result.
+        # A crash is the agent's result.
         return [Done()]
 
     def _until(self, reset_at: datetime | None) -> datetime:
