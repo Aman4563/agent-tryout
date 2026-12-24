@@ -349,6 +349,20 @@ def test_an_error_inside_a_reply_is_told_by_its_code_and_not_passed_on(
     assert not answers[0].endswith(b"0\r\n\r\n"), "a client must not take it for a whole reply"
 
 
+def test_a_reply_that_stops_without_saying_so_is_not_whole() -> None:
+    """The connection ends in order, and still something is missing."""
+    chunk = {"choices": [{"index": 0, "delta": {"content": "Hi"}, "finish_reason": "stop"}],
+             "usage": {"prompt_tokens": 9, "completion_tokens": 1}}  # fmt: skip
+    answers: list[bytes] = []
+
+    async def talk(w: World) -> None:
+        answers.append(await w.send(post(ask())))
+
+    (entry,) = run(talk, [{"raw": f"data: {json.dumps(chunk)}\n\n"}]).lines()
+    assert (entry.outcome, entry.reason, entry.counts) == ("failed", "broken-reply", "estimate")
+    assert b"Hi" in answers[0] and not answers[0].endswith(b"0\r\n\r\n")
+
+
 def test_no_connection_is_told_and_uses_nothing() -> None:
     async def talk(w: World) -> None:
         async def down(host: str, port: int) -> relay.StreamPair:
