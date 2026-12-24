@@ -5,12 +5,16 @@ with the key in its settings, and so does output that was never cleared of secre
 therefore holds a lock on a file of its own for as long as it lives, which the system gives up
 for a run that dies. A file that nobody holds names a run to look for by its label. Nothing
 without such a file is touched: other programs may label their containers the same way.
+
+A run that was stopped removes what it started but leaves its file, because docker may still be
+creating what it was asked for: the next start looks once more, and then removes the file.
 """
 
 from __future__ import annotations
 
 import fcntl
 import os
+import re
 import shutil
 import sys
 from collections.abc import Iterator
@@ -19,6 +23,8 @@ from pathlib import Path
 
 from tryout import config
 from tryout.sandbox import docker
+
+_RUN = re.compile(r"[a-z0-9][a-z0-9-]*")
 
 
 def _file(run_id: str) -> Path:
@@ -63,7 +69,8 @@ def sweep() -> None:
     """Remove what dead runs left, and say what that was. What can't be removed is named, and
     looked for again the next time."""
     for path in sorted(config.CACHE.glob("runs/*.lock")):
-        if (opened := _locked(path, 0)) is None:
+        # Only a run's name: "." or ".." would stand for all of them, or for the whole cache.
+        if not _RUN.fullmatch(path.stem) or (opened := _locked(path, 0)) is None:
             continue
         try:
             _remove(path.stem)

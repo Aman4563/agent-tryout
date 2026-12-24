@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import sys
 from pathlib import Path
@@ -94,6 +95,36 @@ def test_what_cannot_be_removed_is_named_and_tried_again(
     monkeypatch.setenv("PATH", path)
     leftovers.sweep()
     assert names(state) == set()
+
+
+@pytest.mark.parametrize("name", ["..lock", "...lock", "-x.lock", "Kept.lock", "a b.lock"])
+def test_a_file_that_names_no_run_is_left_alone(state: Path, name: str) -> None:
+    """Read as a run's name, the first two would stand for every run and for the whole cache."""
+    kept = [config.STAGING / "kept-run", config.CACHE / "mirrors", config.CACHE / "runs"]
+    for folder in kept:
+        folder.mkdir(parents=True)
+    (config.CACHE / "runs" / name).touch()
+    leftovers.sweep()
+    assert all(folder.is_dir() for folder in kept)
+    assert (config.CACHE / "runs" / name).exists()
+
+
+def test_a_lock_file_that_was_removed_and_made_again_is_not_held(
+    state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another start may remove the file between our opening and locking it: the lock is then
+    on a file that nobody else will ever see."""
+    path = tmp_path / "spike-x.lock"
+    path.touch()
+    lock = fcntl.flock
+
+    def replaced_first(opened: int, how: int) -> None:
+        path.unlink()
+        path.touch()
+        lock(opened, how)
+
+    monkeypatch.setattr(fcntl, "flock", replaced_first)
+    assert leftovers._locked(path, 0) is None
 
 
 def test_a_run_that_ended_well_leaves_nothing_to_look_for(state: Path) -> None:

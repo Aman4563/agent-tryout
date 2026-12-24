@@ -41,6 +41,7 @@ def run(
         timeout=timeout if timeout is not None else config.DOCKER_TIMEOUT_S,
         check=check,
         capture_output=capture,
+        start_new_session=capture,  # Ctrl-C in the terminal reaches this program alone
     )
 
 

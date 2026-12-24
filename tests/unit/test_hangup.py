@@ -30,6 +30,7 @@ from tryout.sandbox import toy
 from tryout.secrets import cloudflare
 for each in (signal.SIGHUP, signal.SIGTERM):
     signal.signal(each, signal.SIG_DFL)  # whatever the test itself was started with
+signal.signal(signal.SIGINT, signal.default_int_handler)
 cloudflare.load = lambda: cloudflare.Credential({FAKE_CF_ACCOUNT!r}, {fake_cf_token()!r})
 pins.fetch = lambda name: Path(__file__)
 toy.toy_image, toy.toy_mirror = lambda: "toy:x", lambda: "0" * 40
@@ -151,7 +152,8 @@ def nothing_is_left(run: Running) -> None:
     assert run.made() == []
     assert not run.agent_is_there()
     assert list((run.cache / "staging").iterdir()) == [], "no unredacted output"
-    assert list((run.cache / "runs").iterdir()) == [], "nothing for the next start to do"
+    # Docker may still be creating what it was asked for, so the next start looks once more.
+    assert len(list((run.cache / "runs").glob("*.lock"))) == 1
     # What the run used is not known, so its booking stands, as after Ctrl-C.
     assert '"end": null' in (run.cache / "allowance.json").read_text()
 
@@ -167,7 +169,7 @@ def test_being_told_to_end_removes_everything(running: Running, how: signal.Sign
     nothing_is_left(running)
 
 
-@pytest.mark.parametrize("again", [signal.SIGTERM, signal.SIGHUP], ids=str)
+@pytest.mark.parametrize("again", [signal.SIGTERM, signal.SIGHUP, signal.SIGINT], ids=str)
 def test_a_second_signal_does_not_cut_the_removal_short(
     running: Running, again: signal.Signals
 ) -> None:
@@ -175,6 +177,47 @@ def test_a_second_signal_does_not_cut_the_removal_short(
     running.wait_for((running.state / "removing").exists)
     running.process.send_signal(again)
     nothing_is_left(running)
+
+
+def test_ctrl_c_typed_again_does_not_cut_the_removal_short(running: Running) -> None:
+    """A typed Ctrl-C reaches every program in the terminal, the docker clients that remove
+    things included."""
+    os.write(running.terminal, b"\x03")
+    running.wait_for((running.state / "removing").exists)
+    os.write(running.terminal, b"\x03")
+    nothing_is_left(running)
+
+
+def test_what_docker_made_after_a_run_was_stopped_goes_at_the_next_start(
+    start: Start, running: Running
+) -> None:
+    running.process.send_signal(signal.SIGTERM)
+    nothing_is_left(running)
+    (lock,) = (running.cache / "runs").glob("*.lock")
+    late = running.state / f"container relay-{lock.stem}"
+    late.write_text(lock.stem)  # the daemon finishes what its client no longer waits for
+    (running.state / "agent.pid").unlink()
+
+    second = start()
+    second.wait_for((second.state / "agent.pid").exists)
+    second.wait_for(lambda: b"did not end, left behind" in second.said)
+    assert not late.exists() and not lock.exists()
+    second.process.send_signal(signal.SIGINT)
+    second.process.wait(timeout=30)
+
+
+def test_a_second_start_leaves_a_run_that_is_going_on_alone(start: Start, running: Running) -> None:
+    first = running.made()
+    (running.state / "agent.pid").unlink()
+
+    second = start()
+    second.wait_for((second.state / "agent.pid").exists)  # its own agent
+    assert set(first) <= set(second.made())
+    assert len(list((second.cache / "staging").iterdir())) == 2
+    for run in (second, running):
+        run.process.send_signal(signal.SIGINT)
+        run.process.wait(timeout=30)
+    assert running.made() == []
 
 
 def test_the_next_start_removes_what_a_killed_run_left(start: Start, running: Running) -> None:

@@ -50,6 +50,8 @@ def main(args: list[str]) -> None:
         case ["ps", *_]:
             listed("container")
         case ["rm", "-f", *names]:
+            # The real client ends on Ctrl-C even if it was started with that signal ignored.
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
             (state / "removing").touch()
             time.sleep(float(os.environ.get("STAND_IN_RM_S", "0")))
             remove("container", names)

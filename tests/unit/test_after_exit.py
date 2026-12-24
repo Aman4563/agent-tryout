@@ -579,14 +579,14 @@ def test_a_credential_file_the_harness_did_not_write_may_be_absent(
 CREDENTIAL_PAIR = cloudflare.Credential(FAKE_CF_ACCOUNT, fake_cf_token())
 
 
-def _relay_log(*outcomes: str, end: bool = True) -> bytes:
+def _relay_log(*outcomes: str, end: bool = True, by_itself: bool = False) -> bytes:
     """One request for each outcome, of 1,000 input and 10 output tokens."""
     entries = [
         RelayEntry("t", outcome, input_tokens=1000, output_tokens=10, counts="provider")  # type: ignore[arg-type]
         for outcome in outcomes
     ]
     text = "".join(json.dumps(vars(entry)) + "\n" for entry in entries)
-    last = {"event": "end", "logged": len(entries), "unlogged": 0}
+    last = {"event": "end", "logged": len(entries), "unlogged": 0, "by_itself": by_itself}
     return (text + (json.dumps(last) + "\n") * end).encode()
 
 
@@ -634,6 +634,25 @@ def test_the_relay_is_stopped_after_the_agent_is_gone(relayed: FakeDocker) -> No
     places = [calls.index(call) for call in order]
     removal = next(i for i, call in enumerate(calls) if call.startswith("rm -f") and relay in call)
     assert places == sorted(places) and places[-1] < removal
+
+
+def test_a_run_whose_relay_reached_the_end_of_its_time_is_void(relayed: FakeDocker) -> None:
+    """The agent lost its model in the middle, as after a long sleep of the computer."""
+    relayed.relay_log = _relay_log("answered", by_itself=True)
+    _, meta = _run_relayed()
+    assert meta["void_reason"].startswith("relay_ended: ")
+    assert meta["relay"] is not None, "the log is whole"
+
+
+def test_a_run_that_was_removed_leaves_nothing_to_look_for(engine: FakeDocker) -> None:
+    _run()
+    assert list((config.CACHE / "runs").iterdir()) == []
+
+
+def test_what_could_not_be_removed_is_looked_for_again(engine: FakeDocker) -> None:
+    engine.remaining["ps"] = b"agent-still-here\n"
+    folder, _ = _run()
+    assert [path.name for path in (config.CACHE / "runs").iterdir()] == [f"{folder.name}.lock"]
 
 
 INCOMPLETE = (

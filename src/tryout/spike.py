@@ -900,6 +900,11 @@ def _collect_into(
                 "relay_log_incomplete: the relay did not stop cleanly or a line of its log is "
                 "damaged, so requests may be missing from it"
             )
+        elif got.relay.by_itself:
+            got.reasons.append(
+                "relay_ended: the relay reached the end of its time before the run did, as after "
+                "a long sleep of the computer, so the agent lost its model"
+            )
     box.stop()
     if refused is not None:
         got.reasons.append(_session_reason(refused))
@@ -947,7 +952,8 @@ def _undisturbed() -> Iterator[None]:
     if threading.current_thread() is not threading.main_thread():
         yield
         return
-    before = {each: signal.signal(each, signal.SIG_IGN) for each in (signal.SIGHUP, signal.SIGTERM)}
+    signals = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
+    before = {each: signal.signal(each, signal.SIG_IGN) for each in signals}
     try:
         yield
     finally:
@@ -955,7 +961,7 @@ def _undisturbed() -> Iterator[None]:
             signal.signal(each, handler)
 
 
-def _remove(box: AgentSandbox) -> None:
+def _remove(box: AgentSandbox, *, ended: bool) -> None:
     """Remove everything the run started. A failure is printed, not raised: it would hide a run
     already kept, or the error that ended it. What is still there is named: a container may hold
     the run's credentials in its environment, the workspace volume unredacted output."""
@@ -971,7 +977,10 @@ def _remove(box: AgentSandbox) -> None:
     except Exception as exc:
         problems.append(f"removal by label failed ({type(exc).__name__})")
     if not problems:
-        leftovers.forget(box.run_id)  # or the next start looks for them again
+        # A run that did not get to its end may have left docker still creating what it was
+        # asked for, so the next start looks once more.
+        if ended:
+            leftovers.forget(box.run_id)
         return
     with contextlib.suppress(OSError):  # the terminal may be closed
         print(
@@ -1094,6 +1103,7 @@ def _run_once(
         relay=setup,
     )
     recorded = False  # an interrupted run whose void meta.json is written
+    ended = False
     try:
         docker.volume_create(volume, labels={"tryout.run": run_id})
         populate(volume, toy.TOY_REPO, toy.toy_mirror(), [], image, {})
@@ -1151,6 +1161,7 @@ def _run_once(
         finally:
             base_tar.unlink(missing_ok=True)
             (staging / "final.tar").unlink(missing_ok=True)
+        ended = True
     except SpikeError:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -1165,6 +1176,6 @@ def _run_once(
     finally:
         # Another signal to end must not cut the removal short.
         with _undisturbed():
-            _remove(box)
+            _remove(box, ended=ended)
 
     return staging

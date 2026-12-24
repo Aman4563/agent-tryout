@@ -267,6 +267,13 @@ def test_the_relay_never_runs_as_root(monkeypatch: pytest.MonkeyPatch) -> None:
     assert users[-1:] == ["65534:65534"]
 
 
+def test_the_relay_opens_no_port_on_the_computer(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = Calls(monkeypatch)
+    replace(_box(), relay=SETUP).start()
+    _, relay, _ = calls.one("run", "relay-unit-1")
+    assert not [arg for arg in relay if arg.startswith(("-p", "-P", "--publish"))]
+
+
 def test_the_relay_starts_with_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = Calls(monkeypatch)
     replace(_box(), relay=SETUP).start()

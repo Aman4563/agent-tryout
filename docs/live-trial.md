@@ -62,13 +62,17 @@ tokens × 0.0055 + output tokens × 0.0364.
 | `stopped` | The relay was stopped while the request was open | Nothing, if you stopped the run. Otherwise the run took longer than its time limit and five minutes |
 | `withheld` | A reply held the key or the account ID | Make a new token, then find out how it got there |
 
-A run whose `void_reason` is not null counts for nothing, whatever the rest says.
+A run whose `void_reason` is not null counts for nothing, whatever the rest says. One that begins with
+`relay_ended` means that the relay reached the end of its time while the run was still going on, as after
+a long sleep of the computer: the agent lost its model, and the run is to be made again.
 
 ## If you stop a run
 
 Ctrl-C, closing the terminal window and `kill` with the command's process number all remove the run's
-containers, network and volume. The 4,999 neurons stay booked until the end of the next day (00:00
-UTC), because nothing can tell how many of them were used.
+containers, network and volume. Once is enough: pressing it again while things are being removed
+changes nothing. Docker may still be creating something it was asked for just before the run was
+stopped; the next `uv run tryout spike ...` removes it and says so. The 4,999 neurons stay booked
+until the end of the next day (00:00 UTC), because nothing can tell how many of them were used.
 
 A crash, `kill -9` or a power cut removes nothing. The relay then stops by itself five minutes after
 the run's time limit, so no later than 35 minutes after it started, by the clock on the wall. Its
