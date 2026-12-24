@@ -19,7 +19,6 @@ from tryout.queue.governor import (
     HaltLane,
     Limits,
     PauseLane,
-    ReduceConcurrency,
     Retry,
     load_limits,
 )
@@ -56,7 +55,7 @@ def test_scan_finding_halts_all() -> None:
 
 
 def test_a_full_disk_halts_all_and_still_settles_the_run() -> None:
-    assert decide(governor(), disk=19.9) == [HaltAll("disk"), Done()]
+    assert decide(governor(), disk=19.9) == [Done(), HaltAll("disk")]
     assert decide(governor(), disk=20.0) == [Done()]
     assert decide(governor(disk_floor_gb=12), disk=19.9) == [Done()]
 
@@ -80,25 +79,29 @@ def test_without_a_usable_reset_time_the_pause_is_the_configured_one(
         assert pause == PauseLane(T + timedelta(minutes=minutes))
 
 
-def test_out_of_memory_runs_fewer_at_once_down_to_one() -> None:
-    g = governor()
-    assert g.containers == 3
-    for left in (2, 1, 1):
-        assert decide(g, "oom") == [ReduceConcurrency(), Retry()]
-        assert g.containers == left
-    assert governor(max_containers=1).containers == 1
+def test_out_of_memory_is_the_runs_result_and_is_not_tried_again() -> None:
+    assert decide(governor(), "oom") == [Done()]
+
+
+FREE = Retry(count_attempt=False)
 
 
 def test_three_harness_errors_halt_lane() -> None:
     g = governor()
-    assert decide(g, "harness_error") == [Retry()]
-    assert decide(g, "harness_error", name="two") == [Retry()]
-    assert decide(g, "harness_error") == [Retry()]
+    assert decide(g, "harness_error") == [FREE]
+    assert decide(g, "harness_error", name="two") == [FREE]
+    assert decide(g, "harness_error") == [FREE]
     third = decide(g, "harness_error")
-    assert third == [Retry(), HaltLane("3 harness errors in a row")]
+    assert third == [FREE, HaltLane("3 harness errors in a row")]
     # The other lane has its own count, and its two configs share it.
-    assert decide(g, "harness_error", name="three") == [Retry()]
+    assert decide(g, "harness_error", name="three") == [FREE]
     assert decide(g, "harness_error", name="two")[1:] == [HaltLane("3 harness errors in a row")]
+
+
+@pytest.mark.parametrize(("hours", "waits"), [(23, 23), (24, 24), (25, 24), (24 * 365 * 70, 24)])
+def test_no_pause_is_longer_than_the_limit(hours: int, waits: int) -> None:
+    pause = decide(governor(), "rate_limited", "rate_limited", T + timedelta(hours=hours))[0]
+    assert pause == PauseLane(T + timedelta(hours=waits))
 
 
 def test_any_other_end_breaks_the_row_of_errors() -> None:

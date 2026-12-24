@@ -6,15 +6,16 @@ import json
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 from tests.unit import factories
-from tryout import config
+from tryout import config, store
 from tryout.agents.base import ExitClass
 from tryout.queue.db import (
     Job,
@@ -185,11 +186,12 @@ def test_429_pauses_lane_until_reset(conn: sqlite3.Connection) -> None:
     assert lane_status(conn)[0].state == "open"
 
 
-def test_a_pause_is_never_shortened_and_never_lifts_a_halt(conn: sqlite3.Connection) -> None:
+def test_the_latest_pause_counts_and_never_lifts_a_halt(conn: sqlite3.Connection) -> None:
     enqueue(conn, campaign(), LANES)
-    pause_lane(conn, "a", T + timedelta(hours=2), "daily limit")
-    pause_lane(conn, "a", T + timedelta(minutes=1), "rate limited")
-    assert claim_next(conn, "a", T + timedelta(hours=1)) is None
+    pause_lane(conn, "a", T + timedelta(hours=20), "a reset time read wrong")
+    pause_lane(conn, "a", T + timedelta(minutes=10), "rate limited")
+    assert claim_next(conn, "a", T + timedelta(minutes=5)) is None
+    assert claim_next(conn, "a", T + timedelta(minutes=11)) is not None
     halt_lane(conn, "a", "401")
     pause_lane(conn, "a", T, "rate limited")
     assert claim_next(conn, "a", T + timedelta(days=9)) is None
@@ -245,3 +247,86 @@ def test_a_job_can_be_finished_once_and_by_its_own_run(conn: sqlite3.Connection)
     finish(conn, second, "done", None, now=T)
     with pytest.raises(ValueError, match="not running"):
         finish(conn, second, "retry", None, now=T)
+
+
+def test_a_job_that_never_counts_is_dropped_after_ten_runs_and_the_rest_go_on(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    enqueue(conn, campaign(tasks=3), LANES)
+    taken = []
+    while len(taken) < 30 and (job := claim_next(conn, "a", T)):
+        taken.append(job.task_id)
+        if job.task_id == "click-3000":
+            finish(conn, job, "retry", "rate_limited", count_attempt=False, now=T)
+        else:
+            finish(conn, job, "done", None, now=T)
+    assert taken == ["click-3000"] * 10 + ["click-3001", "click-3002"]
+    [drop] = drops(tmp_path)
+    assert drop["reason"] == "not finished after 10 runs, the last: rate_limited"
+    assert drop["attempts"] == 0
+    [status] = lane_status(conn)
+    assert (status.done, status.dropped, status.running) == (2, 1, 0)
+
+
+def test_a_run_that_was_graded_is_not_run_again(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    enqueue(conn, campaign(tasks=1), LANES)
+    job = claim(conn)
+    assert job.run_id is not None and lane_status(conn)[0].running == 1
+    folder = store.run_dir(job.campaign, job.run_id)
+    folder.mkdir(parents=True)
+    (folder / "grading.json").write_text("{}")  # killed before ``finish``
+    [taken] = requeue_stale(conn, set(), now=T, remove=lambda _: [])
+    assert taken.state == "done" and claim_next(conn, "a", T) is None
+    assert drops(tmp_path) == []
+
+
+def test_a_drop_that_was_written_before_a_kill_is_not_written_twice(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
+    enqueue(conn, campaign(tasks=1), LANES)
+    job = claim(conn)
+    path = tmp_path / "campaigns" / "pilot" / "drops.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("\n" + json.dumps({"job_id": job.job_id}) + "\n")  # and a blank line
+    finish(conn, job, "dropped", "no such task", now=T)
+    assert path.read_text().count(job.job_id) == 1
+
+
+def test_times_are_kept_in_utc(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    enqueue(conn, campaign(tasks=1), LANES)
+    there = T.astimezone(timezone(timedelta(hours=5, minutes=30)))
+    pause_lane(conn, "a", there, "rate limited")
+    [status] = lane_status(conn)
+    assert status.until is not None and status.until.utcoffset() == timedelta(0)
+    finish(conn, claim(conn, now=there), "dropped", "x", now=there)
+    assert drops(tmp_path)[0]["at"] == T.isoformat()
+
+
+def test_a_claim_waits_for_another_writer(conn: sqlite3.Connection, tmp_path: Path) -> None:
+    enqueue(conn, campaign(), LANES)
+    database = tmp_path / "queue" / "pilot.sqlite"
+    writing = threading.Event()
+    results: list[object] = []
+
+    def claim_beside() -> None:
+        own = init_db(database)
+        own.set_trace_callback(lambda sql: writing.set() if sql.startswith("UPDATE jobs") else None)
+        try:
+            results.append(claim_next(own, "a", T))
+        except sqlite3.OperationalError as error:
+            results.append(error)
+        finally:
+            own.close()
+
+    other = init_db(database)
+    other.execute("BEGIN IMMEDIATE")
+    other.execute("UPDATE jobs SET error = 'x'")
+    thread = threading.Thread(target=claim_beside)
+    thread.start()
+    # A claim that takes the write lock first gets no further until this commit.
+    writing.wait(timeout=1)
+    other.execute("COMMIT")
+    other.close()
+    thread.join(timeout=60)
+    [job] = results
+    assert isinstance(job, Job), job

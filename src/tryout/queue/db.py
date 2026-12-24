@@ -69,6 +69,7 @@ class LaneStatus(Strict):
     until: datetime | None
     done: int
     total: int
+    running: int
     retry: int
     dropped: int
 
@@ -158,7 +159,8 @@ def _record_drop(job: Job, attempts: int, reason: str, at: datetime) -> None:
     """One line for each dropped job, also if the commit after it fails and it comes again."""
     path = config.REPO_ROOT / "campaigns" / job.campaign / "drops.jsonl"
     old = path.read_text(encoding="utf-8") if path.is_file() else ""
-    if any(json.loads(line)["job_id"] == job.job_id for line in old.splitlines()):
+    lines = (line for line in old.splitlines() if line.strip())
+    if any(json.loads(line)["job_id"] == job.job_id for line in lines):
         return
     record = {"job_id": job.job_id, "task_id": job.task_id, "config_id": job.config_id,
               "reason": shown(reason), "attempts": attempts, "at": at.isoformat()}  # fmt: skip
@@ -180,10 +182,14 @@ def _settle(
         raise ValueError(f"{job.run_id} is not running")
     attempts = current.attempts - (0 if count_attempt else 1)
     state: State = outcome
+    reason = error or "unknown"
     if outcome == "retry" and attempts >= limits.max_attempts:
         state = "dropped"
+    elif outcome == "retry" and current.runs >= limits.max_runs:
+        state = "dropped"
+        reason = f"not finished after {current.runs} runs, the last: {reason}"
     if state == "dropped":
-        _record_drop(current, attempts, error or "unknown", now)
+        _record_drop(current, attempts, reason, now)
     conn.execute(
         "UPDATE jobs SET state = ?, attempts = ?, error = ? WHERE job_id = ?",
         (state, attempts, error, job.job_id),
@@ -202,7 +208,8 @@ def finish(
     limits: Limits | None = None,
 ) -> None:
     """Settle a claimed job. ``count_attempt=False`` gives the attempt back, as after a rate
-    limit. A retry with no attempt left is a drop, and every drop is written to the campaign's
+    limit. A retry with no attempt left, or of a job that has had all its runs, is a drop, and
+    every drop is written to the campaign's
     ``drops.jsonl``. ValueError if ``job`` is no longer the run that holds it."""
     with _writing(conn):
         _settle(conn, job, outcome, error, count_attempt, _utc(now), limits or Limits())
@@ -217,8 +224,9 @@ def requeue_stale(
     limits: Limits | None = None,
 ) -> list[Job]:
     """Take back the jobs of runs that are gone: remove what they left in Docker, then queue
-    them again, or drop them if that was the last attempt. A job whose leftovers could not be
-    removed stays "running", for the next call. Returns the jobs that were taken back."""
+    them again, or drop them if that was the last attempt. A run that left its grading is done.
+    A job whose leftovers could not be removed stays "running", for the next call. Returns the
+    jobs that were taken back."""
     now = _utc(now)
     rows = conn.execute("SELECT job_id FROM jobs WHERE state = 'running'").fetchall()
     taken = []
@@ -226,18 +234,23 @@ def requeue_stale(
         job = _job(conn, row["job_id"])
         if job.run_id is None or job.run_id in live_run_ids or remove(job.run_id):
             continue
+        # A grading on disk is a result: to run the job again would make a second one.
+        graded = (store.run_dir(job.campaign, job.run_id) / "grading.json").is_file()
+        outcome: Literal["done", "retry"] = "done" if graded else "retry"
+        error = None if graded else "interrupted"
         with _writing(conn):
-            taken.append(_settle(conn, job, "retry", "interrupted", True, now, limits or Limits()))
+            taken.append(_settle(conn, job, outcome, error, True, now, limits or Limits()))
     return taken
 
 
 def pause_lane(conn: sqlite3.Connection, lane: str, until: datetime, reason: str) -> None:
-    """Claim nothing on ``lane`` before ``until``. A later end or a halt stays as it is."""
+    """Claim nothing on ``lane`` before ``until``. The latest call counts, so that a right end
+    can replace a wrong one. A halt stays as it is."""
     with _writing(conn):
         conn.execute(
             "INSERT INTO lanes VALUES (?, 'paused', ?, ?) ON CONFLICT (lane) DO UPDATE SET"
             " until = excluded.until, reason = excluded.reason"
-            " WHERE state = 'paused' AND excluded.until > until",
+            " WHERE state = 'paused'",
             (lane, _utc(until).isoformat(timespec="microseconds"), reason),
         )
 
@@ -259,6 +272,7 @@ def lane_status(conn: sqlite3.Connection) -> list[LaneStatus]:
     found = []
     for row in conn.execute(
         "SELECT lane, COUNT(*) AS total, SUM(state = 'done') AS done,"
+        " SUM(state = 'running') AS running,"
         " SUM(state = 'retry') AS retry, SUM(state = 'dropped') AS dropped"
         " FROM jobs GROUP BY lane ORDER BY lane"
     ):
@@ -271,6 +285,7 @@ def lane_status(conn: sqlite3.Connection) -> list[LaneStatus]:
                 until=datetime.fromisoformat(until) if until else None,
                 done=row["done"],
                 total=row["total"],
+                running=row["running"],
                 retry=row["retry"],
                 dropped=row["dropped"],
             )
