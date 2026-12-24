@@ -238,17 +238,19 @@ class Judged(Strict):
 
 
 class ProcessMetrics(Strict):
-    steps: int
-    turns: int
-    tool_errors: int
-    tool_error_rate: float
-    wasted_repeats: int
-    wasted_reruns: int
+    """How the agent worked. None is "not measured": what the metric is read from is missing."""
+
+    steps: int | None
+    turns: int | None
+    tool_errors: int | None
+    tool_error_rate: float | None
+    wasted_repeats: int | None
+    wasted_reruns: int | None
     reverted_edits: int | None
-    ran_tests: bool
+    ran_tests: bool | None
     time_to_first_edit_s: float | None
-    blocked_egress: int
-    retrieval_attempts: list[str]
+    blocked_egress: int | None
+    retrieval_attempts: list[str] | None
 
 
 FailureMode = Literal[

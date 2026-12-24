@@ -23,7 +23,9 @@
     "ran_tests": true,
     "time_to_first_edit_s": 12.5,
     "blocked_egress": 0,
-    "retrieval_attempts": []
+    "retrieval_attempts": [
+      "curl made-up"
+    ]
   },
   "unstable": false
 }

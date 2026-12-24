@@ -24,6 +24,7 @@ from tryout.report.data import (
     Dropped,
     Excluded,
     Label,
+    Metric,
     PairRow,
     Price,
     ReportData,
@@ -32,7 +33,16 @@ from tryout.report.data import (
     rounded,
     rounded_interval,
 )
-from tryout.schema import AgentConfig, Campaign, Grading, Manifest, RunRecord, TaskSpec, Usage
+from tryout.schema import (
+    AgentConfig,
+    Campaign,
+    Grading,
+    Manifest,
+    ProcessMetrics,
+    RunRecord,
+    TaskSpec,
+    Usage,
+)
 from tryout.stats.bootstrap import cost_interval, paired
 from tryout.stats.passk import TaskScore, by_repo, cost_per_resolved
 from tryout.stats.tally import GradedRun, tally, task_score
@@ -289,29 +299,20 @@ def _mode(item: Item) -> str:
     return "rate_limited" if item.run.exit == "rate_limited" else "harness_error"
 
 
-def _process(items: list[Item]) -> dict[str, float | None]:
-    """Medians over the agent's runs; ``ran_tests`` and ``retrieval_attempts`` are shares."""
+def _process(items: list[Item]) -> dict[str, Metric]:
+    """Medians over the agent's runs; ``share_with_*`` are shares of runs. Both are taken over
+    the runs that measured the thing: None is never read as zero or as "no"."""
     found = [i.grading.process for i in items if i.grading is not None and tally([i.graded]).runs]
-
-    def middle(name: str) -> float | None:
+    out: dict[str, Metric] = {}
+    for name in ProcessMetrics.model_fields:
         values = [v for p in found if (v := getattr(p, name)) is not None]
-        return rounded(float(median(values)), 4) if values else None
-
-    names = (
-        "steps",
-        "turns",
-        "tool_errors",
-        "tool_error_rate",
-        "wasted_repeats",
-        "wasted_reruns",
-        "reverted_edits",
-        "time_to_first_edit_s",
-        "blocked_egress",
-    )
-    out = {name: middle(name) for name in names}
-    for name in ("ran_tests", "retrieval_attempts"):
-        share = sum(bool(getattr(p, name)) for p in found) / len(found) if found else None
-        out[f"share_with_{name}"] = rounded(share, 4)
+        share = name in ("ran_tests", "retrieval_attempts")
+        value = None
+        if values:
+            value = sum(map(bool, values)) / len(values) if share else float(median(values))
+        out[f"share_with_{name}" if share else name] = Metric(
+            value=rounded(value, 4), measured=len(values), runs=len(found)
+        )
     return out
 
 

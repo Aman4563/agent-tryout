@@ -25,7 +25,7 @@ from tryout.report.build import (
 )
 from tryout.report.check import check_report
 from tryout.report.data import Price, ReportData
-from tryout.schema import Usage
+from tryout.schema import ProcessMetrics, Usage
 from tryout.secrets.redact import scan_tree
 from tryout.stats.bootstrap import Paired
 from tryout.stats.passk import Interval, TaskScore
@@ -116,8 +116,9 @@ def test_rounding_hides_last_bit_float_noise(built: tuple[Path, ReportData], rep
     def nudge_process(data: dict[str, object]) -> None:
         process = data["process"]
         assert isinstance(process, dict)
-        process["tool_error_rate"] += 1e-12
-        process["time_to_first_edit_s"] += 1e-12
+        for name in ("tool_error_rate", "time_to_first_edit_s"):
+            if process[name] is not None:
+                process[name] += 1e-12
 
     for path in (repo / "runs").rglob("run.json"):
         edit_json(path, nudge)
@@ -137,6 +138,64 @@ def test_counts_keep_unread_and_unstable_apart(built: tuple[Path, ReportData]) -
     assert (b.solved, b.unstable) == (0, 1)
     assert (c.runs, c.not_counted, c.n_tasks) == (8, 1, 8)
     assert list(built[1].groups) == ["pooled", "alpha", "beta"]
+
+
+def test_a_metric_is_taken_over_the_runs_it_was_measured_on(
+    built: tuple[Path, ReportData],
+) -> None:
+    root, data = built
+    # One of fake-a's eight runs has nothing measured, one of the other seven tried to fetch.
+    some = data.process["fake-a"]
+    assert (
+        some["share_with_ran_tests"].value,
+        some["share_with_ran_tests"].measured,
+        some["share_with_ran_tests"].runs,
+    ) == (
+        1,
+        7,
+        8,
+    )
+    assert some["share_with_retrieval_attempts"].value == pytest.approx(1 / 7, abs=1e-4)
+    assert some["share_with_retrieval_attempts"].measured == 7
+    # None of fake-d's runs has anything measured.
+    shares = {"ran_tests", "retrieval_attempts"}
+    assert set(data.process["fake-d"]) == {
+        f"share_with_{n}" if n in shares else n for n in ProcessMetrics.model_fields
+    }
+    for name, metric in data.process["fake-d"].items():
+        assert (metric.value, metric.measured, metric.runs) == (None, 0, 8), name
+    text = (root / "report" / "README.md").read_text()
+    section = text.split("## Process")[1].split("\n## ")[0]
+    rows = {line.split(" | ")[0].strip("| "): line for line in section.splitlines() if "|" in line}
+    assert "| 0.1429 (7 of 8) |" in rows["share with retrieval attempts"]
+    assert "| 1 (7 of 8) |" in rows["share with ran tests"]
+    for name, line in rows.items():
+        if name not in ("Measure", "---"):
+            assert line.endswith("| not measured (0 of 8) |"), name
+
+
+def test_a_run_page_says_what_was_not_measured(built: tuple[Path, ReportData]) -> None:
+    folder = built[0] / "report" / "runs" / "made-up-main"
+    page = (folder / "alpha-1.fake-d.s1.a1.md").read_text()
+    section = page.split("## Process")[1].split("\n## ")[0]
+    values = [line for line in section.splitlines() if line.startswith("| ")][2:]
+    assert len(values) == len(ProcessMetrics.model_fields)
+    assert all(line.endswith("| not measured |") for line in values)
+    other = (folder / "alpha-1.fake-b.s1.a1.md").read_text()
+    assert "| retrieval attempts | none |" in other
+
+
+def test_an_unread_run_has_its_own_line_and_is_not_solved(
+    built: tuple[Path, ReportData],
+) -> None:
+    root, data = built
+    modes = data.failure_modes["fake-a"]
+    assert (modes["resolved"], modes["unread"]) == (7, 1)
+    row = data.groups["pooled"]["fake-a"]
+    assert row.pass1 is not None and row.pass1.point == 0.875
+    text = (root / "report" / "README.md").read_text()
+    assert "| waiting for a person | 1 | 0 | 0 | 0 |" in text
+    assert "| solved | 7 | 0 | 6 | 4 |" in text
 
 
 def test_report_shows_grader_agreement(built: tuple[Path, ReportData]) -> None:

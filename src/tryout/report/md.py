@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from tryout import config, store
 from tryout.report import svg
-from tryout.report.data import PairRow, ReportData, Row, rounded
+from tryout.report.data import Metric, PairRow, ReportData, Row, rounded
 from tryout.schema import Event
 
 if TYPE_CHECKING:
@@ -105,6 +105,22 @@ def cost(row: Row) -> str:
 
 def seconds(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.0f} s"
+
+
+def _measure(metric: Metric) -> str:
+    value = "not measured" if metric.value is None else f"{metric.value:g}"
+    return f"{value} ({metric.measured} of {metric.runs})"
+
+
+def _fact(value: object) -> str:
+    """One process metric of one run."""
+    if value is None:
+        return "not measured"
+    if isinstance(value, float):
+        return str(rounded(value, 4))
+    if isinstance(value, list):
+        return esc("; ".join(value)) or "none"
+    return esc(str(value))
 
 
 def _dates(data: ReportData, config_id: str) -> str:
@@ -296,13 +312,16 @@ def _index(source: Source, data: ReportData, out: Path, command: str, pages: lis
         ],
     )
     names = next(iter(data.process.values()), {})
-    text += "\n## Process\n\nMedians over runs; a `share` is the part of the runs.\n\n"
+    text += (
+        "\n## Process\n\nMedians over runs; a `share` is the part of the runs. Each is taken "
+        "over the runs that measured it, shown in brackets out of all runs.\n\n"
+    )
     text += table(
         ["Measure", *data.process],
         [
             [
                 name.replace("_", " "),
-                *("n/a" if v[name] is None else f"{v[name]:g}" for v in data.process.values()),
+                *(_measure(v[name]) for v in data.process.values()),
             ]
             for name in names
         ],
@@ -486,14 +505,8 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
     text += "\n## Outcome\n\n" + table(["What", "Value"], facts)
     if grading is not None:
         process = grading.process.model_dump()
-        process = {k: rounded(v, 4) if isinstance(v, float) else v for k, v in process.items()}
-        process["retrieval_attempts"] = "; ".join(process["retrieval_attempts"]) or "none"
         text += "\n## Process\n\n" + table(
-            ["Measure", "Value"],
-            [
-                [k.replace("_", " "), "n/a" if v is None else esc(str(v))]
-                for k, v in process.items()
-            ],
+            ["Measure", "Value"], [[k.replace("_", " "), _fact(v)] for k, v in process.items()]
         )
     text += f"\n## Timeline\n\n{_timeline(item.folder)}"
     text += f"\n## Final diff\n\n{_diff(item)}"

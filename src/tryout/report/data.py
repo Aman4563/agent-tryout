@@ -82,6 +82,15 @@ class PairRow(_Model):
     neither: list[str]
 
 
+class Metric(_Model):
+    """A process metric over one config's runs. A run where it was not measured counts neither
+    way."""
+
+    value: float | None  # a median or a share; None when no run measured it
+    measured: int
+    runs: int
+
+
 class Agreement(_Model):
     agreeing: int
     double_graded: int
@@ -111,7 +120,7 @@ class ReportData(_Model):
     paired: list[PairRow]
     fresh: dict[str, dict[str, Row]]  # model id, then config id, on tasks newer than its data
     failure_modes: dict[str, dict[str, int]]
-    process: dict[str, dict[str, float | None]]
+    process: dict[str, dict[str, Metric]]
     grader: Agreement
     excluded: Excluded
     spot_check: dict[str, str | None]

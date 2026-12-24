@@ -13,17 +13,17 @@
   "collection_error": false,
   "failure_mode": "incomplete",
   "process": {
-    "steps": 5,
-    "turns": 3,
-    "tool_errors": 1,
-    "tool_error_rate": 0.2,
-    "wasted_repeats": 0,
-    "wasted_reruns": 0,
+    "steps": null,
+    "turns": null,
+    "tool_errors": null,
+    "tool_error_rate": null,
+    "wasted_repeats": null,
+    "wasted_reruns": null,
     "reverted_edits": null,
-    "ran_tests": true,
-    "time_to_first_edit_s": 12.5,
-    "blocked_egress": 0,
-    "retrieval_attempts": []
+    "ran_tests": null,
+    "time_to_first_edit_s": null,
+    "blocked_egress": null,
+    "retrieval_attempts": null
   },
   "unstable": false
 }

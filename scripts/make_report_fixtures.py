@@ -207,6 +207,24 @@ def run(camp, task, cfg, verdict="solved", mode=None, attempt=1, exit_="ok", uns
         return
     mode = mode or {"solved": "resolved", "unread": "unread"}.get(verdict, "incomplete")
     gates = [s.GateHit(gate="web_use", evidence="made-up web call")] if mode == "gate_fail" else []
+    # All of fake-d's runs and one of fake-a's have nothing measured.
+    measured = not (cfg == "fake-d" or (cfg == "fake-a" and task == "alpha-2"))
+    process = s.ProcessMetrics(**dict.fromkeys(s.ProcessMetrics.model_fields))
+    if measured:
+        fetched = ["curl made-up"] if cfg == "fake-a" and task == "alpha-1" else []
+        process = s.ProcessMetrics(
+            steps=5 + n % 4,
+            turns=3,
+            tool_errors=1,
+            tool_error_rate=0.2,
+            wasted_repeats=0,
+            wasted_reruns=0,
+            reverted_edits=None,
+            ran_tests=True,
+            time_to_first_edit_s=12.5,
+            blocked_egress=0,
+            retrieval_attempts=fetched,
+        )
     put(
         f"{folder}/grading.json",
         s.Grading(
@@ -223,19 +241,7 @@ def run(camp, task, cfg, verdict="solved", mode=None, attempt=1, exit_="ok", uns
             collection_error=False,
             failure_mode=mode,
             unstable=unstable,
-            process=s.ProcessMetrics(
-                steps=5 + n % 4,
-                turns=3,
-                tool_errors=1,
-                tool_error_rate=0.2,
-                wasted_repeats=0,
-                wasted_reruns=0,
-                reverted_edits=None,
-                ran_tests=True,
-                time_to_first_edit_s=12.5,
-                blocked_egress=0,
-                retrieval_attempts=[],
-            ),
+            process=process,
         ),
     )
     events = [
