@@ -167,7 +167,9 @@ class OpenCodeAdapter(AdapterBase):
         agent can write into its own log, and what it says can sound like a refusal."""
         relay = _relay_log(raw)
         # Our own fault comes first: it may be behind any other that the log shows.
-        if not relay.whole or any(entry.reason == "internal-error" for entry in relay.entries):
+        # A relay that reached the end of its own time left the agent without its model.
+        broken = any(entry.reason == "internal-error" for entry in relay.entries)
+        if not relay.whole or relay.by_itself or broken:
             return ExitClass("relay_failed", None)
         if relay.ended is not None:
             if relay.ended_by == "budget":

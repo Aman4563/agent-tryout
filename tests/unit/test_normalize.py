@@ -280,12 +280,16 @@ def test_without_the_relays_log_nothing_is_a_refusal(tmp_path: Path) -> None:
     assert ADAPTER.classify_exit(RawArtifacts.of(folder), 1) == ExitClass("relay_failed", None)
 
 
-def relayed(folder: Path, *entries: dict[str, Any], end: bool = True) -> RawArtifacts:
+def relayed(
+    folder: Path, *entries: dict[str, Any], end: bool = True, by_itself: bool = False
+) -> RawArtifacts:
     """The run of ``fix`` with a relay log that says this."""
     run = copied("fix", folder)
     lines = [{"ts": "2026-12-24T10:00:00+00:00", "tries": 1, **entry} for entry in entries]
     if end:
-        lines.append({"event": "end", "logged": len(entries), "unlogged": 0})
+        lines.append(
+            {"event": "end", "logged": len(entries), "unlogged": 0, "by_itself": by_itself}
+        )
     (run / "relay.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
     return RawArtifacts.of(run)
 
@@ -339,6 +343,20 @@ def test_a_relay_that_did_not_get_to_its_last_line_is_our_fault(tmp_path: Path) 
     whole = relayed(tmp_path, ANSWERED, USED_UP, end=False)
     for code in (0, 1):
         assert ADAPTER.classify_exit(whole, code) == ExitClass("relay_failed", None)
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [[], [ANSWERED], [ANSWERED, FAILED], [USED_UP], [ANSWERED, WRONG]],
+    ids=["no request", "answered", "failed", "used up", "rejected"],
+)
+def test_a_relay_that_ended_by_itself_is_our_fault(
+    tmp_path: Path, entries: list[dict[str, Any]]
+) -> None:
+    """The agent lost its model in the middle, whatever it did and however it ended."""
+    run = relayed(tmp_path, *entries, by_itself=True)
+    for code in (0, 1, None):
+        assert ADAPTER.classify_exit(run, code) == ExitClass("relay_failed", None)
 
 
 def test_when_the_provider_takes_requests_again() -> None:
