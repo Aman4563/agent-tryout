@@ -50,7 +50,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Any, Literal, TextIO, get_args
+from typing import Any, Literal, TextIO, cast, get_args
 
 HOST, PORT = "api.cloudflare.com", 443
 PATH = "/v1/chat/completions"
@@ -126,7 +126,7 @@ class RelayEntry:
     retry_after_s: int | None = None  # when it last said to come back, if it named a time
     input_tokens: int = 0
     output_tokens: int = 0
-    cached_tokens: int = 0
+    cached_tokens: int | None = None  # None: the provider says nothing about them
     counts: Literal["none", "provider", "estimate"] = "none"
     model: Literal["", "as-asked", "other", "untold"] = ""
     tries: int = 0  # how often it was sent to the provider, or would have been but for the net
@@ -160,14 +160,16 @@ class RelayLog:
         return sum(entry.held_ms for entry in self.entries)
 
     @property
+    def ended(self) -> RelayEntry | None:
+        """The request that ended the run, if one did: after it nothing more was sent."""
+        ends = ("cut", *get_args(Ending))
+        return next((entry for entry in self.entries if entry.outcome in ends), None)
+
+    @property
     def ended_by(self) -> Ending | None:
-        """What ended the run, if something did: after that nothing more was sent."""
-        for entry in self.entries:
-            if entry.outcome == "cut":
-                return "budget"
-            if entry.outcome in ("budget", "allowance", "key", "rate"):
-                return entry.outcome
-        return None
+        if self.ended is None:
+            return None
+        return "budget" if self.ended.outcome == "cut" else cast(Ending, self.ended.outcome)
 
 
 def read_relay_log(text: str) -> RelayLog:
@@ -443,7 +445,7 @@ class _Reply:
 
     def __init__(self, model: str) -> None:
         self._model = model
-        self.usage: tuple[int, int, int] | None = None
+        self.usage: tuple[int, int, int | None] | None = None
         self.finish: str | None = None
         self.done = False
         self.model: Literal["as-asked", "other", "untold"] = "untold"
@@ -467,9 +469,9 @@ class _Reply:
         if isinstance(usage, dict):
             input_, output = _count(usage, "prompt_tokens"), _count(usage, "completion_tokens")
             details = usage.get("prompt_tokens_details")
-            cached = _count(details, "cached_tokens") if isinstance(details, dict) else 0
+            cached = _count(details, "cached_tokens") if isinstance(details, dict) else None
             if input_ and output is not None:  # no request has 0 tokens
-                self.usage = input_, output, cached or 0
+                self.usage = input_, output, cached
         choices = value.get("choices")
         for choice in choices if isinstance(choices, list) else []:
             if isinstance(choice, dict) and isinstance(choice.get("finish_reason"), str):
@@ -814,7 +816,9 @@ class Relay:
             entry.counts = "provider"
             entry.input_tokens, entry.output_tokens, entry.cached_tokens = reply.usage
         else:
-            entry.input_tokens, entry.output_tokens = most_input, most_output
+            # An error instead of a reply: the request may have been read, but nothing was said.
+            unanswered = entry.upstream_status not in (0, 200)
+            entry.input_tokens, entry.output_tokens = most_input, 0 if unanswered else most_output
         self.meter.charge(request, entry.input_tokens, entry.output_tokens, counted=counted)
 
     async def _pass_on(

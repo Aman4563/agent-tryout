@@ -324,6 +324,23 @@ def test_a_refusal_by_the_provider_is_told_in_the_relays_own_words(name: str) ->
         assert not [word for word in RETRIED if word in message], "OpenCode would try again"
 
 
+@pytest.mark.parametrize("name", ["its own error", "an error page", "time is up"])
+def test_an_error_instead_of_a_reply_has_no_output(name: str) -> None:
+    """The provider may have read the request, but it said nothing. So its own troubles do not
+    use up what the agent may say."""
+
+    async def talk(w: World) -> None:
+        for _ in range(10):
+            await w.say()
+
+    world = run(talk, [REFUSALS[name][0]] * 9 + [{"text": "Hi."}])
+    *failed, answered = world.lines()
+    assert {(entry.counts, entry.output_tokens) for entry in failed} == {("estimate", 0)}
+    assert all(entry.input_tokens >= len(json.dumps(world.bodies[0])) for entry in failed)
+    assert world.relay.meter.input_left == 100_000 - sum(e.input_tokens for e in world.lines())
+    assert (answered.outcome, answered.counts) == ("answered", "provider")
+
+
 @pytest.mark.parametrize(
     ("error", "outcome"),
     [
@@ -347,6 +364,18 @@ def test_an_error_inside_a_reply_is_told_by_its_code_and_not_passed_on(
     assert (entry.outcome, entry.upstream_status, entry.counts) == (outcome, 200, "estimate")
     assert b"Hi" in answers[0] and b"error" not in answers[0]
     assert not answers[0].endswith(b"0\r\n\r\n"), "a client must not take it for a whole reply"
+
+
+def test_cached_tokens_are_only_counted_if_the_provider_tells_them() -> None:
+    async def talk(w: World) -> None:
+        await w.say()
+        await w.say()
+
+    steps: list[Step] = [
+        {"text": "a", "usage": {"prompt_tokens_details": {"cached_tokens": 5}}},
+        {"text": "b", "usage": {"prompt_tokens_details": None}},
+    ]
+    assert [entry.cached_tokens for entry in run(talk, steps).lines()] == [5, None]
 
 
 def test_a_reply_that_stops_without_saying_so_is_not_whole() -> None:
@@ -610,7 +639,6 @@ def test_what_was_counted_before_stands_for_the_same_messages(
     {"text": "word " * 20, "break_after": 3},
     {"raw": "data: not JSON\n\n"},
     {"raw": ""},
-    {"status": 500, "code": 1},
     {"raw": 'data: {"choices": [], "usage": {"prompt_tokens": -5, "completion_tokens": 1e99}}\n\n'
             "data: [DONE]\n\n"},
 ])  # fmt: skip
