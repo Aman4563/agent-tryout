@@ -27,7 +27,7 @@ from tryout.grade.apply import FilteredDiff
 from tryout.grade.gates import gate_hits
 from tryout.grade.process import process_metrics
 from tryout.sandbox.relay import read_relay_log
-from tryout.schema import EditChange, Event, ProcessMetrics, log_complete
+from tryout.schema import EditChange, Event, ProcessMetrics, log_complete, log_cut
 
 ADAPTER = OpenCodeAdapter()
 RECORDED = [pytest.param(name, id=name) for name in SCENARIOS]
@@ -74,6 +74,7 @@ class Seen(NamedTuple):
     exit: str = "ok"
     agree: bool | None = True  # None: one of the two does not know what every reply took
     complete: bool = True  # the log was read to its end
+    cut: bool = False  # in the middle of its last line, because we stopped the agent
 
 
 SEEN = {
@@ -105,7 +106,7 @@ SEEN = {
     "held-out-of-time": Seen("read", 1, exit="error"),
     # It was killed before it could take in the third reply, in the middle of a line. That was our
     # doing, so the log is whole up to there.
-    "cut-in-a-line": Seen("read bash", 2, exit="error", agree=None),
+    "cut-in-a-line": Seen("read bash", 2, exit="error", agree=None, cut=True),
 }  # fmt: skip
 
 
@@ -114,7 +115,7 @@ def test_what_the_agent_did(name: str) -> None:
     seen, found, told = SEEN[name], metrics(name), events(name)
     calls = [event for event in told if event.kind == "tool_call"]
     assert [call.raw_tool for call in calls] == seen.calls.split()
-    assert log_complete(told) is seen.complete
+    assert (log_complete(told), log_cut(told)) == (seen.complete, seen.cut)
     assert (found.steps, found.turns, found.tool_errors) == (
         (len(calls) or None) if seen.complete else None, seen.turns, seen.errors
     )  # fmt: skip
@@ -735,11 +736,31 @@ def test_a_last_line_is_cut_off_only_where_we_stopped_the_agent(tmp_path: Path, 
     lines = (folder / "native.ndjson").read_bytes().rstrip(b"\n")
     (folder / "native.ndjson").write_bytes(lines[:-20])
     for ours in ({"timed_out": True, "capped": None}, {"timed_out": False, "capped": "stderr"}):
-        assert complete(ended(folder, **ours))
+        whole = ended(folder, **ours)
+        told = list(ADAPTER.normalize(whole))
+        assert complete(whole) and not waits(told)
+        assert log_cut(told), "nobody is to take the log for whole"
     # Nobody but the agent, or a fault, can have cut it here. Out of memory, it is the agent's own.
     for not_ours in ({"capped": None}, {"capped": None, "oom": True, "exit": 137}):
         whole = ended(folder, timed_out=False, **not_ours)
-        assert not complete(whole) and waits(list(ADAPTER.normalize(whole)))
+        told = list(ADAPTER.normalize(whole))
+        assert not complete(whole) and waits(told) and not log_cut(told)
+
+
+@pytest.mark.parametrize("export", ["missing", "broken", "empty"])
+def test_a_cut_line_does_not_excuse_an_export_that_cannot_be_read(
+    tmp_path: Path, export: str
+) -> None:
+    """Only the export would show what the cut line was about."""
+    folder = copied("cut-in-a-line", tmp_path)
+    kept = folder / "exports" / "0.out"
+    if export == "missing":
+        kept.unlink()
+    else:
+        kept.write_bytes(b"" if export == "empty" else kept.read_bytes()[:-200])
+    whole = RawArtifacts.of(folder)
+    told = list(ADAPTER.normalize(whole))
+    assert log_cut(told) and not complete(whole) and waits(told)
 
 
 def test_a_run_that_we_stopped_can_be_damaged_all_the_same(tmp_path: Path) -> None:
@@ -748,10 +769,9 @@ def test_a_run_that_we_stopped_can_be_damaged_all_the_same(tmp_path: Path) -> No
     for lines in (b"{\n" + good, good + b"{\n", good + b'{"cut"\n{"a'):
         (folder / "native.ndjson").write_bytes(lines)
         assert not complete(ended(folder, timed_out=True))
-    (folder / "native.ndjson").write_bytes(good + b'{"a')
-    assert complete(ended(folder, timed_out=True))
-    (folder / "exports" / "0.out").unlink()
-    assert not complete(ended(folder, timed_out=True)), "and without its export"
+    (folder / "native.ndjson").write_bytes(good)
+    whole = ended(folder, timed_out=True)
+    assert complete(whole) and not log_cut(read_log(whole).events), "it ended between two lines"
 
 
 def junk(number: int = 20_001) -> bytes:

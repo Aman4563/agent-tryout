@@ -869,6 +869,21 @@ def test_a_log_that_was_not_read_to_its_end_is_said_to_be_one(repo: Path) -> Non
     assert "this list may be incomplete" in page
 
 
+def test_a_log_that_we_cut_off_is_not_taken_for_whole(repo: Path) -> None:
+    folder = repo / MAIN / RUN_A
+    path = folder / "trajectory.jsonl"
+    last = json.loads(path.read_text().splitlines()[-1])
+    with path.open("a") as log:
+        log.write(json.dumps(last | {"kind": "log_cut", "tool": None}) + "\n")
+    edit_json(folder / "run.json", lambda data: data.update(log_cut=True))
+    build(repo)
+    page = (repo / "report" / MAIN / f"{RUN_A}.md").read_text()
+    assert "| agent log's last line | cut off when we stopped the agent |" in page
+    assert "its last step may be missing here" in page
+    other = (repo / "report" / MAIN / "alpha-1.fake-b.s1.a1.md").read_text()
+    assert "last line" not in other and "may be missing" not in other
+
+
 def test_a_dropped_job_does_not_leave_the_report_unfinished_for_ever(repo: Path) -> None:
     """With one pass planned, and every run in or dropped, nothing is still to come."""
     campaign = repo / "campaigns" / "made-up-main.yaml"

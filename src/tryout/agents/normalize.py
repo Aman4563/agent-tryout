@@ -8,8 +8,13 @@ read, and what is in both is taken once, by its id.
 The agent works on the machine that writes this log, so anything can be in it. What reads as part
 of a log is kept. Where the log cannot be read to its end, because it is longer or fuller than any
 real one, damaged, cut off, or lacks the export or a subagent's session, a ``log_incomplete`` event
-says so: then what was not seen is not known, and a person looks at the run. Only where the harness
-stopped the agent at a limit is a last line without its end no flaw.
+says so: then what was not seen is not known, and a person looks at the run.
+
+Only where the harness stopped the agent at a limit is a last line without its end no such flaw: a
+``log_cut`` event tells of it. An agent that runs into a limit on purpose to hide a line gains
+nothing by it, as it could have left that line out, or written anything else into this log. Only
+the hidden tests can make a result a solved one, and the logs of the relay and the proxy are out of
+the agent's reach.
 """
 
 from __future__ import annotations
@@ -55,6 +60,7 @@ _MOST_ERRORS = 100  # different ones; a real run has a few
 _FULL = "OpenCode's log has more entries than any real run."
 _LINES_LONG = "OpenCode's lines are too long to be read to their end."
 _LINES_BROKEN = "OpenCode's lines are damaged or cut off."
+_CUT = "OpenCode was stopped at a limit, in the middle of a line."
 _EXPORT_LONG = "OpenCode's export is too long to be read to its end."
 _EXPORT_BROKEN = "OpenCode's export is damaged or cut off."
 _NO_EXPORT = "OpenCode's export is missing."
@@ -110,7 +116,14 @@ def _tokens(told: Json) -> tuple[int, int] | None:
 
 def _event(
     kind: Literal[
-        "system", "thinking", "assistant", "tool_call", "tool_result", "error", "log_incomplete"
+        "system",
+        "thinking",
+        "assistant",
+        "tool_call",
+        "tool_result",
+        "error",
+        "log_incomplete",
+        "log_cut",
     ],
     given: str | None = None,
     said: str | None = None,
@@ -316,6 +329,8 @@ class _Reader:
         for why in self._flaws:
             marker = _event("log_incomplete", said=why, is_error=True)
             events.append(marker.model_copy(update={"t": last}))
+        if self.cut:
+            events.append(_event("log_cut", said=_CUT).model_copy(update={"t": last}))
         counts = [reply.tokens for reply in replies if reply.tokens]
         used = sum(count[0] for count in counts), sum(count[1] for count in counts)
         complete = not self._flaws

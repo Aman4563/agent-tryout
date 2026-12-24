@@ -170,6 +170,7 @@ class Event(Strict):
         "error",
         # The log could not be read to its end; ``output`` says why. See ``log_complete``.
         "log_incomplete",
+        "log_cut",  # it ends in the middle of a line, as we stopped the agent. See ``log_cut``.
     ]
     tool: ToolKind | None
     raw_tool: str | None
@@ -188,6 +189,12 @@ def log_complete(events: Iterable[Event]) -> bool:
     """Whether the log behind ``events`` was read to its end. If not, the run waits for a person,
     what was seen still counts, and what was not seen is not known."""
     return all(event.kind != "log_incomplete" for event in events)
+
+
+def log_cut(events: Iterable[Event]) -> bool:
+    """Whether the log behind ``events`` ends in the middle of a line, because we stopped the
+    agent at a limit. That alone doesn't make the run wait: the log was read as far as it goes."""
+    return any(event.kind == "log_cut" for event in events)
 
 
 class Usage(Strict):
@@ -232,6 +239,7 @@ class RunRecord(Strict):
     exit_code: int | None
     harness_reason: str | None
     timed_out: bool
+    log_cut: bool = False  # the agent's log lacks its last line's end; see ``log_cut``
     usage: Usage
     synthetic: bool
     tool_sha: str

@@ -706,13 +706,14 @@ def _timeline(folder: Path) -> str:
     if not path.is_file():
         return "No trajectory was kept.\n"
     rows: list[list[str]] = []
-    more = unfinished = False
+    more = unfinished = cut = False
     with open(path, "rb") as lines:
         for line in lines:
             if not line.strip():
                 continue
             event = Event.model_validate_json(line)
-            unfinished = unfinished or str(event.kind) == "log_incomplete"
+            unfinished = unfinished or event.kind == "log_incomplete"
+            cut = cut or event.kind == "log_cut"
             if event.kind not in ("tool_call", "tool_result", "error"):
                 continue
             if len(rows) == MAX_EVENT_ROWS:
@@ -733,6 +734,11 @@ def _timeline(folder: Path) -> str:
     text = table(["t (s)", "Tool", "Raw tool", "Input", "Exit or error"], rows)
     if unfinished:
         text += "\nThe agent's log was not read to its end, so this list may be incomplete.\n"
+    if cut:
+        text += (
+            "\nThe agent was stopped in the middle of a line of its log, so its last step may be "
+            "missing here.\n"
+        )
     return text + (f"\nOnly the first {MAX_EVENT_ROWS} rows are shown.\n" if more else "")
 
 
@@ -789,6 +795,8 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
         for name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
     ]
     facts += [["image", code(run.image_digest)], ["version of this tool", code(run.tool_sha)]]
+    if run.log_cut:
+        facts.append(["agent log's last line", "cut off when we stopped the agent"])
     if grading is None:
         facts.insert(0, ["outcome", "not graded"])
     else:
