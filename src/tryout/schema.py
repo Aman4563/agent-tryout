@@ -109,6 +109,15 @@ class Validation(Strict):
         return self
 
 
+class TokenLimits(Strict):
+    """What one run may use in all, and the sizes the agent is told the model has."""
+
+    budget_input: int
+    budget_output: int
+    context: int
+    output: int
+
+
 class AgentConfig(Strict):
     id: str
     agent: Literal["claude_code", "grok", "opencode", "fake"]
@@ -117,6 +126,9 @@ class AgentConfig(Strict):
     max_budget_usd: float | None
     max_turns: int | None
     extra_args: list[str]
+    limits: TokenLimits | None = None
+    # The plain name of the service that runs the model, never an address: that holds an account.
+    endpoint: str | None = None
 
 
 class Campaign(Strict):
