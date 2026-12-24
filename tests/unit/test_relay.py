@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import logging
 import socket
+import struct
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -1022,19 +1024,47 @@ async def test_a_client_that_sends_one_byte_at_a_time_is_dropped(w: World) -> No
     del reader
 
 
-@scenario({"text": "x" * 120_000}, limits=replace(QUICK, total_s=20))
-async def test_a_client_that_does_not_read_is_dropped_and_still_pays(w: World) -> None:
-    # The system would hold a reply of this length for the client, unless it is told not to.
-    w._relay.sockets[0].setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
-    client = socket.socket()
-    client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
-    client.connect(("127.0.0.1", w.port))
-    _, writer = await asyncio.open_connection(sock=client, limit=1024)
-    writer.write(post(ask()))
-    await until(w.lines)
-    (entry,) = w.lines()
-    assert (entry.reason, entry.counts) == ("agent-gone", "provider")
-    writer.close()
+@pytest.mark.parametrize("pause_s", [None, 0.02])
+def test_a_client_that_does_not_keep_up_is_dropped_and_still_pays(pause_s: float | None) -> None:
+    """With ``pause_s`` it reads each piece in time, but so slowly that the provider would seem to
+    take too long. The log says "failed" for troubles of the provider, and an agent must not be
+    able to bring that about."""
+
+    async def talk(w: World) -> None:
+        # The system would hold a reply of this length for the client, unless it is told not to.
+        w._relay.sockets[0].setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        client = socket.socket()
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        client.connect(("127.0.0.1", w.port))
+        reader, writer = await asyncio.open_connection(sock=client, limit=1024)
+        writer.write(post(ask()))
+        while not w.lines():
+            if pause_s is not None:
+                with contextlib.suppress(ConnectionError):
+                    await reader.read(10_000)
+            await asyncio.sleep(pause_s or 0.01)
+        writer.close()
+
+    (entry,) = run(talk, [{"text": "x" * 400_000}], limits=replace(QUICK, total_s=10)).lines()
+    assert (entry.outcome, entry.reason) == ("answered", "agent-gone")
+    assert entry.counts == "provider"
+
+
+@pytest.mark.parametrize("sent", [0, 20, -5, None])
+def test_a_client_that_drops_its_connection_is_no_failure(sent: int | None) -> None:
+    """At any moment, and without the usual end of a connection."""
+
+    async def talk(w: World) -> None:
+        with socket.create_connection(("127.0.0.1", w.port)) as client:
+            client.sendall(post(ask())[:sent])
+            at_once = struct.pack("ii", 1, 0)
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, at_once)
+        await until(w.lines)
+        assert (await w.say())[0] == 200
+
+    first, second = run(talk).lines()
+    assert (first.outcome, first.reason, first.tries) == ("refused", "agent-gone", 0)
+    assert second.outcome == "answered"
 
 
 @pytest.mark.parametrize("step", [
