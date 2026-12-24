@@ -1,0 +1,138 @@
+"""What the governor does after each run. No agent runs, and the clock is made up."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from tests.unit import factories
+from tryout import config
+from tryout.agents.base import ExitClass
+from tryout.queue.governor import (
+    Action,
+    Done,
+    Governor,
+    HaltAll,
+    HaltLane,
+    Limits,
+    PauseLane,
+    Retry,
+    load_limits,
+)
+from tryout.schema import RunRecord
+
+T = datetime(2026, 11, 3, 22, 0, tzinfo=UTC)
+LANES = {"one": "a", "two": "b", "three": "b"}
+
+
+def governor(**limits: float) -> Governor:
+    return Governor(LANES, Limits.model_validate(limits), clock=lambda: T)
+
+
+def decide(
+    g: Governor,
+    exit: str = "ok",
+    kind: str = "ok",
+    reset: datetime | None = None,
+    findings: int = 0,
+    disk: float = 100.0,
+    name: str = "one",
+) -> list[Action]:
+    record = factories.run_record().model_copy(update={"exit": exit, "config_id": name})
+    return g.decide(record, ExitClass(kind, reset), findings, disk)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("exit", ["ok", "error"])
+def test_what_the_agent_did_is_done_and_not_tried_again(exit: str) -> None:
+    assert decide(governor(), exit) == [Done()]
+
+
+def test_scan_finding_halts_all() -> None:
+    found = decide(governor(), "rate_limited", "rate_limited", findings=1, disk=1.0)
+    assert found == [HaltAll("redaction failure")]
+
+
+def test_a_full_disk_halts_all_and_still_settles_the_run() -> None:
+    assert decide(governor(), disk=19.9) == [Done(), HaltAll("disk")]
+    assert decide(governor(), disk=20.0) == [Done()]
+    assert decide(governor(disk_floor_gb=12), disk=19.9) == [Done()]
+
+
+def test_a_failed_sign_in_halts_the_lane_and_gives_the_attempt_back() -> None:
+    wanted = [HaltLane("401: owner sign-in needed"), Retry(count_attempt=False)]
+    assert decide(governor(), "auth_failed") == wanted
+    assert decide(governor(), "error", "auth_failed") == wanted
+
+
+@pytest.mark.parametrize(
+    "reset",
+    [None, T - timedelta(hours=1), datetime(2026, 11, 4)],
+)
+def test_without_a_usable_reset_time_the_pause_is_the_configured_one(
+    reset: datetime | None,
+) -> None:
+    for minutes in (30, 90):
+        g = governor(default_pause_minutes=minutes)
+        pause = decide(g, "error", "rate_limited", reset)[0]
+        assert pause == PauseLane(T + timedelta(minutes=minutes))
+
+
+FREE = Retry(count_attempt=False)
+
+
+def test_three_harness_errors_halt_lane() -> None:
+    g = governor()
+    assert decide(g, "harness_error") == [FREE]
+    assert decide(g, "harness_error", name="two") == [FREE]
+    assert decide(g, "harness_error") == [FREE]
+    third = decide(g, "harness_error")
+    assert third == [FREE, HaltLane("3 harness errors in a row")]
+    # The other lane has its own count, and its two configs share it.
+    assert decide(g, "harness_error", name="three") == [FREE]
+    assert decide(g, "harness_error", name="two")[1:] == [HaltLane("3 harness errors in a row")]
+
+
+@pytest.mark.parametrize(("hours", "waits"), [(23, 23), (24, 24), (25, 24), (24 * 365 * 70, 24)])
+def test_no_pause_is_longer_than_the_limit(hours: int, waits: int) -> None:
+    pause = decide(governor(), "rate_limited", "rate_limited", T + timedelta(hours=hours))[0]
+    assert pause == PauseLane(T + timedelta(hours=waits))
+
+
+def test_any_other_end_breaks_the_row_of_errors() -> None:
+    g = governor()
+    for exit in ("harness_error", "harness_error", "ok", "harness_error", "harness_error"):
+        assert not any(isinstance(action, HaltLane) for action in decide(g, exit))
+
+
+def test_the_limits_come_from_the_file_in_the_repository(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert load_limits() == Limits()
+    monkeypatch.setattr(config, "REPO_ROOT", tmp_path)
+    (tmp_path / "limits.yaml").write_text("max_containers: 1\ndisk_floor_gb: 5\n")
+    assert load_limits() == Limits(max_containers=1, disk_floor_gb=5)
+    (tmp_path / "limits.yaml").write_text("max_container: 1\n")
+    with pytest.raises(ValidationError):
+        load_limits()
+
+
+@pytest.mark.parametrize(
+    ("exit", "reason"),
+    [("timeout", "the run used up its time"),
+     ("oom", "the run used up its memory"),
+     ("out_of_budget", "the run used up its token budget"),
+     ("over_limit", "too much output, or a change or workspace over the size limits")],
+)  # fmt: skip
+def test_a_limit_of_the_agents_is_its_result_and_is_not_retried(exit: str, reason: str) -> None:
+    g = governor()
+    assert decide(g, exit) == [Done(reason)]
+    # Also where the agent's output reads like a rate limit, as a spent budget can.
+    assert decide(g, exit, "rate_limited") == [Done(reason)]
+
+
+def test_a_run_record_can_end_on_a_limit() -> None:
+    for exit in ("out_of_budget", "over_limit"):
+        RunRecord.model_validate({**factories.run_record().model_dump(), "exit": exit})

@@ -343,7 +343,7 @@ def _nothing_collected(
         review=[],
         f2p_passed=0,
         f2p_total=len(v.f2p),
-        p2p_failed=[],
+        p2p_failed=None,
         discarded_test_edits=[],
         protected_edits_removed=[],
         collection_error=False,
