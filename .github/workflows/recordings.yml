@@ -1,0 +1,44 @@
+# Plays OpenCode in the sandbox with replies from a script, and hands out what it wrote. Started by
+# hand, or by a push to a branch under runs/. It commits nothing.
+name: Recordings
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["runs/recordings*"]
+
+permissions:
+  contents: read
+
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+  GITLEAKS_VERSION: "8.30.1"
+  GITLEAKS_SHA256_ARM64: "e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080"
+
+jobs:
+  record:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.9"
+      - name: Install gitleaks (every run is scanned with it)
+        run: |
+          curl -fsSL -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz"
+          echo "${GITLEAKS_SHA256_ARM64}  gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks && sudo install -m 0755 gitleaks /usr/local/bin/gitleaks && rm gitleaks gitleaks.tar.gz
+      - run: uv sync --frozen
+      - run: uv run python -m tests.e2e.scenarios "$RUNNER_TEMP/recordings"
+      - name: Hash what was recorded
+        if: always()
+        run: cd "$RUNNER_TEMP/recordings" && find . -type f -print0 | sort -z | xargs -0 sha256sum | tee "$RUNNER_TEMP/SHA256SUMS" | tail -3 && mv "$RUNNER_TEMP/SHA256SUMS" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: recordings
+          path: ${{ runner.temp }}/recordings
+          retention-days: 14
