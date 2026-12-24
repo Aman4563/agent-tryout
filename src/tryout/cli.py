@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
@@ -442,14 +443,14 @@ def _in_plain_words(command: str, campaign: str) -> Iterator[None]:
     except typer.Exit:
         raise
     except (Refused, LedgerError) as error:
-        typer.echo(f"tryout {command}: {error}", err=True)
+        _tell(f"tryout {command}: {error}", err=True)
         raise typer.Exit(2 if isinstance(error, Refused) else 1) from None
     except KeyboardInterrupt:  # what that means was said where it happened
         raise typer.Exit(130) from None
     except Exception as error:
         journal = Journal(campaign, _now_and, {})
         journal.step("crashed", traceback.format_exc())
-        typer.echo(
+        _tell(
             f"tryout {command}: it stopped by a mistake of its own, {type(error).__name__}: "
             f"{error}. Every finished run is kept. Start it again with the same command; if it "
             f"stops here once more, the last line of {journal.path} has the details.",
@@ -458,8 +459,14 @@ def _in_plain_words(command: str, campaign: str) -> Iterator[None]:
         raise typer.Exit(1) from None
 
 
+def _tell(text: str, err: bool = False) -> None:
+    """A campaign does not depend on anybody listening: its window may be closed."""
+    with contextlib.suppress(OSError):
+        typer.echo(text, err=err)
+
+
 def _now_and(text: str) -> None:
-    typer.echo(f"{datetime.now():%-d %b %H:%M}  {text}")
+    _tell(f"{datetime.now():%-d %b %H:%M}  {text}")
 
 
 def _next_time(text: str) -> datetime:

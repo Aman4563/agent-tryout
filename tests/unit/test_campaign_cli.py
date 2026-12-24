@@ -11,6 +11,7 @@ import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner, Result
@@ -138,15 +139,19 @@ cli.app(["run", "small"])
 """
 
 
-@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM, signal.SIGHUP])
+def waiting(folder: Path, **how: Any) -> subprocess.Popen[bytes]:
+    """The command as a program of its own, which waits for Docker."""
+    here = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "PYTHONPATH": str(here)}
+    argv = [sys.executable, "-c", WAITS, str(folder / "root"), str(folder / "cache")]
+    return subprocess.Popen(argv, env=env, cwd=here, **how)
+
+
+@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
 def test_a_runner_that_waits_ends_at_once_when_it_is_told_to(
     scene: Scene, tmp_path: Path, sent: signal.Signals
 ) -> None:
-    """Ctrl-C, ``kill``, or its terminal is closed."""
-    here = Path(__file__).resolve().parents[2]
-    env = {**os.environ, "PYTHONPATH": str(here)}
-    argv = [sys.executable, "-c", WAITS, str(tmp_path / "root"), str(tmp_path / "cache")]
-    process = subprocess.Popen(argv, stdout=subprocess.PIPE, env=env, cwd=here)
+    process = waiting(tmp_path, stdout=subprocess.PIPE)
     try:
         assert process.stdout is not None
         assert b"Docker does not answer" in process.stdout.readline()
@@ -155,6 +160,24 @@ def test_a_runner_that_waits_ends_at_once_when_it_is_told_to(
         rest = process.communicate(timeout=20)[0]
         assert process.returncode == 130 and b"Stopped" in rest
         assert time.monotonic() - began < 10
+    finally:
+        process.kill()
+        process.wait(timeout=10)
+
+
+def test_a_closed_window_ends_it_and_is_no_mistake(scene: Scene, tmp_path: Path) -> None:
+    """Nobody is there any more to tell."""
+    ours, theirs = os.openpty()
+    process = waiting(tmp_path, preexec_fn=lambda: os.login_tty(theirs), pass_fds=[theirs])
+    os.close(theirs)
+    try:
+        said = b""
+        while b"Docker does not answer" not in said:
+            said += os.read(ours, 4096)
+        os.close(ours)
+        process.wait(timeout=20)
+        log = config.LOGS / "small.jsonl"
+        assert "crashed" not in (log.read_text() if log.exists() else "")
     finally:
         process.kill()
         process.wait(timeout=10)

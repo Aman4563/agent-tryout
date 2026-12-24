@@ -48,8 +48,9 @@ def images(setup: Setup) -> dict[str, str]:
         if found[task_id] != task.validation.image_digest:
             raise Refused(
                 f"The image of {task_id} is not the one that the task was checked in, so its tests "
-                "could end in another way. Check it again with `uv run tryout validate "
-                f"{task_id}`, or bring the old image back."
+                "could end in another way. Bring the old one back. If it is gone, the task has to "
+                f"be checked again with `uv run tryout validate {task_id}`, and frozen again for a "
+                "new campaign."
             )
     return found
 
