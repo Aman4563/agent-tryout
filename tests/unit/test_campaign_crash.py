@@ -128,13 +128,17 @@ class World:
         assert all("run.json" in files for files in folders.values())
         ungraded = {name for name, files in folders.items() if "grading.json" not in files}
         assert ungraded == set(not_graded)
-        assert not list((self.path / "docker").glob("* *")), "something is left in docker"
-        cache = self.path / "cache"
-        assert not list((cache / "staging").glob("*")) and not list((cache / "runs").glob("*"))
-        conn = db.init_db(cache / "queue" / f"{world.CAMPAIGN}.sqlite")
+        assert self.left() == []
+        conn = db.init_db(self.path / "cache" / "queue" / f"{world.CAMPAIGN}.sqlite")
         states = [row["state"] for row in conn.execute("SELECT state FROM jobs")]
         conn.close()
         assert states == ["done", "done"]
+
+    def left(self) -> list[str]:
+        """What runs left in docker and in the places where they are made."""
+        cache = self.path / "cache"
+        places = [(self.path / "docker", "* *"), (cache / "staging", "*"), (cache / "runs", "*")]
+        return sorted(path.name for place, what in places for path in place.glob(what))
 
 
 @pytest.fixture
@@ -200,6 +204,15 @@ def test_killed_at_work_all_of_it_is_removed_and_the_job_waits_again(
     # Its name is not used again, and only a run that had begun has cost anything.
     assert small.agents() == [*([FIRST] if begun else []), AGAIN, SECOND]
     small.check(AGAIN, SECOND)
+
+
+def test_what_a_dead_run_left_is_removed_even_if_no_run_follows(small: World) -> None:
+    """Its output may still hold a key, and its containers cost memory."""
+    assert small.start(in_the_middle) is None
+    assert any(FIRST in name for name in small.left())
+    told = small.start(until=START)
+    assert told is not None and (told["end"], told["made"]) == ("time", [])
+    assert small.left() == []
 
 
 def test_what_a_dead_run_booked_stays_booked(small: World) -> None:
