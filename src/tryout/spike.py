@@ -928,6 +928,7 @@ def _relay_summary(log: RelayLog | None) -> dict[str, object] | None:
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "estimated": log.estimated,
+        "held_ms": log.held_ms,
         "ended_by": log.ended_by,
     }
 

@@ -17,9 +17,11 @@ The agent is not trusted, and neither is the code of its task, which shares its 
 - A request is sent only if the most it can use still fits the run's budget. What it did use is
   what the provider counted; without those counts it is the most it could have used, and the
   line says "estimate". Requests go out one at a time, so nothing is reserved twice.
-- Three things end a run for good, and nothing more is sent: the budget is used up (a request
-  did not fit, a reply was cut to fit, or there were too many requests), the provider's free
-  allowance is, or the provider refuses the key.
+- When the provider has no room for a request, the relay waits and sends it again, so the agent
+  only sees a slow answer. How long it waited is in the log: the agent could only claim it.
+- Four things end a run for good, and nothing more is sent: the budget is used up (a request did
+  not fit, a reply was cut to fit, or there were too many requests), the provider's free
+  allowance is, the provider refuses the key, or it had no room for too long.
 - Every read, write and wait has an end, and so has the memory a request can take. A client
   that hangs up has its reply read to the end, for the counts.
 - A line in the log holds numbers and fixed words, never anything the agent or the provider
@@ -34,6 +36,7 @@ import base64
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import signal
@@ -45,6 +48,7 @@ from collections import Counter, deque
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Literal, TextIO, get_args
 
@@ -65,7 +69,7 @@ Outcome = Literal[
     "budget",  # not sent: it could have passed the run's budget, or that is used up
     "refused",  # not sent: not a request the relay takes; the reason says why
     "allowance",  # the provider's free allowance for the day is used up
-    "rate",  # the provider has no room, or wants fewer requests
+    "rate",  # the provider had no room, or wanted fewer requests, for too long
     "key",  # the provider refuses the key, the account or the use of the model
     "rejected",  # the provider takes the request for a wrong one
     "failed",  # no connection, an error of the provider, or a reply that broke off
@@ -73,7 +77,7 @@ Outcome = Literal[
     "stopped",  # the relay was stopped before the end
 ]
 
-Ending = Literal["budget", "allowance", "key"]
+Ending = Literal["budget", "allowance", "key", "rate"]
 
 
 @dataclass(frozen=True)
@@ -96,6 +100,8 @@ class Limits:
     write_s: float = 30.0  # until the agent has read a piece
     total_s: float = 900.0
     gap_s: float = 1.0  # from one request to the next: the provider allows 300 a minute
+    pause_s: float = 2.0  # before a refused request is sent again; then twice as long each time
+    hold_s: float = 300.0  # the most a request waits for the provider to have room
     requests: int = 1000  # in one run; a real one has about a hundred
     body_bytes: int = 1 << 20
     reply_bytes: int = 16 << 20
@@ -116,12 +122,14 @@ class RelayEntry:
     reply_bytes: int = 0
     first_ms: int | None = None  # until the first piece of the reply was passed on
     ms: int = 0
+    held_ms: int = 0  # of these: waited because the provider had no room
+    retry_after_s: int | None = None  # when it last said to come back, if it named a time
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
     counts: Literal["none", "provider", "estimate"] = "none"
     model: Literal["", "as-asked", "other", "untold"] = ""
-    tried: bool = False  # whether it was sent to the provider, or would have been but for the net
+    tries: int = 0  # how often it was sent to the provider, or would have been but for the net
 
 
 @dataclass(frozen=True)
@@ -147,12 +155,17 @@ class RelayLog:
         return sum(entry.counts == "estimate" for entry in self.entries)
 
     @property
+    def held_ms(self) -> int:
+        """How much of the run's time went by because the provider had no room."""
+        return sum(entry.held_ms for entry in self.entries)
+
+    @property
     def ended_by(self) -> Ending | None:
         """What ended the run, if something did: after that nothing more was sent."""
         for entry in self.entries:
             if entry.outcome == "cut":
                 return "budget"
-            if entry.outcome in ("budget", "allowance", "key"):
+            if entry.outcome in ("budget", "allowance", "key", "rate"):
                 return entry.outcome
         return None
 
@@ -527,14 +540,26 @@ def _code(body: bytes) -> int:
     return code if 0 <= code < 1_000_000 else 0
 
 
+def _seconds(said: str) -> int | None:
+    """What a Retry-After header says: a number of seconds, or a date."""
+    if re.fullmatch(r"[0-9]{1,9}", said):
+        return int(said)
+    try:
+        left = parsedate_to_datetime(said) - datetime.now(UTC)
+    except (ValueError, TypeError, OverflowError):
+        return None
+    return max(0, math.ceil(left.total_seconds()))
+
+
 def _refused_by_provider(status: int, code: int, body: bytes) -> Refusal:
     """The provider's refusal in the relay's own words. A status and words that OpenCode takes
     for a passing trouble are used only where trying again makes sense."""
     if code == 3036 or (status == 429 and b"daily free allocation" in body.lower()):
         text = "The free allowance of the day is used up. This run ends here."
         return Refusal("allowance", "", 402, text)
-    if code == 3040 or status == 429:
-        return Refusal("rate", "", 429, "The provider has no room at the moment.")
+    if status == 429 or (code == 3040 and status >= 400):
+        text = "The provider had no room for too long. This run ends here."
+        return Refusal("rate", "", 403, text)
     if status == 401 or (status == 403 and code):
         return Refusal("key", "", 403, "The provider refuses the key. This run ends here.")
     if status == 413:
@@ -552,7 +577,7 @@ def _refused_by_provider(status: int, code: int, body: bytes) -> Refusal:
 _PHRASES = {
     400: "Bad Request", 402: "Payment Required", 403: "Forbidden", 404: "Not Found",
     405: "Method Not Allowed", 408: "Request Timeout", 413: "Content Too Large",
-    429: "Too Many Requests", 502: "Bad Gateway", 503: "Service Unavailable",
+    502: "Bad Gateway", 503: "Service Unavailable",
 }  # fmt: skip
 
 
@@ -663,7 +688,7 @@ class Relay:
         except Refusal as refusal:
             entry.outcome, entry.reason = refusal.outcome, refusal.reason
             going_on = self._end is None
-            if refusal.outcome in ("budget", "allowance", "key"):
+            if refusal.outcome in get_args(Ending):
                 self._end = (refusal.outcome, refusal.reason, refusal.status, refusal.text)
             await agent.refuse(refusal)
         except asyncio.CancelledError:
@@ -681,7 +706,7 @@ class Relay:
 
     def _note(self, entry: RelayEntry, *, ends: bool) -> None:
         """Log a request, if it was tried, or ended the run, or is one of the first others."""
-        if not entry.tried and not ends:
+        if not entry.tries and not ends:
             self._untried += 1
             if self._untried > MAX_REFUSALS_LOGGED:
                 self._unlogged += 1
@@ -706,37 +731,72 @@ class Relay:
             if reader.at_eof():
                 raise _refuse("agent-gone", 400, "The connection was closed.")
             request = read_request(body, self.settings.model)
-            most_input, most_output = self.meter.allow(request)
-            if self._tried >= self.limits.requests:
-                raise _used_up("requests")
-            await asyncio.sleep(self._last_try + self.limits.gap_s - time.monotonic())
-            self._last_try = time.monotonic()
-            self._tried += 1
-            entry.tried = True
-            sent = {
-                **request,
-                "max_tokens": most_output,
-                "stream": True,
-                "stream_options": {"include_usage": True},
-            }
-            reply = _Reply(self.settings.model)
-            entry.counts = "estimate"  # unless it turns out better
-            try:
-                async with asyncio.timeout(self.limits.total_s):
-                    await self._pass_on(sent, reply, agent, entry, started)
-            except TimeoutError:
-                raise Refusal("failed", "too-slow", 502, "The provider took too long.") from None
-            except (OSError, EOFError, ValueError, LookupError, asyncio.LimitOverrunError):
-                # The answer is not one, or it breaks off (IncompleteReadError is an EOFError).
-                raise _broken() from None
-            finally:
-                self._charge(request, reply, entry, most_input, most_output)
+            give_up = time.monotonic() + self.limits.hold_s
+            while True:
+                try:
+                    await self._try(request, agent, entry, started)
+                    break
+                except Refusal as refusal:
+                    if refusal.outcome != "rate":
+                        raise
+                    pause = self.limits.pause_s * 2 ** (entry.tries - 1)
+                    pause = max(pause, entry.retry_after_s or 0)
+                    if time.monotonic() + pause > give_up:
+                        raise
+                    await self._hold(pause, reader, entry)
             if agent.gone:
                 entry.reason = "agent-gone"
-            if reply.finish == "length" and most_output < self.meter.asked_output(request):
-                entry.outcome = "cut"
-                end = _used_up()
-                self._end = (end.outcome, end.reason, end.status, end.text)
+
+    async def _hold(self, pause: float, reader: asyncio.StreamReader, entry: RelayEntry) -> None:
+        """Wait because the provider has no room, as long as the agent waits as well."""
+        began = time.monotonic()
+        gone = False
+        try:
+            async with asyncio.timeout(pause):
+                with contextlib.suppress(ConnectionError):
+                    while await reader.read(1024):  # no second request is read here either
+                        pass
+                gone = True
+        except TimeoutError:
+            pass
+        finally:
+            entry.held_ms += int((time.monotonic() - began) * 1000)
+        if gone:
+            raise _refuse("agent-gone", 400, "The connection was closed.")
+
+    async def _try(
+        self, request: dict[str, Any], agent: _Agent, entry: RelayEntry, started: float
+    ) -> None:
+        """Send a request to the provider, if it fits the budget, and pass on what comes back."""
+        most_input, most_output = self.meter.allow(request)
+        if self._tried >= self.limits.requests:
+            raise _used_up("requests")
+        await asyncio.sleep(self._last_try + self.limits.gap_s - time.monotonic())
+        self._last_try = time.monotonic()
+        self._tried += 1
+        entry.tries += 1
+        sent = {
+            **request,
+            "max_tokens": most_output,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        reply = _Reply(self.settings.model)
+        entry.counts = "estimate"  # unless it turns out better
+        try:
+            async with asyncio.timeout(self.limits.total_s):
+                await self._pass_on(sent, reply, agent, entry, started)
+        except TimeoutError:
+            raise Refusal("failed", "too-slow", 502, "The provider took too long.") from None
+        except (OSError, EOFError, ValueError, LookupError, asyncio.LimitOverrunError):
+            # The answer is not one, or it breaks off (IncompleteReadError is an EOFError).
+            raise _broken() from None
+        finally:
+            self._charge(request, reply, entry, most_input, most_output)
+        if reply.finish == "length" and most_output < self.meter.asked_output(request):
+            entry.outcome = "cut"
+            end = _used_up()
+            self._end = (end.outcome, end.reason, end.status, end.text)
 
     def _charge(
         self,
@@ -787,6 +847,7 @@ class Relay:
             entry.upstream_status = status
             pieces = _pieces(reader, headers, self.limits.idle_s)
             if status != 200 or "text/event-stream" not in headers.get("content-type", ""):
+                entry.retry_after_s = _seconds(headers.get("retry-after", ""))
                 await self._read_refusal(status, pieces, entry)
             await agent.begin()
             await self._stream(pieces, reply, agent, entry, started)
@@ -842,7 +903,7 @@ class Relay:
                 raise Refusal("withheld", "", 502, "The reply was stopped.")
             if error:
                 entry.upstream_code = _code(json.dumps(error).encode())
-                raise _refused_by_provider(500, entry.upstream_code, b"")
+                raise _refused_by_provider(200, entry.upstream_code, b"")
         if not reply.done:
             raise _broken()
         entry.outcome = "answered"

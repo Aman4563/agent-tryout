@@ -13,6 +13,8 @@ import json
 import logging
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import asdict, replace
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any
 
 import pytest
@@ -251,10 +253,11 @@ def test_the_log_tells_what_a_run_used_and_what_ended_it() -> None:
     refused = {"outcome": "refused", "reason": "path"}
     log = lines(counted, guessed, refused)
     assert (log.used, log.estimated, log.ended_by) == ((200, 14), 1, None)
-    for outcome in ("budget", "allowance", "key"):
+    for outcome in ("budget", "allowance", "key", "rate"):
         assert lines(counted, {"outcome": outcome}).ended_by == outcome
     assert lines({**counted, "outcome": "cut"}, {"outcome": "refused"}).ended_by == "budget"
-    assert lines({"outcome": "rate"}, counted).ended_by is None
+    held = lines({**counted, "held_ms": 1500}, counted, {**guessed, "held_ms": 700})
+    assert (held.held_ms, log.held_ms) == (2200, 0)
 
 
 def test_only_a_whole_log_is_whole() -> None:
@@ -277,8 +280,8 @@ def test_only_a_whole_log_is_whole() -> None:
 REFUSALS = {
     # what the provider says: (its status and code, status for the agent, outcome, final?)
     "allowance": ({"status": 429, "code": 3036}, 402, "allowance"),
-    "no capacity": ({"status": 429, "code": 3040}, 429, "rate"),
-    "too fast": ({"status": 429, "code": 0}, 429, "rate"),
+    "no capacity": ({"status": 429, "code": 3040}, 403, "rate"),
+    "too fast": ({"status": 429, "code": 0}, 403, "rate"),
     "wrong key": ({"status": 401, "code": 10000}, 403, "key"),
     "wrong key, in another form": ({"status": 401, "body": "<html>401</html>"}, 403, "key"),
     "used up, with another status": ({"status": 200, "code": 3036}, 402, "allowance"),
@@ -306,17 +309,17 @@ def test_a_refusal_by_the_provider_is_told_in_the_relays_own_words(name: str) ->
     async def talk(w: World) -> None:
         answers.append(await w.send(post(ask())))
 
-    world = run(talk, [step])
+    world = run(talk, [step], limits=replace(USUAL, hold_s=0))
     assert split(answers[0])[0] == status
     (entry,) = world.lines()
     assert (entry.outcome, entry.status) == (outcome, status)
     assert (entry.upstream_status, entry.upstream_code) == (step["status"], step.get("code", 0))
-    assert entry.tried
+    assert entry.tries == 1
     assert len(world.connects) == 1, "a redirect is not followed, and nothing is asked twice"
     holds_nothing(answers[0])
     holds_nothing(world.log.getvalue())
     message = json.loads(split(answers[0])[1])["error"]["message"].lower()
-    if outcome in ("allowance", "key"):
+    if outcome in ("allowance", "key", "rate"):
         assert not [word for word in RETRIED if word in message], "OpenCode would try again"
 
 
@@ -324,7 +327,7 @@ def test_a_refusal_by_the_provider_is_told_in_the_relays_own_words(name: str) ->
     ("error", "outcome"),
     [
         ({"errors": [{"code": 3036, "message": f"used up {ACCOUNT}"}]}, "allowance"),
-        ({"errors": [{"code": 3040, "message": "no room"}], "success": False}, "rate"),
+        ({"errors": [{"code": 3040, "message": "no room"}], "success": False}, "failed"),
         ({"error": {"code": "3036", "message": "used up"}}, "allowance"),
         ({"error": {"message": "something else 429"}}, "failed"),
     ],
@@ -380,6 +383,112 @@ def test_a_reply_that_carries_the_key_or_the_account_back_is_stopped(secret: str
     holds_nothing(answers[0])
     assert secret.encode() not in answers[0]
     assert world.lines()[0].outcome == "withheld"
+
+
+# --- When the provider has no room ---
+
+
+BUSY = {"status": 429, "code": 3040, "message": "Capacity temporarily exceeded"}
+PATIENT = replace(USUAL, pause_s=0.1, hold_s=60)
+
+
+@scenario(BUSY, BUSY, {"text": "Here."}, limits=PATIENT)
+async def test_the_relay_waits_for_room_and_the_agent_only_sees_a_slow_answer(w: World) -> None:
+    status, body = await w.say()
+    assert (status, text_of(body)) == (200, "Here.")
+    (entry,) = w.lines()
+    assert (entry.outcome, entry.tries, entry.upstream_status) == ("answered", 3, 200)
+    assert 300 <= entry.held_ms <= entry.ms, "0.1 s, and then twice that"
+    assert entry.first_ms is not None and entry.first_ms >= entry.held_ms
+    assert w.bodies[0] == w.bodies[1] == w.bodies[2]
+    used = SETTINGS.budget_input - w.relay.meter.input_left
+    assert used == entry.input_tokens < 200, "what was refused has used nothing"
+
+
+@pytest.mark.parametrize("how", ["seconds", "date"])
+def test_it_waits_as_long_as_the_provider_says(how: str) -> None:
+    async def talk(w: World) -> None:
+        assert (await w.say())[0] == 200
+
+    soon = datetime.now(UTC) + timedelta(seconds=2)
+    said = {"seconds": "1", "date": format_datetime(soon, usegmt=True)}[how]
+    (entry,) = run(talk, [{**BUSY, "headers": {"Retry-After": said}}, {}], limits=PATIENT).lines()
+    assert entry.tries == 2 and 900 <= entry.held_ms < 10_000
+
+
+@pytest.mark.parametrize("said", ["soon", "-5", "1e3", "", "9" * 40, "Thu, 99 Dec 2026 00:00:00"])
+def test_a_time_that_is_none_is_not_waited_for(said: str) -> None:
+    async def talk(w: World) -> None:
+        assert (await w.say())[0] == 200
+
+    (entry,) = run(talk, [{**BUSY, "headers": {"Retry-After": said}}, {}], limits=PATIENT).lines()
+    assert (entry.tries, entry.retry_after_s) == (2, None) and entry.held_ms >= 100
+
+
+@scenario({**BUSY, "headers": {"Retry-After": "3600"}}, limits=PATIENT)
+async def test_a_wait_that_is_too_long_ends_the_run(w: World) -> None:
+    assert (await w.say())[0] == 403
+    assert (await w.say())[0] == 403, "and from then on nothing is sent"
+    first, second = w.lines()
+    assert (first.outcome, first.retry_after_s, first.held_ms) == ("rate", 3600, 0)
+    assert (second.outcome, second.tries) == ("rate", 0)
+    assert len(w.model.requests) == 1
+
+
+@scenario(*[BUSY] * 9, limits=replace(PATIENT, hold_s=0.5))
+async def test_a_provider_that_never_has_room_ends_the_run(w: World) -> None:
+    assert (await w.say())[0] == 403
+    (entry,) = w.lines()
+    assert (entry.outcome, entry.tries) == ("rate", 3), "0.1 and 0.2 s; 0.4 more were too long"
+    assert 300 <= entry.held_ms < 5_000
+
+
+@scenario(BUSY, limits=replace(PATIENT, pause_s=30))
+async def test_a_relay_stopped_while_it_waits_tells_how_long_it_did(w: World) -> None:
+    asking = asyncio.create_task(w.say())
+    await until(lambda: w.model.requests)
+    await asyncio.sleep(0.3)
+    await w.relay.stop()
+    await asking
+    log = read_relay_log(w.log.getvalue())
+    assert log.whole and log.entries[0].outcome == "stopped"
+    assert 200 <= log.held_ms < 20_000
+
+
+@scenario(BUSY, limits=replace(PATIENT, pause_s=30))
+async def test_nobody_waits_for_an_agent_that_is_gone(w: World) -> None:
+    """What it did not wait for itself is not the provider's fault."""
+    _, writer = await asyncio.open_connection("127.0.0.1", w.port)
+    writer.write(post(ask()))
+    await until(lambda: w.model.requests)
+    await asyncio.sleep(0.3)
+    writer.write(b"more")
+    writer.close()
+    await until(w.lines)
+    (entry,) = w.lines()
+    assert (entry.outcome, entry.reason, entry.tries) == ("refused", "agent-gone", 1)
+    assert 200 <= entry.held_ms < 20_000
+    assert (await w.say())[0] == 200, "the run goes on"
+
+
+@scenario({"text": "x" * 200, "pause_s": 0.05}, {"text": "ok"}, limits=replace(USUAL, gap_s=0.5))
+async def test_only_a_refusal_of_the_provider_counts_as_waiting_for_it(w: World) -> None:
+    """Not its speed, the pace the relay keeps, or an agent that takes its time."""
+    await asyncio.gather(w.say(), w.say())
+    reader, writer = await asyncio.open_connection("127.0.0.1", w.port)
+    await asyncio.sleep(0.3)
+    writer.write(post(ask()))
+    await reader.read()
+    writer.close()
+    assert [entry.outcome for entry in w.lines()] == ["answered"] * 3
+    assert read_relay_log(w.log.getvalue()).held_ms == 0
+
+
+@scenario(*[BUSY] * 9, limits=replace(PATIENT, requests=3, pause_s=0.01))
+async def test_each_try_counts_as_a_request(w: World) -> None:
+    assert (await w.say())[0] == 402
+    assert len(w.model.requests) == 3
+    assert (w.lines()[0].outcome, w.lines()[0].reason) == ("budget", "requests")
 
 
 # --- The budget ---
@@ -519,6 +628,7 @@ async def test_hanging_up_does_not_save_tokens(w: World) -> None:
     [
         ({"status": 429, "code": 3036}, "allowance"),
         ({"status": 401, "code": 10000}, "key"),
+        ({"status": 429, "code": 3040, "headers": {"Retry-After": "3600"}}, "rate"),
         ({"text": "ok", "usage": {"prompt_tokens": 99_999, "completion_tokens": 1}}, "budget"),
     ],
 )
@@ -562,7 +672,7 @@ def test_the_longest_log_can_be_read() -> None:
     longest = 10**12
     entry = relay.RelayEntry(
         "2026-12-24T00:00:00.000000+00:00", "answered", "provider-error", 999, 999, 999_999,
-        *[longest] * 7, "estimate", "as-asked", True,
+        *[longest] * 9, "estimate", "as-asked", longest,
     )  # fmt: skip
     lines = relay.MAX_REFUSALS_LOGGED + Limits().requests + 2
     assert lines * (len(json.dumps(asdict(entry))) + 1) < config.MAX_PROXY_LOG_BYTES

@@ -595,7 +595,9 @@ def relayed(
     monkeypatch.setattr(config, "CACHE", tmp_path / "cache")
     monkeypatch.setattr(pins, "fetch", lambda name: tmp_path / name)
     monkeypatch.setattr(cloudflare, "load", lambda: CREDENTIAL_PAIR)
-    engine.relay_log = _relay_log("answered", "answered")
+    engine.relay_log = _relay_log("answered", "answered").replace(
+        b'"held_ms": 0', b'"held_ms": 500', 1
+    )
     yield engine
 
 
@@ -615,7 +617,7 @@ def test_a_run_keeps_the_log_of_its_relay_and_says_what_it_used(relayed: FakeDoc
     assert (folder / "relay.jsonl").read_bytes() == relayed.relay_log
     assert meta["relay"] == {
         "requests": 2, "unlogged": 0, "input_tokens": 2000, "output_tokens": 20, "estimated": 0,
-        "ended_by": None,
+        "held_ms": 500, "ended_by": None,
     }  # fmt: skip
     assert meta["model"] == "@cf/zai-org/glm-4.7-flash"
     assert _left() == round(10_000 - 11 - 0.728)
