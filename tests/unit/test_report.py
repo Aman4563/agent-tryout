@@ -844,7 +844,7 @@ def test_the_project_readme_lists_the_commands_that_do_nothing_yet() -> None:
         for name in ("freeze", "run", "grade", "report", "status", "doctor")
         if "not implemented yet" in CliRunner().invoke(app, [name]).output
     ]
-    listed = said.split("The commands")[1].split("are listed")[0]
+    listed = re.split(r"The commands?\b", said)[1].split("listed")[0]
     assert re.findall(r"`(\w+)`", listed) == stubs
 
 

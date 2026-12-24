@@ -91,9 +91,9 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 
 ## What does not exist yet
 
-- Any result: no agent has run on the mined tasks. First they have to be frozen, so that nobody can
-  change them once results rest on them. `tryout freeze` is listed but only says so, and `tryout run`
-  refuses tasks that are not frozen. The report is built and tested on made-up runs only.
+- Any result: no agent has run on the mined tasks. They have to be frozen first, so that nobody can
+  change them once results rest on them, and `tryout run` refuses tasks that are not. The command
+  `freeze` is listed but only says so. The report is built and tested on made-up runs only.
 - A run with a real model. OpenCode has only worked with a scripted one. Claude Code and Grok need a
   paid subscription and are left out for now.
 - A second repository.
