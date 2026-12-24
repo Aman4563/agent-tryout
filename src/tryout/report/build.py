@@ -376,7 +376,7 @@ def _label(cfg: AgentConfig, items: list[Item]) -> Label:
 def _mode(item: Item) -> str:
     if item.grading is not None:
         return item.grading.failure_mode
-    return "rate_limited" if item.run.exit == "rate_limited" else "harness_error"
+    return NOT_GRADED.get(item.run.exit, "harness_error")
 
 
 def _process(items: list[Item]) -> dict[str, Metric]:
