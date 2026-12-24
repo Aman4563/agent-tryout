@@ -7,6 +7,8 @@ read, and what is in both is taken once, by its id.
 
 The agent works on the machine that writes this log, so anything can be in it. What does not read
 as part of a log is left out, and how the run ended is not decided here: the relay's records tell.
+What is longer than any real log is not read at all, and an event says so: read in part, it would
+look like a run in which less was done.
 """
 
 from __future__ import annotations
@@ -15,7 +17,6 @@ import json
 import posixpath
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
 
@@ -44,11 +45,11 @@ _TOOLS = CANONICAL_TOOLS["opencode"]
 _UNREAD = "invalid"  # what OpenCode calls instead of a tool it does not have or cannot read
 _ORDER = ("system", "thinking", "assistant", "tool_call", "tool_result", "error")  # at one time
 
-# Far above any real run: its relay takes 1,000 requests, and all it may say to the model is about
-# 3 MB. The rest of a longer log is not read, and nothing of a longer export. Once read, small JSON
-# can take forty times the memory.
+# Above any real run: its relay takes 1,000 requests, which can tell the model about 6 MB of text at
+# most, and OpenCode writes that down up to three times. Not higher, because JSON of small pieces
+# takes 25 times as much memory once it is read.
 _MOST_PARTS, _MOST_SESSIONS = 20_000, 1_000
-_LONGEST_LOG, _LONGEST_LINE = 16 << 20, 4 << 20
+_LONGEST = 32 << 20  # bytes of the lines, and of an export
 
 Json = dict[str, Any]
 
@@ -144,7 +145,7 @@ class _Reader:
         self._replies: dict[str, _Reply] = {}
         self._errors: set[tuple[str | None, str]] = set()
         self._models: list[str] = []
-        self._begun = self._failed = self._missing = False
+        self._begun = self._failed = self._missing = self._flooded = False
 
     def line(self, line: Json) -> None:
         """A line of stdout. It is about the main session, and only what is over is printed."""
@@ -199,7 +200,8 @@ class _Reader:
         name, message = _text(part.get("id")), _text(part.get("messageID"))
         if name is None or message is None or name in self._parts:
             return
-        if len(self._parts) >= _MOST_PARTS:
+        self._flooded = self._flooded or len(self._parts) >= _MOST_PARTS
+        if self._flooded:
             return
         self._parts.add(name)
         reply = self._replies.setdefault(message, _Reply(at))
@@ -254,7 +256,12 @@ class _Reader:
             )
             self._found.append((end, result))
 
-    def log(self) -> Log:
+    def log(self, unread: list[str]) -> Log:
+        """``unread`` are the sources that were too long."""
+        cut = [f"OpenCode's {source} too long to be read." for source in unread]
+        if self._flooded:
+            self._found, self._replies = [], {}
+            cut.append("OpenCode's log has too many entries.")
         replies = self._replies.values()
         for reply in replies:
             at = min(reply.acted, default=reply.thought or reply.at)
@@ -268,17 +275,21 @@ class _Reader:
             event.model_copy(update={"t": round((at - first) / 1000, 3)})
             for at, event in self._found
         ]
+        last = events[-1].t if events else 0.0
+        for said in cut:
+            events.append(_event("error", said=said, is_error=True).model_copy(update={"t": last}))
         counts = [reply.tokens for reply in replies if reply.tokens]
         used = sum(count[0] for count in counts), sum(count[1] for count in counts)
-        whole = bool(events) and not self._missing and len(counts) == len(replies)
+        whole = bool(self._found) and not self._missing and len(counts) == len(replies)
         return Log(events, used if whole else None, self._models, self._failed)
 
 
-def _sessions(raw: RawArtifacts) -> Iterator[Json]:
-    """The exported sessions: in each file one JSON document after the other."""
+def _sessions(raw: RawArtifacts) -> list[Json] | None:
+    """The exported sessions, in each file one JSON document after the other. None: too long."""
+    found: list[Json] = []
     for path in raw.exports.values():
-        if path.stat().st_size > _LONGEST_LOG:
-            continue
+        if path.stat().st_size > _LONGEST:
+            return None
         text = path.read_text("utf-8", "replace")
         at = 0
         while (at := text.find("{", at)) >= 0:
@@ -286,15 +297,14 @@ def _sessions(raw: RawArtifacts) -> Iterator[Json]:
                 session, at = json.JSONDecoder().raw_decode(text, at)
             except (ValueError, RecursionError):
                 break  # cut off, or no export
-            yield session
+            found.append(session)
+            if len(found) > _MOST_SESSIONS:
+                return None
+    return found
 
 
 def _lines(native: Path) -> Iterator[Json]:
-    left = _LONGEST_LOG
-    for line in log_lines(native, _LONGEST_LINE):
-        left -= len(line)
-        if left < 0:
-            return
+    for line in log_lines(native, _LONGEST):
         try:
             yield _object(json.loads(line.decode("utf-8", "replace")))
         except (ValueError, RecursionError):
@@ -302,10 +312,16 @@ def _lines(native: Path) -> Iterator[Json]:
 
 
 def read_log(raw: RawArtifacts) -> Log:
-    sessions = list(islice(_sessions(raw), _MOST_SESSIONS))
+    exported, unread = _sessions(raw), []
+    if exported is None:
+        unread.append("export is")
+    sessions = exported or []
     reader = _Reader({str(_object(session.get("info")).get("id")) for session in sessions})
-    for line in _lines(raw.native):
-        reader.line(line)
+    if raw.native.stat().st_size > _LONGEST:
+        unread.append("lines are")
+    else:
+        for line in _lines(raw.native):
+            reader.line(line)
     for session in sessions:
         reader.session(session)
-    return reader.log()
+    return reader.log(unread)

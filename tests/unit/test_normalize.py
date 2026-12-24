@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -46,8 +47,12 @@ def exit_code(name: str) -> int:
     return code
 
 
+def measured(told: list[Event]) -> ProcessMetrics:
+    return process_metrics(told, [], ADAPTER.decision(), recipe(test_cmd_human="pytest"))
+
+
 def metrics(name: str) -> ProcessMetrics:
-    return process_metrics(events(name), [], ADAPTER.decision(), recipe(test_cmd_human="pytest"))
+    return measured(events(name))
 
 
 @pytest.mark.parametrize("name", RECORDED)
@@ -464,30 +469,56 @@ def test_half_a_character_does_not_end_the_reading(tmp_path: Path) -> None:
     assert all(Event.model_validate_json(event.model_dump_json()) == event for event in told)
 
 
-def test_a_flood_of_entries_is_only_read_so_far(tmp_path: Path) -> None:
+def too_long(whole: RawArtifacts, folder: Path, *sources: str) -> RawArtifacts:
+    """``whole`` with ``sources`` longer than any real one: with nothing after their end."""
+    lines, export = folder / "native.ndjson", folder / "0.out"
+    shutil.copy(whole.native, lines)
+    shutil.copy(whole.exports["0"], export)
+    for path in (folder / source for source in sources):
+        with open(path, "a") as out:
+            out.truncate((32 << 20) + 1)
+    return replace(whole, native=lines, exports={"0": export})
+
+
+def test_a_log_too_long_for_any_run_is_not_read_and_says_so(tmp_path: Path) -> None:
+    """In part it would look like a run in which less was done."""
+    whole = raw("every-tool")
+    *told, last = ADAPTER.normalize(too_long(whole, tmp_path, "native.ndjson"))
+    assert [event.kind for event in told] == [event.kind for event in events("every-tool")]
+    assert (last.kind, last.output) == ("error", "OpenCode's lines are too long to be read.")
+    assert last.t == told[-1].t
+
+    *told, last = ADAPTER.normalize(too_long(whole, tmp_path, "0.out"))
+    assert [event.kind for event in told] == [event.kind for event in alone("every-tool")]
+    assert (last.kind, last.output) == ("error", "OpenCode's export is too long to be read.")
+    assert measured([*told, last]).wasted_repeats is None, "a subagent's work is missing"
+
+    neither = too_long(whole, tmp_path, "native.ndjson", "0.out")
+    assert [event.kind for event in ADAPTER.normalize(neither)] == ["error", "error"]
+    assert read_log(neither).used is None
+    assert ADAPTER.usage(neither).input_tokens == ADAPTER.usage(whole).input_tokens
+    assert ADAPTER.classify_exit(neither, 0).kind == "ok"
+
+
+def test_a_log_with_more_entries_than_any_run_is_not_read(tmp_path: Path) -> None:
     native = tmp_path / "native"
-    native.write_bytes(b"\n".join(line(number) for number in range(30_000)))
-    assert len(read_log(only(native)).events) == 60_000
+    native.write_bytes(b"\n".join(line(number) for number in range(20_000)))
+    assert len(read_log(only(native)).events) == 40_000 + 20_000
+    with open(native, "ab") as out:
+        out.write(b"\n" + line(20_000))
+    (event,) = read_log(only(native)).events
+    assert (event.kind, event.output) == ("error", "OpenCode's log has too many entries.")
+    told = measured([event])
+    assert (told.steps, told.turns, told.tool_errors, told.ran_tests) == (None, None, None, None)
 
 
-def test_a_log_too_long_for_any_run_is_only_read_so_far(tmp_path: Path) -> None:
-    native = tmp_path / "native"
-    long = [line(number, output="x" * (3 << 20)) for number in range(1, 7)]
-    native.write_bytes(b"\n".join([line(0), *long, line(7)]))
-    assert len(read_log(only(native)).events) == 3 * 6, "16 MiB hold the first and five long ones"
-
-
-@pytest.mark.parametrize("how", ["long", "many"])
-def test_an_export_too_long_for_any_run_is_not_read(tmp_path: Path, how: str) -> None:
-    """Small JSON takes up to forty times its size once it is read."""
+def test_an_export_with_more_sessions_than_any_run_is_not_read(tmp_path: Path) -> None:
     whole = raw("fix")
     export = tmp_path / "0.out"
-    export.write_text("{}" * 1000 * (how == "many") + whole.exports["0"].read_text())
-    if how == "long":
-        with open(export, "a") as out:
-            out.truncate((16 << 20) + 1)
-    told = read_log(RawArtifacts(whole.native, whole.stderr, None, {"0": export}))
-    assert [event.kind for event in told.events] == [event.kind for event in alone("fix")]
+    export.write_text("{}" * 1000 + whole.exports["0"].read_text())
+    *told, last = read_log(replace(whole, exports={"0": export})).events
+    assert [event.kind for event in told] == [event.kind for event in alone("fix")]
+    assert last.output == "OpenCode's export is too long to be read."
 
 
 def test_a_command_is_the_same_whatever_is_said_about_it(tmp_path: Path) -> None:
