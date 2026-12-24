@@ -177,7 +177,8 @@ class OpenCodeAdapter(AdapterBase):
             return ExitClass("rate_limited", _again(relay.ended))
         # The last request that went to the provider and was not cut off by the relay's own stop.
         asked = [entry for entry in relay.entries if entry.tries and entry.outcome != "stopped"]
-        if asked and asked[-1].outcome == "failed":
+        # A reply that the relay stopped because it held the key is no more the agent's doing.
+        if asked and asked[-1].outcome in ("failed", "withheld"):
             return ExitClass("provider_failed", None)
         if asked and asked[-1].outcome == "rejected":
             return ExitClass("request_rejected", None, _why(asked[-1]))

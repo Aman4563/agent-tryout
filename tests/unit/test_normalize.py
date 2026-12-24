@@ -310,6 +310,9 @@ USED_UP = {"outcome": "budget", "tries": 0}
         ([FAILED, STOPPED], "provider_failed", ""),
         ([FAILED, GONE], "provider_failed", ""),
         ([FAILED, ANSWERED], None, ""),
+        # The relay stopped a reply that held the key: not the agent's doing.
+        ([ANSWERED, {"outcome": "withheld"}], "provider_failed", ""),
+        ([{"outcome": "withheld"}, ANSWERED], None, ""),
         ([FAILED, {"outcome": "cut"}], "out_of_budget", ""),
         ([FAILED, USED_UP], "out_of_budget", ""),
         ([INTERNAL, ANSWERED], "relay_failed", ""),
@@ -875,3 +878,17 @@ def test_the_last_count_of_a_reply_replaces_the_one_before(tmp_path: Path) -> No
     )
     log = read_log(replied(tmp_path, first, last))
     assert log.used == (9, 9) and [event.tokens for event in log.events] == [9]
+
+
+def test_a_failed_call_for_a_subagent_that_never_began_hides_nothing(tmp_path: Path) -> None:
+    call = one_call(tmp_path, "task", status="error", error="Unknown agent type", input={})
+    assert call.tool == "subagent"
+    log = read_log(only(tmp_path / "native"))
+    assert said(log.events) == ["OpenCode's export is missing."]
+
+
+def test_junk_between_two_sessions_of_an_export_says_so(tmp_path: Path) -> None:
+    export = tmp_path / "0.out"
+    export.write_text("\njunk\n".join(map(json.dumps, sessions(raw("every-tool")))))
+    log = read_log(replace(raw("every-tool"), exports={"0": export}))
+    assert said(log.events) == ["OpenCode's export is damaged or cut off."]
