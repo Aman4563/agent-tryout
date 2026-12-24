@@ -353,6 +353,7 @@ def test_the_connection_is_a_careful_one(monkeypatch: pytest.MonkeyPatch) -> Non
         assert client.timeout.connect and client.timeout.read and client.timeout.read <= 30
         context = client._transport._pool._ssl_context  # type: ignore[attr-defined]
         assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+        assert context.minimum_version == ssl.TLSVersion.TLSv1_3
 
 
 def test_the_check_leaves_nothing_in_a_log(

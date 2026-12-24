@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import ssl
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -153,12 +154,15 @@ class _Reply:
 
 
 def _client(token: str, transport: httpx.BaseTransport | None = None) -> httpx.Client:
-    """Normal certificate checks, no redirect followed, and nothing taken from outside: no
-    proxy, certificate file or stored login that the environment names."""
+    """TLS 1.3 with normal certificate checks, no redirect followed, and nothing taken from
+    outside: no proxy, certificate file or stored login that the environment names."""
+    context = httpx.create_ssl_context(trust_env=False)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
     return httpx.Client(
         base_url=API,
         headers={"Authorization": f"Bearer {token}"},
         timeout=_TIMEOUT_S,
+        verify=context,
         follow_redirects=False,
         trust_env=False,
         transport=transport,
