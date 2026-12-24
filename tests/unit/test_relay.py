@@ -998,6 +998,15 @@ def test_a_reply_that_stalls_or_never_ends_is_given_up(step: Step) -> None:
     assert (entry.outcome, entry.reason, entry.counts) == ("failed", "too-slow", "estimate")
 
 
+def test_a_reply_longer_than_any_real_one_is_cut_off() -> None:
+    async def talk(w: World) -> None:
+        await w.say()
+
+    few = replace(USUAL, reply_bytes=20_000)
+    (entry,) = run(talk, [{"text": "x" * 24 * 900}], limits=few).lines()
+    assert (entry.outcome, entry.reason, entry.counts) == ("failed", "too-big", "estimate")
+
+
 def test_many_connections_at_once_do_not_get_in_the_way() -> None:
     async def talk(w: World) -> None:
         idle = [await asyncio.open_connection("127.0.0.1", w.port) for _ in range(40)]
