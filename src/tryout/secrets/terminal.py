@@ -3,7 +3,8 @@
 Echo is off from the first question until the command ends, so a value pasted too early or too
 late does not show either. An answer is the whole paste, not only its first line, and whatever
 was typed but never read is thrown away at the end. Otherwise the shell would read it next, run
-it as a command and keep it in its history.
+it as a command and keep it in its history. For the same reason the keys that would stop the command
+are off while it asks; Ctrl-C still ends it.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ QUIET_S = 0.3  # a paste is over when nothing more arrives for this long
 MAX_ANSWER = 64 << 10
 _LFLAG, _CC = 3, 6  # where termios keeps the local flags and the control characters
 _ECHO = termios.ECHO | termios.ECHONL
+_SUSPEND_KEYS = b"\x19\x1a"  # Ctrl-Y and Ctrl-Z, which arrive as characters once they are off
 
 Ask = Callable[[str], list[str]]
 
@@ -47,8 +49,11 @@ def hidden(fd: int, *, quiet: float = QUIET_S) -> Iterator[Ask]:
     # By line, so that Delete and Ctrl-U work; by byte only to take in the rest of a paste,
     # because a last line without a line break cannot be read by line.
     by_line: list[Any] = [*before[:_CC], list(before[_CC])]
-    by_line[_LFLAG] &= ~_ECHO
-    by_byte: list[Any] = [*by_line[:_CC], list(before[_CC])]
+    # IEXTEN and VSUSP off: Ctrl-Y and Ctrl-Z would stop the command, and the shell would then
+    # read what is pasted next, or turn echo back on.
+    by_line[_LFLAG] &= ~(_ECHO | termios.IEXTEN)
+    by_line[_CC][termios.VSUSP] = bytes([os.fpathconf(fd, "PC_VDISABLE")])
+    by_byte: list[Any] = [*by_line[:_CC], list(by_line[_CC])]
     by_byte[_LFLAG] &= ~termios.ICANON
     by_byte[_CC][termios.VMIN] = 0
     by_byte[_CC][termios.VTIME] = max(1, round(quiet * 10))
@@ -68,7 +73,8 @@ def hidden(fd: int, *, quiet: float = QUIET_S) -> Iterator[Ask]:
         sys.stderr.flush()
         if ended:
             raise EOFError
-        lines = map(str.strip, data.decode("utf-8", "replace").splitlines())
+        text = data.translate(None, _SUSPEND_KEYS).decode("utf-8", "replace")
+        lines = map(str.strip, text.splitlines())
         return [line for line in lines if line]
 
     try:

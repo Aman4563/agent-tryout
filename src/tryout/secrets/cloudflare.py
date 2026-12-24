@@ -38,7 +38,9 @@ _ACCOUNT_ID = re.compile(r"[0-9a-f]{32}")
 # https://developers.cloudflare.com/fundamentals/api/get-started/token-formats/: a prefix, 40
 # characters and a checksum of a length it does not give; before 2026 just 40 characters. So 40
 # characters with a prefix are a newer token that was not copied whole.
-_TOKEN = re.compile(r"cf(?:ut|at)_[A-Za-z0-9_-]{40,200}|(?!cf(?:ut|at|k|oat)_)[A-Za-z0-9_-]{40}")
+_TOKEN = re.compile(
+    r"cf(?:ut|at)_(?!.*cf(?:ut|at)_)[A-Za-z0-9_-]{40,200}|(?!cf(?:ut|at|k|oat)_)[A-Za-z0-9_-]{40}"
+)
 _GLOBAL_KEY = re.compile(r"cfk_.*|[0-9a-f]{37,45}")
 _USER_TOKEN, _ACCOUNT_TOKEN = "cfut_", "cfat_"
 
@@ -158,6 +160,8 @@ def _client(token: str, transport: httpx.BaseTransport | None = None) -> httpx.C
     outside: no proxy, certificate file or stored login that the environment names."""
     context = httpx.create_ssl_context(trust_env=False)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
+    # SSLKEYLOGFILE, which trust_env does not cover. The stubs do not allow the None.
+    context.keylog_filename = None  # type: ignore[assignment]
     return httpx.Client(
         base_url=API,
         headers={"Authorization": f"Bearer {token}"},
@@ -209,7 +213,7 @@ def _why(credential: Credential, ask: _Questions) -> Kind:
                 return kind
             found = ask.get("accounts", "/accounts", per_page=_ACCOUNTS_PAGE).result
             listed = found if isinstance(found, list) else []
-            ids = [a.get("id") for a in listed if isinstance(a, dict)]
+            ids = [a["id"] for a in listed if isinstance(a, dict) and isinstance(a.get("id"), str)]
             if account in ids:
                 return "no_permission"
             return "wrong_account" if 0 < len(ids) < _ACCOUNTS_PAGE else "account_or_permission"
