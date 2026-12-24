@@ -92,7 +92,7 @@ class FakeAdapter:
                 t=event["t"], kind=kind, tool=kind_of_tool, raw_tool=raw_tool,
                 input=input_, input_sha256=input_sha, output=output, output_sha256=output_sha,
                 is_error=bool(event.get("is_error", False)), exit_code=event.get("exit_code"),
-                tokens=None,
+                tokens=None, call_id=call or None,
             )  # fmt: skip
 
     def usage(self, raw: RawArtifacts) -> Usage:

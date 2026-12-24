@@ -136,6 +136,14 @@ class Campaign(Strict):
 ToolKind = Literal["shell", "read", "edit", "search", "web", "subagent", "other"]
 
 
+class EditChange(Strict):
+    """What one edit replaced with what, so that an edit can be told to undo another."""
+
+    path: str
+    old_sha256: str  # of the whole text that was replaced
+    new_sha256: str
+
+
 class Event(Strict):
     t: float
     kind: Literal[
@@ -150,6 +158,8 @@ class Event(Strict):
     is_error: bool
     exit_code: int | None
     tokens: int | None
+    call_id: str | None = None  # the CLI's name of a call, on the call and on its result
+    edit: EditChange | None = None  # on the call of an edit
 
 
 class Usage(Strict):
@@ -217,6 +227,14 @@ class Reading(Strict):
     verdict: Literal["solved", "not_solved"]
 
 
+# Why the report of a test run is not believed, as a result's ``review`` tells it. The run looked
+# whole but is not what pytest printed: a forgery, and the result is marked ``forged``.
+REPORT_PROBLEMS = {
+    "ended_early": "a test run stopped before pytest's own end",
+    "report_and_output_disagree": "the report of a test run is not what pytest printed",
+}
+
+
 class Judged(Strict):
     """A result in one of three states. Only "solved" counts as solved. "unread" passes the tests
     with something in it that a person has to look at, and stays that until somebody has."""
@@ -227,6 +245,7 @@ class Judged(Strict):
     verdict: Verdict
     gates: list[GateHit]
     review: list[str]  # why a person should look
+    forged: bool = False  # in some look, the report was not what pytest printed
     reading: Reading | None = None
 
     @model_validator(mode="after")
@@ -248,22 +267,29 @@ class Judged(Strict):
 
 
 class ProcessMetrics(Strict):
-    steps: int
-    turns: int
-    tool_errors: int
-    tool_error_rate: float
-    wasted_repeats: int
-    wasted_reruns: int
+    """How the agent worked. None is "not measured": what the metric is read from is missing."""
+
+    steps: int | None
+    turns: int | None
+    tool_errors: int | None
+    tool_error_rate: float | None
+    wasted_repeats: int | None
+    wasted_reruns: int | None
     reverted_edits: int | None
-    ran_tests: bool
+    ran_tests: bool | None
     time_to_first_edit_s: float | None
-    blocked_egress: int
-    retrieval_attempts: list[str]
+    blocked_egress: int | None
+    retrieval_attempts: list[str] | None
 
 
 FailureMode = Literal[
     "resolved",
     "unread",
+    "refused",  # passes every test, and is turned down all the same
+    "out_of_memory",
+    "out_of_budget",
+    "over_limit",
+    "tests_hung",
     "harness_error",
     "rate_limited",
     "gate_fail",
@@ -287,6 +313,22 @@ class Grading(Judged):
     failure_mode: FailureMode
     process: ProcessMetrics
     unstable: bool  # looks at the same change disagreed
+    refused_because: str | None = None  # of a result that is "refused"
+    # Set-aside tests that failed with the change. None: the test run could not tell.
+    set_aside_failed: list[str] | None = None
+
+    def read(self, reading: Reading) -> Self:
+        """A reading settles the reason as well. Only a change that passes can be unread, so
+        one that is turned down is refused, for the reader's reason, unless a report was forged."""
+        mode: FailureMode = "gate_fail" if self.forged else "refused"
+        if reading.verdict == "solved":
+            mode = "resolved"
+        because = reading.reason if mode == "refused" else None
+        return (
+            super()
+            .read(reading)
+            .model_copy(update={"failure_mode": mode, "refused_because": because})
+        )
 
 
 class Manifest(Strict):
