@@ -12,6 +12,7 @@ import logging
 import os
 import re
 import ssl
+import subprocess
 import sys
 import urllib.parse
 from collections.abc import Callable, Iterator
@@ -182,6 +183,9 @@ def test_a_wrong_account_id_is_explained(value: str, says: str) -> None:
         ("Bearer " + TOKEN, "not in the form"),
         (TOKEN + "!", "not in the form"),
         (TOKEN + "x" * 500, "not in the form"),
+        (TOKEN + TOKEN, "not in the form"),
+        (TOKEN + ACCOUNT_TOKEN, "not in the form"),
+        (ACCOUNT_TOKEN + ACCOUNT_TOKEN, "not in the form"),
     ],
 )
 def test_a_wrong_token_is_explained(value: str, says: str) -> None:
@@ -264,6 +268,9 @@ def test_a_refusal_says_what_is_wrong(server: FakeCloudflare, name: str) -> None
         {"id": OTHER_ACCOUNT},
         7,
         None,
+        [{"name": "an account"}],
+        [{"id": None}],
+        [{"id": 7}],
     ],
 )
 def test_an_account_list_that_proves_nothing_is_not_read_as_proof(
@@ -354,6 +361,16 @@ def test_the_connection_is_a_careful_one(monkeypatch: pytest.MonkeyPatch) -> Non
         context = client._transport._pool._ssl_context  # type: ignore[attr-defined]
         assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
         assert context.minimum_version == ssl.TLSVersion.TLSv1_3
+
+
+def test_no_file_gets_the_secrets_of_the_connection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # With recorded traffic, those secrets would reveal the token.
+    monkeypatch.setenv("SSLKEYLOGFILE", str(tmp_path / "keys"))
+    with REAL_CLIENT(TOKEN) as client:
+        context = client._transport._pool._ssl_context  # type: ignore[attr-defined]
+        assert context.keylog_filename is None
 
 
 def test_the_check_leaves_nothing_in_a_log(
@@ -653,6 +670,100 @@ def test_the_whole_command_on_a_terminal(
         assert term.left() == b"", "nothing for the shell to run or remember"
         shows_nothing(shown.getvalue() + results.getvalue() + term.screen().decode())
     assert stored(apart) == {"account_id": ACCOUNT, "api_token": TOKEN}
+
+
+NOTHING, UNKNOWN, STORED = (
+    "Nothing was stored",
+    "not known whether the new values were stored",
+    "The new values are stored",
+)
+STOPS = {
+    "Ctrl-C at a question": (KeyboardInterrupt, NOTHING),
+    "Ctrl-C while the rest of a paste is read": (KeyboardInterrupt, NOTHING),
+    "Ctrl-C during the check": (KeyboardInterrupt, NOTHING),
+    "Ctrl-C while storing": (KeyboardInterrupt, UNKNOWN),
+    "Ctrl-C after storing": (KeyboardInterrupt, STORED),
+    "the Keychain is too slow to read back": (subprocess.TimeoutExpired, UNKNOWN),
+    "an error after storing": (OSError, STORED),
+}
+
+
+@pytest.mark.parametrize("moment", STOPS)
+def test_a_stop_says_what_was_stored_and_the_terminal_is_put_back(
+    server: FakeCloudflare, apart: FakeSecurity, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    error, says = STOPS[moment]
+    stop = error("security", 60) if error is subprocess.TimeoutExpired else error()
+
+    def stops(*_: object) -> None:
+        raise stop
+
+    with pty_terminal() as term:
+
+        class Screen(io.StringIO):
+            def write(self, text: str) -> int:
+                if text == "Account ID: ":
+                    if moment == "Ctrl-C at a question":
+                        stops()
+                    term.press(f"{ACCOUNT}\n".encode())
+                elif text == "API token: ":
+                    term.press(f"{TOKEN}\n".encode())
+                return super().write(text)
+
+        class Results(io.StringIO):
+            def write(self, text: str) -> int:
+                if "stored" in text and says == STORED:
+                    stops()
+                return super().write(text)
+
+        class Input:
+            def fileno(self) -> int:
+                return term.fd
+
+        shown, results = Screen(), Results()
+        monkeypatch.setattr(sys, "stdin", Input())
+        monkeypatch.setattr(sys, "stderr", shown)
+        monkeypatch.setattr(sys, "stdout", results)
+        if moment == "Ctrl-C while the rest of a paste is read":
+            real_read = os.read
+
+            def read(fd: int, size: int) -> bytes:
+                if fd == term.fd and size == 4096:
+                    stops()
+                return real_read(fd, size)
+
+            monkeypatch.setattr(os, "read", read)
+        if moment == "Ctrl-C during the check":
+            server.meanwhile = stops
+        if says == UNKNOWN:
+            real_put = keychain.put
+
+            def put(name: str, data: bytes) -> None:
+                real_put(name, data)
+                stops()
+
+            monkeypatch.setattr(keychain, "put", put)
+        before = term.mode()
+        code = cli.app(["secrets", "cloudflare"], standalone_mode=False)
+        monkeypatch.undo()
+        assert term.mode() == before
+        assert code == (130 if error is KeyboardInterrupt else 1)
+        assert says in shown.getvalue()
+        shows_nothing(shown.getvalue() + results.getvalue() + term.screen().decode())
+
+
+def test_ctrl_c_says_that_the_old_values_stay(
+    run: Callable[..., Result], server: FakeCloudflare
+) -> None:
+    cloudflare.store(Credential(OTHER_ACCOUNT, ACCOUNT_TOKEN))
+
+    def interrupt() -> None:
+        raise KeyboardInterrupt
+
+    server.meanwhile = interrupt
+    result = run(ACCOUNT, TOKEN)
+    assert result.exit_code == 130
+    assert "Nothing was stored. The values stored before stay." in result.output
 
 
 # --- Scan and redaction ---

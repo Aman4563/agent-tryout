@@ -33,6 +33,10 @@ class Terminal:
     def press(self, data: bytes) -> None:
         os.write(self._keys, data)
 
+    def shown(self) -> bytes:
+        """What the terminal has shown so far."""
+        return bytes(self._seen)
+
     def mode(self) -> list[object]:
         return list(termios.tcgetattr(self.fd))
 

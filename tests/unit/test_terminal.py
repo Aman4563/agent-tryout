@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import io
+import json
 import os
+import select
+import subprocess
 import sys
 import termios
+import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 
@@ -162,3 +168,91 @@ def test_a_terminal_that_keeps_showing_input_is_refused(
     monkeypatch.setattr(termios, "tcsetattr", lambda fd, when, mode: None)
     with pytest.raises(TerminalError, match="cannot hide"), hidden(term.fd):
         pytest.fail("asked although the answer would show")
+
+
+# --- With a shell's job control, where a key can stop the command ---
+
+SUSPEND = {"Ctrl-Y": b"\x19", "Ctrl-Z": b"\x1a"}
+QUESTIONS = (b"Account ID: ", b"API token: ")
+ENDED_WELL = {"ended": 0, "mode put back": True}
+
+
+def _until(true: Callable[[], bool]) -> None:
+    end = time.monotonic() + 10
+    while not true():
+        assert time.monotonic() < end, "waited too long"
+        time.sleep(0.01)
+
+
+@contextmanager
+def job(term: Terminal) -> Iterator[Callable[[], object]]:
+    """The two questions on ``term``, run by ``tests.unit.job``. Yields what it reports next."""
+    shell = subprocess.Popen(
+        [sys.executable, "-m", "tests.unit.job"],
+        stdin=term.fd,
+        stderr=term.fd,
+        stdout=subprocess.PIPE,
+        bufsize=0,
+        start_new_session=True,
+        cwd=Path(__file__).parents[2],
+    )
+    assert shell.stdout is not None
+    out = shell.stdout
+
+    def report() -> object:
+        assert select.select([out], [], [], 10)[0], term.shown()
+        return json.loads(out.readline())
+
+    try:
+        yield report
+    finally:
+        shell.kill()
+        shell.wait()
+        out.close()
+
+
+def _rest_of_paste_is_being_read(term: Terminal) -> None:
+    _until(lambda: not termios.tcgetattr(term.fd)[3] & termios.ICANON)
+
+
+@pytest.mark.parametrize("key", SUSPEND.values(), ids=SUSPEND)
+def test_a_suspend_key_at_a_question_does_not_stop_the_command(term: Terminal, key: bytes) -> None:
+    with job(term) as report:
+        for question in QUESTIONS:
+            _until(lambda asked=question: asked in term.shown())
+            term.press(key)
+            time.sleep(0.2)
+            assert not term.echoes()
+            term.press(VALUE + b"\n")
+            assert report() == [VALUE.decode()]
+        assert report() == ENDED_WELL
+    assert VALUE not in term.screen()
+
+
+@pytest.mark.parametrize("key", SUSPEND.values(), ids=SUSPEND)
+def test_a_suspend_key_while_the_rest_of_a_paste_is_read_does_not_stop_it(
+    term: Terminal, key: bytes
+) -> None:
+    with job(term) as report:
+        for question in QUESTIONS:
+            _until(lambda asked=question: asked in term.shown())
+            term.press(VALUE + b"\n")
+            _rest_of_paste_is_being_read(term)
+            term.press(key)
+            time.sleep(0.2)
+            assert not term.echoes()
+            assert report() == [VALUE.decode()]
+        assert report() == ENDED_WELL
+
+
+def test_nothing_shows_while_the_rest_of_a_paste_is_read(term: Terminal) -> None:
+    with job(term) as report:
+        for question in QUESTIONS:
+            _until(lambda asked=question: asked in term.shown())
+            term.press(b"first\n")
+            _rest_of_paste_is_being_read(term)
+            assert not term.echoes()
+            term.press(VALUE)
+            assert report() == ["first", VALUE.decode()]
+        assert report() == ENDED_WELL
+    assert VALUE not in term.screen()
