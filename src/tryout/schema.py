@@ -278,6 +278,12 @@ class Grading(Judged):
     process: ProcessMetrics
     unstable: bool  # looks at the same change disagreed
 
+    def read(self, reading: Reading) -> Self:
+        """A reading settles the reason as well. Only a change that passes can be unread, so
+        one that is turned down is incomplete."""
+        mode: FailureMode = "resolved" if reading.verdict == "solved" else "incomplete"
+        return super().read(reading).model_copy(update={"failure_mode": mode})
+
 
 class Manifest(Strict):
     schema_version: Literal[1]

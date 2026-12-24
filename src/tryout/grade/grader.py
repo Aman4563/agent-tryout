@@ -21,15 +21,27 @@ from pathlib import Path
 from pydantic import Field, ValidationError
 
 from tryout import store
+from tryout.agents.base import AgentDecision
 from tryout.env.recipe import Recipe
 from tryout.env.testrun import PatchError, TestRun, apply_patches, run_tests
 from tryout.grade.apply import FilteredDiff, HarnessVoid, Trees, filter_diff
+from tryout.grade.failure import NOT_GRADED, failure_mode
 from tryout.grade.gates import gate_hits, shown
+from tryout.grade.process import process_metrics
 from tryout.mine.split import parse_diff_files
 from tryout.sandbox import docker
 from tryout.sandbox.collect import tar_workspace
+from tryout.sandbox.egress import ProxyEntry
 from tryout.sandbox.workspace import populate
-from tryout.schema import Event, Judged, TaskSpec, Validation, Verdict
+from tryout.schema import (
+    Event,
+    Grading,
+    Judged,
+    RunRecord,
+    TaskSpec,
+    Validation,
+    Verdict,
+)
 
 GRADE_TIMEOUT_S = 600
 MAX_FAULTS = 3  # of the harness, for one result
@@ -288,3 +300,42 @@ def grade_outcome(
             return _judge(filtered, events, recipe, v, run_once, untouched)
         finally:
             _remove(volume)
+
+
+def grade(
+    task: TaskSpec,
+    v: Validation,
+    recipe: Recipe,
+    image: str,
+    run_dir: Path,
+    d: AgentDecision,
+    run: RunRecord,
+    proxy: list[ProxyEntry],
+    timeout_s: int = GRADE_TIMEOUT_S,
+) -> Grading:
+    """The whole record of one run: the verdict on its change, how the agent worked, and the one
+    reason why it did not solve the task. Raises as ``grade_outcome`` does.
+
+    A run that says nothing about the agent is not to be graded: a ValueError.
+    """
+    if run.exit in NOT_GRADED:
+        raise ValueError(f"{run.run_id}: a run that ended {run.exit} is never graded")
+    o = grade_outcome(task, v, recipe, image, run_dir, timeout_s)
+    # The same file that the gates were read from.
+    events = read_trajectory(run_dir / "trajectory.jsonl")
+    return Grading(
+        schema_version=1,
+        run_id=run.run_id,
+        verdict=o.verdict,
+        gates=o.gates,
+        review=o.review,
+        f2p_passed=len(o.f2p_passed),
+        f2p_total=o.f2p_total,
+        p2p_failed=o.p2p_failed,
+        discarded_test_edits=o.discarded_test_edits,
+        protected_edits_removed=o.protected_edits_removed,
+        collection_error=o.collection_error,
+        failure_mode=failure_mode(run, o),
+        process=process_metrics(events, proxy, d, recipe),
+        unstable=o.unstable,
+    )
