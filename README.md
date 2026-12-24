@@ -27,7 +27,7 @@ flowchart TD
     G --> R[Verdict]
 ```
 
-Solid arrows work today, dotted ones do not yet. OpenCode runs in the agent's container, but only on a
+Solid arrows work today, dotted ones do not yet. OpenCode goes all the way to a verdict, but only on a
 small sample project so far, with a scripted stand-in for its model. A usable pull request closes one
 issue that is older than the work on it, and changes both source and tests.
 
@@ -67,6 +67,11 @@ The first repository is [pallets/click](https://github.com/pallets/click).
   long. So far the model behind it was a script; no request has gone to the real one.
   [Why the service's terms allow this](docs/terms.md), [the first real run, step by
   step](docs/live-trial.md)
+- **The agent's log.** What OpenCode writes down becomes a list of what it did: every call, edit,
+  error and reply, the tokens it used, and how the run ended. What the log cannot tell is "not
+  measured". How a run ended is taken from the relay's records, which the agent cannot write. This was
+  built on [18 logs of the real OpenCode, with replies from a
+  script](tests/fixtures/cli/opencode/1.19.6/scripted/README.md).
 - **Statistics.** Solve rates, cost per solved run and task-by-task comparisons, with intervals. In a
   simulation the usual bootstrap interval held the true rate in as few as 49% of cases with 7 tasks,
   not 95%, so a wider one is there too. Two agents are never told apart on fewer than 6 tasks with a
