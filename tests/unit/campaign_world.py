@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from tests.e2e.scenarios import FIXTURES
 from tests.unit import factories
 from tests.unit.gitutil import commit_all, git
 from tests.unit.prs import recipe
@@ -18,8 +21,13 @@ from tests.unit.tokens import FAKE_CF_ACCOUNT, fake_cf_token
 from tryout import config, store
 from tryout.agents.fake import TOKEN_ENV
 from tryout.agents.opencode import ENDPOINT, LIMITS, MODEL
+from tryout.campaign import clock, grading, loop, machine, manifest, run
 from tryout.campaign.setup import Setup
-from tryout.schema import Manifest
+from tryout.queue import db
+from tryout.sandbox import allowance, docker, leftovers
+from tryout.schema import Grading, Manifest, RunRecord
+from tryout.secrets import cloudflare
+from tryout.spike import Plan, SpikeError
 
 REPO = Path(__file__).resolve().parents[2]
 CAMPAIGN = "small"
@@ -94,6 +102,30 @@ def build(root: Path, *configs: dict[str, Any], frozen: bool = True, **changes: 
     commit_all(root, "made up")
 
 
+Left = Callable[[Plan, allowance.Use, Path], None]  # puts into staging what a sandbox leaves
+
+
+def recorded(name: str, **meta: Any) -> Left:
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        use.tokens = (30_444, 72)
+        shutil.copytree(FIXTURES / name, staging, dirs_exist_ok=True)
+        (staging / "expected.trajectory.jsonl").unlink()
+        path = staging / "meta.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), **meta}))
+
+    return left
+
+
+def scripted(*events: dict[str, Any], exit_: int = 0) -> Left:
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        recorded("fix", exit=exit_, relay=None)(plan, use, staging)
+        (staging / "relay.jsonl").unlink()
+        lines = [{"t": 0.0, "type": "system", "subtype": "init", "model": "made-up"}, *events]
+        (staging / "native.ndjson").write_text("".join(json.dumps(line) + "\n" for line in lines))
+
+    return left
+
+
 def made_with(setup: Setup) -> Manifest:
     """The manifest that a first start would write, without asking Docker."""
     pins = {}
@@ -111,9 +143,10 @@ def made_with(setup: Setup) -> Manifest:
 
 
 class Clock:
-    """A clock that moves when it is told to, and when somebody sleeps by it."""
+    """A clock that moves when it is told to, and when somebody sleeps by it. It starts on the day
+    that the recordings are from."""
 
-    def __init__(self, start: datetime = datetime(2026, 12, 26, 9, 0, tzinfo=UTC)) -> None:
+    def __init__(self, start: datetime = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)) -> None:
         self.at = start
         self.slept: list[float] = []
 
@@ -126,3 +159,111 @@ class Clock:
 
     def pass_(self, **time: float) -> None:
         self.at += timedelta(**time)
+
+
+ALL = [f"{task}.hosted.s{n}.a1" for n in (1, 2) for task in TASKS]  # the runs, if all goes well
+
+
+class Scene:
+    """The campaign ``small`` with all that is outside of the runner played: the sandbox, the
+    grader, Docker, the network, the disk, the key and the time. Each run takes ten minutes, and
+    leaves what ``leaves`` says for its name, or the recording of a run that went well."""
+
+    def __init__(
+        self,
+        root: Path,
+        cache: Path,
+        patch: Callable[[Any, str, Any], None] = setattr,
+        start: datetime | None = None,
+    ) -> None:
+        self.time = Clock(start) if start else Clock()
+        self.leaves: dict[str, Left] = {}
+        self.grades: dict[str, Callable[[RunRecord], Grading]] = {}
+        self.plans: list[Plan] = []
+        self.graded: list[str] = []
+        self.said: list[str] = []
+        self.notices: list[str] = []
+        self.docker = self.network = True
+        self.containers = False  # whether a run makes something in Docker, and removes it
+        self.disk = 90.0
+        self.memory = 16_000_000_000
+
+        time = self.time
+
+        class Now(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+                return time.now()
+
+        for name, path in (
+            ("REPO_ROOT", root), ("CACHE", cache), ("STAGING", cache / "staging"),
+            ("LOGS", cache / "logs"), ("QUEUE_DIR", cache / "queue"),
+        ):  # fmt: skip
+            patch(config, name, path)
+        patch(clock, "now", time.now)
+        patch(clock, "sleep", time.sleep)
+        patch(allowance, "datetime", Now)
+        patch(cloudflare, "load", lambda: cloudflare.Credential(**HOSTED))
+        patch(run, "run_once", self._run_once)
+        patch(grading, "grade", self._grade)
+        patch(manifest, "image_for", lambda recipe, sha: IMAGE)
+        patch(manifest, "engine", lambda: {"processors": 8, "memory_bytes": self.memory})
+        patch(machine, "docker_answers", lambda: self.docker)
+        patch(machine, "network_answers", lambda: self.network)
+        patch(machine, "disk_free_gb", lambda: self.disk)
+        patch(machine, "notify", self.notices.append)
+
+    def _run_once(self, plan: Plan, use: allowance.Use) -> Path:
+        self.plans.append(plan)
+        staging = config.STAGING / plan.run_id
+        staging.mkdir(parents=True)
+        if self.containers:
+            docker.volume_create(f"ws-{plan.run_id}", labels={"tryout.run": plan.run_id})
+        use.unknown()
+        self.time.pass_(minutes=10)
+        try:
+            self.leaves.get(plan.run_id, recorded("fix"))(plan, use, staging)
+        except SpikeError:
+            shutil.rmtree(staging)
+            raise
+        if self.containers:
+            assert docker.rm_by_label(plan.run_id) == []
+            leftovers.forget(plan.run_id)
+        return staging
+
+    def _grade(self, task: Any, v: Any, recipe: Any, image: str, folder: Path, *rest: Any) -> Any:
+        self.graded.append(folder.name)
+        record = RunRecord.model_validate_json((folder / "run.json").read_bytes())
+        return self.grades.get(folder.name, solved)(record)
+
+    def run(self, **how: Any) -> str | None:
+        return loop.run_campaign(CAMPAIGN, say=self.said.append, **how)
+
+    def names(self) -> list[str]:
+        """The runs that were made, in their order."""
+        return [plan.run_id for plan in self.plans]
+
+    def jobs(self) -> dict[str, str]:
+        """The state of every job, by the name of its last run."""
+        conn = db.init_db(config.QUEUE_DIR / f"{CAMPAIGN}.sqlite")
+        try:
+            rows = conn.execute("SELECT * FROM jobs").fetchall()
+            return {row["run_id"] or f"{row['task_id']} {row['sample']}": row["state"]
+                    for row in rows}  # fmt: skip
+        finally:
+            conn.close()
+
+    def told(self, *words: str) -> str:
+        """The one thing said that has all of these words in it."""
+        found = [text for text in self.said if all(word in text for word in words)]
+        assert len(found) == 1, (words, self.said)
+        return found[0]
+
+
+def solved(record: RunRecord) -> Grading:
+    return factories.grading().model_copy(
+        update={
+            "run_id": record.run_id, "verdict": "solved", "gates": [], "f2p_passed": 1,
+            "failure_mode": "resolved",
+        }
+    )  # fmt: skip

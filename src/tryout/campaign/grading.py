@@ -50,14 +50,15 @@ def grade_kept(
         reason = f"not_graded: {void}, after the run ended {run.exit}"
         changed = run.model_copy(update={"exit": "harness_error", "harness_reason": reason})
         store.write_json_atomic(folder / "run.json", changed)
-        journal.step("not graded", reason)
+        journal.step("not graded", reason, changed)
         return changed
     except Exception as error:
         raise Trouble(f"{type(error).__name__}: {error}") from error
     if held:
-        journal.step("a key was found", f"in the grading of {run.run_id}, and redacted")
+        journal.step("a key was found", "in the grading, and redacted", run)
         stop()
     store.write_bytes_atomic(folder / "grading.json", data)
+    journal.step("graded", found.failure_mode, run)
     return run
 
 

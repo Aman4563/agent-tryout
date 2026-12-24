@@ -19,6 +19,7 @@ from tryout import config, store
 from tryout.agents.base import ExitClass
 from tryout.queue.db import (
     Job,
+    adopt,
     claim_next,
     enqueue,
     finish,
@@ -28,6 +29,7 @@ from tryout.queue.db import (
     pause_lane,
     requeue_stale,
     resume_lane,
+    running,
 )
 from tryout.queue.governor import Governor, Limits, PauseLane, Retry
 from tryout.schema import Campaign
@@ -290,6 +292,39 @@ def test_a_run_that_left_no_grading_is_run_again(conn: sqlite3.Connection) -> No
     store.run_dir(job.campaign, job.run_id).mkdir(parents=True)  # killed on the way
     [taken] = requeue_stale(conn, set(), now=T, remove=lambda _: [])
     assert taken.state == "retry"
+
+
+def test_a_run_that_the_queue_does_not_know_takes_its_job_back(conn: sqlite3.Connection) -> None:
+    """The queue's file was lost, and the folders in ``runs/`` were not."""
+    enqueue(conn, campaign(tasks=2), LANES)
+    old = factories.run_record().model_copy(
+        update={"campaign": "pilot", "task_id": "click-3000", "config_id": "one", "sample": 1}
+    )
+    second = old.model_copy(update={"run_id": "click-3000.one.s1.a2", "attempt": 2})
+    first = old.model_copy(update={"run_id": "click-3000.one.s1.a1", "attempt": 1})
+    assert adopt(conn, second) and not adopt(conn, first) and not adopt(conn, second)
+    [job] = running(conn)
+    assert (job.run_id, job.runs, job.attempts) == ("click-3000.one.s1.a2", 2, 1)
+    # It is settled like any other, and the next run gets a name of its own.
+    finish(conn, job, "retry", "harness_error", count_attempt=False, now=T)
+    assert claim(conn).run_id == "click-3000.one.s1.a3"
+    # What is not of this campaign is not taken.
+    assert not adopt(conn, old.model_copy(update={"campaign": "other", "attempt": 9}))
+
+
+def test_finish_tells_what_became_of_the_job(conn: sqlite3.Connection) -> None:
+    enqueue(conn, campaign(tasks=2), LANES)
+    limits = Limits(max_runs=1)
+    dropped = finish(conn, claim(conn), "retry", "x", count_attempt=False, now=T, limits=limits)
+    assert dropped.state == "dropped"
+    assert finish(conn, claim(conn), "done", None, now=T).state == "done"
+
+
+def test_a_lane_that_stands_still_says_why(conn: sqlite3.Connection) -> None:
+    enqueue(conn, campaign(), LANES)
+    assert lane_status(conn)[0].reason is None
+    halt_lane(conn, "a", "disk")
+    assert lane_status(conn)[0].reason == "disk"
 
 
 def test_a_drop_that_was_written_before_a_kill_is_not_written_twice(

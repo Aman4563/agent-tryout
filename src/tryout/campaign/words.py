@@ -1,0 +1,104 @@
+"""What happened, in words for a person who doesn't know this tool: what it was, what it means,
+and what to do about it."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from tryout import config
+from tryout.schema import FailureMode, RunExit
+
+ENDED: dict[RunExit, str] = {
+    "ok": "the agent stopped by itself",
+    "error": "the agent stopped with an error",
+    "timeout": "the agent used up its time",
+    "oom": "the agent used up its memory",
+    "out_of_budget": "the agent used up its tokens",
+    "over_limit": "the agent left more than the size limits allow",
+    "provider_failed": "the model's service failed, and the agent got no further",
+    "request_rejected": "the model's service refused a request of the agent as a wrong one",
+    "rate_limited": "the model's service took no more requests",
+    "auth_failed": "the model's service refused the key",
+    "harness_error": "a fault of this tool or this computer ended the run",
+}
+
+# Only for results: a run that ended in another way has none.
+RESULTS: dict[FailureMode, str] = {
+    "resolved": "solved",
+    "unread": "passes the hidden tests, and waits for a person to look at the change",
+    "refused": "not solved: it passes the hidden tests, but the change was turned down",
+    "gate_fail": "not solved: it broke a rule, as by changing tests or using the web",
+    "timeout": "not solved: it ran out of time",
+    "out_of_memory": "not solved: it ran out of memory",
+    "out_of_budget": "not solved: it ran out of tokens",
+    "over_limit": "not solved: it left more than the size limits allow",
+    "provider_failed": "not solved: the model's service failed",
+    "request_rejected": "not solved: the model's service refused a request",
+    "no_change": "not solved: it changed nothing",
+    "build_break": "not solved: with its change, the tests cannot start",
+    "tests_hung": "not solved: with its change, the tests never end",
+    "regression": "not solved: tests fail that passed before",
+    "incomplete": "not solved: the tests for the bug still fail",
+}
+
+# Why a lane stands still, as the queue has it. Other reasons come from the governor.
+ALLOWANCE = "the day's free allowance is used up"
+SERVICE = "the model's service took no more requests"
+OUTAGE = "the model's service failed, and some time may help"
+UNGRADED = "a run could not be graded"
+LEFTOVERS = "what a run left behind cannot be removed"
+KEY_FOUND = "a key was found in what a run left"
+DISK = "disk"  # the governor's word
+
+
+def when(moment: datetime) -> str:
+    """A time on the clock of whoever reads it."""
+    return f"{moment.astimezone():%H:%M on %-d %B}"
+
+
+def how_long(time: timedelta) -> str:
+    minutes = max(1, round(time.total_seconds() / 60))
+    hours, rest = divmod(minutes, 60)
+    if not hours:
+        return f"{minutes} min"
+    return f"{hours} h {rest} min" if rest else f"{hours} h"
+
+
+def count(number: int, what: str) -> str:
+    return f"{number} {what}{'' if number == 1 else 's'}"
+
+
+def stopped(reason: str, campaign: str, floor_gb: float) -> str:
+    """Why nothing goes on without a person, and what that person can do."""
+    log = config.LOGS / f"{campaign}.jsonl"
+    then = f"Then go on with `uv run tryout run {campaign} --resume`."
+    look = f"What went wrong is in {log}, line by line, the last at the end. {then}"
+    if reason.startswith("401"):
+        return (
+            "The model's service refuses the stored key. Store a new one with "
+            f"`uv run tryout secrets cloudflare`. {then}"
+        )
+    if reason == DISK:
+        return f"Less than {floor_gb:g} GB of the disk are free. Make some room. {then}"
+    if reason == KEY_FOUND:
+        return (
+            "In what a run left, there was a key. It is removed from there, but it should never "
+            f"have got that far. Publish nothing from runs/{campaign} before somebody knows how. "
+            + look
+        )
+    if reason == UNGRADED:
+        return (
+            "A run is kept but could not be graded three times in a row, which is no fault of the "
+            f"agent's. The run is not lost, and is graded first when you go on. {look}"
+        )
+    if reason == LEFTOVERS:
+        return f"What a run left in Docker cannot be removed. Restarting Docker may help. {look}"
+    if "the relay failed" in reason:
+        return (
+            f"In the same job {reason.partition(' in ')[0]}. It stands between the agent and its "
+            f"model and is a part of this tool, so this is no fault of the agent's. {look}"
+        )
+    if "harness errors in a row" in reason:
+        number = reason.split()[0]
+        return f"{number} runs in a row failed by a fault of this tool or this computer. {look}"
+    return f"The queue says: {reason}. {look}"

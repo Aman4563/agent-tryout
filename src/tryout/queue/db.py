@@ -20,7 +20,7 @@ from tryout import config, store
 from tryout.grade.gates import shown
 from tryout.queue.governor import Limits
 from tryout.sandbox import docker
-from tryout.schema import Campaign, Strict
+from tryout.schema import Campaign, RunRecord, Strict
 
 State = Literal["queued", "running", "done", "retry", "dropped"]
 LaneState = Literal["open", "paused", "halted"]
@@ -67,6 +67,7 @@ class LaneStatus(Strict):
     lane: str
     state: LaneState
     until: datetime | None
+    reason: str | None  # why it is paused or halted
     done: int
     total: int
     running: int
@@ -206,13 +207,32 @@ def finish(
     *,
     now: datetime,
     limits: Limits | None = None,
-) -> None:
-    """Settle a claimed job. ``count_attempt=False`` gives the attempt back, as after a rate
-    limit. A retry with no attempt left, or of a job that has had all its runs, is a drop, and
-    every drop is written to the campaign's
-    ``drops.jsonl``. ValueError if ``job`` is no longer the run that holds it."""
+) -> Job:
+    """Settle a claimed job, and return it as it is then. ``count_attempt=False`` gives the
+    attempt back, as after a rate limit. A retry with no attempt left, or of a job that has had
+    all its runs, is a drop, and every drop is written to the campaign's ``drops.jsonl``.
+    ValueError if ``job`` is no longer the run that holds it."""
     with _writing(conn):
-        _settle(conn, job, outcome, error, count_attempt, _utc(now), limits or Limits())
+        return _settle(conn, job, outcome, error, count_attempt, _utc(now), limits or Limits())
+
+
+def running(conn: sqlite3.Connection) -> list[Job]:
+    """The jobs that a run holds, or held when its runner died."""
+    rows = conn.execute("SELECT job_id FROM jobs WHERE state = 'running' ORDER BY run_id")
+    return [_job(conn, row["job_id"]) for row in rows.fetchall()]
+
+
+def adopt(conn: sqlite3.Connection, run: RunRecord) -> bool:
+    """Tell the queue of a run that it does not know, as after its file was lost. The job counts
+    as at work under that name, to be settled by what the run's folder says."""
+    with _writing(conn):
+        known = conn.execute(
+            "UPDATE jobs SET state = 'running', attempts = 1, runs = ?, run_id = ?"
+            " WHERE campaign = ? AND task_id = ? AND config_id = ? AND sample = ? AND runs < ?",
+            (run.attempt, run.run_id, run.campaign, run.task_id, run.config_id, run.sample,
+             run.attempt),
+        )  # fmt: skip
+        return known.rowcount == 1
 
 
 def requeue_stale(
@@ -228,10 +248,8 @@ def requeue_stale(
     is dropped. A run that left its grading is done. A job whose leftovers could not be removed
     stays "running", for the next call. Returns the jobs that were taken back."""
     now = _utc(now)
-    rows = conn.execute("SELECT job_id FROM jobs WHERE state = 'running'").fetchall()
     taken = []
-    for row in rows:
-        job = _job(conn, row["job_id"])
+    for job in running(conn):
         if job.run_id is None or job.run_id in live_run_ids or remove(job.run_id):
             continue
         # A grading on disk is a result: to run the job again would make a second one.
@@ -283,6 +301,7 @@ def lane_status(conn: sqlite3.Connection) -> list[LaneStatus]:
                 lane=row["lane"],
                 state=lane["state"] if lane is not None else "open",
                 until=datetime.fromisoformat(until) if until else None,
+                reason=lane["reason"] if lane is not None else None,
                 done=row["done"],
                 total=row["total"],
                 running=row["running"],

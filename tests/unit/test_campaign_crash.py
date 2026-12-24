@@ -1,0 +1,373 @@
+"""The runner is killed in every state that a job and a campaign can be in, and started again.
+
+Nothing can prepare for SIGKILL, so it stands for all the rest: a crash, a restart, no power. The
+runner is a process of its own here, with a stand-in for docker. After the last start every job has
+its result, no agent has run that did not have to, and nothing of a dead run is left."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from itertools import count
+from pathlib import Path
+from typing import Any, NoReturn
+
+import pytest
+
+from tests.unit import campaign_world as world
+from tests.unit.campaign_world import Scene, recorded
+from tryout import config
+from tryout.campaign import clock, loop, machine, manifest
+from tryout.queue import db
+from tryout.sandbox import allowance
+from tryout.spike import Plan
+
+START = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
+FIRST, SECOND = "click-1.hosted.s1.a1", "click-2.hosted.s1.a1"
+AGAIN = "click-1.hosted.s1.a2"
+Prepare = Callable[[Scene], None]
+
+
+def die() -> NoReturn:
+    os.kill(os.getpid(), signal.SIGKILL)
+    raise AssertionError("still alive")
+
+
+def dies(when: str, place: Any, name: str, nth: int = 1) -> Prepare:
+    """Be killed before or after the ``nth`` call of a function."""
+
+    def prepare(scene: Scene) -> None:
+        real, calls = getattr(place, name), count(1)
+
+        def called(*args: Any, **more: Any) -> Any:
+            if next(calls) != nth:
+                return real(*args, **more)
+            if when == "after":
+                real(*args, **more)
+            die()
+
+        setattr(place, name, called)
+
+    return prepare
+
+
+def leaves(**names: str) -> Prepare:
+    """What the first and the second run leave."""
+
+    def prepare(scene: Scene) -> None:
+        for run_id, name in ((FIRST, names.get("first")), (SECOND, names.get("second"))):
+            if name is not None:
+                scene.leaves[run_id] = recorded(name)
+
+    return prepare
+
+
+@dataclass
+class World:
+    path: Path
+    at: datetime = START
+
+    def start(self, *prepare: Prepare, **how: Any) -> dict[str, Any] | None:
+        """One runner, as a process of its own. What it made and said, or None if it was killed."""
+        report = self.path / "report.json"
+        report.unlink(missing_ok=True)
+        child = os.fork()
+        if child == 0:
+            try:
+                self._run(report, prepare, how)
+            finally:
+                os._exit(0)
+        _, status = os.waitpid(child, 0)
+        if os.WIFSIGNALED(status):
+            assert os.WTERMSIG(status) == signal.SIGKILL and not report.exists()
+            return None
+        told: dict[str, Any] = json.loads(report.read_text())
+        assert "error" not in told, told["error"]
+        self.at = datetime.fromisoformat(told["at"])
+        return told
+
+    def _run(self, report: Path, prepare: tuple[Prepare, ...], how: dict[str, Any]) -> None:
+        import traceback
+
+        told: dict[str, Any] = {}
+        try:
+            os.environ["PATH"] = f"{self.path / 'bin'}{os.pathsep}{os.environ['PATH']}"
+            os.environ["STAND_IN_STATE"] = str(self.path / "docker")
+            scene = Scene(self.path / "root", self.path / "cache", start=self.at)
+            scene.containers = True
+            for each in prepare:
+                each(scene)
+            told["end"] = scene.run(**how)
+            told |= {"made": scene.names(), "graded": scene.graded, "said": scene.said}
+            told["at"] = scene.time.now().isoformat()
+        except BaseException:
+            told["error"] = traceback.format_exc()
+        report.write_text(json.dumps(told))
+
+    def agents(self) -> list[str]:
+        """Every run whose agent was started, by any runner."""
+        log = self.path / "cache" / "logs" / f"{world.CAMPAIGN}.jsonl"
+        lines = [json.loads(line) for line in log.read_text().splitlines()]
+        return [line["run_id"] for line in lines if line["step"] == "agent starts"]
+
+    def folders(self) -> dict[str, set[str]]:
+        runs = self.path / "root" / "runs" / world.CAMPAIGN
+        kept = sorted(runs.iterdir()) if runs.is_dir() else []
+        return {folder.name: {path.name for path in folder.iterdir()} for folder in kept}
+
+    def check(self, *runs: str, not_graded: tuple[str, ...] = ()) -> None:
+        """It is finished: these runs are kept, all but ``not_graded`` with a result, every job
+        is done, and nothing else is left of anything."""
+        folders = self.folders()
+        assert set(folders) == set(runs)
+        assert all("run.json" in files for files in folders.values())
+        ungraded = {name for name, files in folders.items() if "grading.json" not in files}
+        assert ungraded == set(not_graded)
+        assert not list((self.path / "docker").glob("* *")), "something is left in docker"
+        cache = self.path / "cache"
+        assert not list((cache / "staging").glob("*")) and not list((cache / "runs").glob("*"))
+        conn = db.init_db(cache / "queue" / f"{world.CAMPAIGN}.sqlite")
+        states = [row["state"] for row in conn.execute("SELECT state FROM jobs")]
+        conn.close()
+        assert states == ["done", "done"]
+
+
+@pytest.fixture
+def small(tmp_path: Path) -> World:
+    """Two tasks, one pass."""
+    world.build(tmp_path / "root", world.HOSTED_CONFIG, samples=1)
+    (tmp_path / "docker").mkdir()
+    (tmp_path / "bin").mkdir()
+    stand_in = Path(__file__).with_name("stand_in_docker.py")
+    docker = tmp_path / "bin" / "docker"
+    docker.write_text(f'#!/bin/sh\nexec "{sys.executable}" -S "{stand_in}" "$@"\n')
+    docker.chmod(0o755)
+    return World(tmp_path)
+
+
+# --- A job ---
+
+
+@pytest.mark.parametrize(
+    "crash",
+    [
+        dies("before", manifest, "keep"),
+        dies("after", manifest, "keep"),
+        dies("after", db, "enqueue"),
+        dies("before", db, "claim_next"),
+    ],
+    ids=["no manifest", "not queued", "queued", "waiting"],
+)
+def test_killed_before_a_run_nothing_is_lost(small: World, crash: Prepare) -> None:
+    """The campaign has not started, or has, or its job waits."""
+    assert small.start(crash) is None
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    assert told["made"] == small.agents() == [FIRST, SECOND]
+    small.check(FIRST, SECOND)
+
+
+def in_the_middle(scene: Scene) -> None:
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        (staging / "native.ndjson").write_text(world.HOSTED["api_token"])  # not cleared yet
+        die()
+
+    scene.leaves[FIRST] = left
+
+
+@pytest.mark.parametrize(
+    ("crash", "begun"),
+    [
+        (dies("after", db, "claim_next"), False),
+        (in_the_middle, True),
+        (dies("before", os, "rename"), True),
+    ],
+    ids=["claimed", "at work", "not moved to its place"],
+)
+def test_killed_at_work_all_of_it_is_removed_and_the_job_waits_again(
+    small: World, crash: Prepare, begun: bool
+) -> None:
+    assert small.start(crash) is None
+    assert small.folders() == {}
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    assert any(f"{FIRST} was cut off in the middle" in text for text in told["said"])
+    # Its name is not used again, and only a run that had begun has cost anything.
+    assert small.agents() == [*([FIRST] if begun else []), AGAIN, SECOND]
+    small.check(AGAIN, SECOND)
+
+
+def test_what_a_dead_run_booked_stays_booked(small: World) -> None:
+    """Nobody knows how much of it was used."""
+    assert small.start(in_the_middle) is None
+    assert small.start(dies("before", db, "finish")) is None
+    bookings = json.loads((small.path / "cache" / "allowance.json").read_text())
+    assert bookings[FIRST]["end"] is None
+    assert bookings[FIRST]["cost"] == pytest.approx(allowance.neurons(750_000, 24_000))
+    assert bookings[AGAIN]["cost"] == pytest.approx(allowance.neurons(30_444, 72))
+    # So the third run of the day has no room, and waits for the next one.
+    told = small.start()
+    assert told is not None and any("allowance is used up" in text for text in told["said"])
+    assert small.at.day == 25
+
+
+def in_the_grading(scene: Scene) -> None:
+    scene.grades[FIRST] = lambda run: die()
+
+
+@pytest.mark.parametrize(
+    "crash",
+    [dies("after", loop, "make"), in_the_grading],
+    ids=["kept", "in the grading"],
+)
+def test_killed_before_its_result_a_kept_run_is_graded_and_not_made_again(
+    small: World, crash: Prepare
+) -> None:
+    assert small.start(crash) is None
+    assert "grading.json" not in small.folders()[FIRST]
+    told = small.start()
+    assert told is not None and told["graded"] == [FIRST, SECOND]
+    assert small.agents() == [FIRST, SECOND]
+    small.check(FIRST, SECOND)
+
+
+def test_killed_with_its_result_a_run_only_closes_its_job(small: World) -> None:
+    assert small.start(dies("after", loop, "grade_kept")) is None
+    assert "grading.json" in small.folders()[FIRST]
+    told = small.start()
+    assert told is not None and told["graded"] == [SECOND] and told["made"] == [SECOND]
+    small.check(FIRST, SECOND)
+
+
+def test_killed_after_a_job_was_closed_the_next_one_comes(small: World) -> None:
+    assert small.start(dies("after", db, "finish")) is None
+    told = small.start()
+    assert told is not None and told["graded"] == told["made"] == [SECOND]
+    small.check(FIRST, SECOND)
+
+
+def test_killed_while_a_job_is_given_up_it_is_written_down_once(small: World) -> None:
+    def one_run(scene: Scene) -> None:
+        limits = scene_limits(small)
+        limits.write_text(limits.read_text().replace("max_runs: 10", "max_runs: 1"))
+
+    first = (one_run, leaves(first="refused-key"))
+    assert small.start(*first, dies("after", db, "_record_drop")) is None
+    told = small.start(resume=True)
+    assert told is not None and told["end"] == "stopped", "the key is still refused"
+    told = small.start(resume=True)
+    assert told is not None and told["end"] == "finished"
+    drops = small.path / "root" / "campaigns" / world.CAMPAIGN / "drops.jsonl"
+    [line] = [json.loads(line) for line in drops.read_text().splitlines()]
+    assert line["task_id"] == "click-1"
+
+
+def scene_limits(small: World) -> Path:
+    return small.path / "root" / "limits.yaml"
+
+
+# --- What a run that has no result leads to ---
+
+
+@pytest.mark.parametrize(
+    "crash",
+    [dies("after", loop, "make"), dies("after", db, "pause_lane"), dies("after", db, "finish")],
+    ids=["kept", "paused", "closed"],
+)
+def test_killed_when_the_day_is_used_up_the_next_start_waits_as_well(
+    small: World, crash: Prepare
+) -> None:
+    assert small.start(leaves(first="allowance"), crash) is None
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    assert small.at >= datetime(2026, 12, 25, 0, 5, tzinfo=UTC)
+    assert any("allowance is used up" in text for text in told["said"])
+    assert small.agents() == [FIRST, AGAIN, SECOND]
+    small.check(FIRST, AGAIN, SECOND, not_graded=(FIRST,))
+
+
+@pytest.mark.parametrize(
+    "crash",
+    [dies("after", loop, "make"), dies("after", db, "halt_lane"), dies("after", db, "finish")],
+    ids=["kept", "stopped", "closed"],
+)
+def test_killed_when_a_person_is_needed_no_start_goes_on_without_one(
+    small: World, crash: Prepare
+) -> None:
+    assert small.start(leaves(first="refused-key"), crash) is None
+    for _ in range(2):
+        told = small.start()
+        assert told is not None and (told["end"], told["made"]) == ("stopped", [])
+        assert "uv run tryout secrets cloudflare" in told["said"][-1]
+    told = small.start(resume=True)
+    assert told is not None and told["end"] == "finished"
+    small.check(FIRST, AGAIN, SECOND, not_graded=(FIRST,))
+
+
+# --- A campaign ---
+
+
+@pytest.mark.parametrize("hours", [0, 20], ids=["the same day", "the next day"])
+def test_killed_while_it_waits_for_the_next_day(small: World, hours: int) -> None:
+    slept = dies("after", clock, "sleep", nth=3)
+    assert small.start(leaves(first="allowance"), slept) is None
+    small.at += timedelta(hours=hours)
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    # It waits only if there is still something to wait for.
+    assert any("allowance is used up" in text for text in told["said"]) is (hours == 0)
+    small.check(FIRST, AGAIN, SECOND, not_graded=(FIRST,))
+
+
+def test_killed_while_docker_is_away(small: World) -> None:
+    def away(scene: Scene) -> None:
+        scene.docker = False
+
+    assert small.start(away, dies("after", clock, "sleep")) is None
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    small.check(FIRST, SECOND)
+
+
+def test_killed_at_the_end_it_is_still_finished(small: World) -> None:
+    assert small.start(dies("before", machine, "notify")) is None
+    before = small.folders()
+    told = small.start()
+    assert told is not None and (told["end"], told["made"]) == ("finished", [])
+    assert small.folders() == before
+    small.check(FIRST, SECOND)
+
+
+def test_killed_while_it_recovers_the_one_after_it_does(small: World) -> None:
+    """Once with a dead run to remove, once with a kept one to grade."""
+    assert small.start(in_the_middle) is None
+    assert small.start(dies("before", db, "requeue_stale")) is None
+    assert small.start(dies("after", db, "requeue_stale")) is None
+    assert small.start(dies("after", loop, "make")) is None
+    assert small.start(in_the_recovery) is None
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    assert small.agents() == [FIRST, AGAIN, SECOND]
+    small.check(AGAIN, SECOND)
+
+
+def in_the_recovery(scene: Scene) -> None:
+    scene.grades[AGAIN] = lambda run: die()
+
+
+def test_the_day_pages_do_not_depend_on_who_wrote_them(small: World) -> None:
+    assert small.start(dies("after", db, "finish")) is None
+    pages = small.path / "root" / "campaigns" / world.CAMPAIGN / "days"
+    assert not pages.exists()
+    small.start()
+    page = (pages / "2026-12-24.md").read_text()
+    assert FIRST in page and SECOND in page
+
+
+def test_what_the_tests_leave_is_not_in_the_real_places() -> None:
+    assert not (config.REPO_ROOT / "campaigns" / world.CAMPAIGN).exists()

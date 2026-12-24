@@ -11,8 +11,8 @@ from typing import Any
 
 import pytest
 
-from tests.e2e.scenarios import FIXTURES
 from tests.unit import campaign_world as world
+from tests.unit.campaign_world import Left, recorded, scripted
 from tests.unit.test_normalize import FAILED
 from tryout import config, store
 from tryout.agents.opencode import MODEL
@@ -29,7 +29,6 @@ from tryout.spike import Plan, SpikeError
 
 KEYS = Keys(Credential(**world.HOSTED), dict(world.SCRIPTED))
 KEY = world.HOSTED["api_token"]
-Left = Callable[[Plan, allowance.Use, Path], None]
 
 
 def job(config_id: str = "hosted", runs: int = 1, task_id: str = "click-1") -> Job:
@@ -74,19 +73,10 @@ def leaves(monkeypatch: pytest.MonkeyPatch) -> Callable[[Left], list[Plan]]:
     return say
 
 
-def recorded(name: str, **meta: Any) -> Left:
-    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
-        use.tokens = (30_444, 72)
-        shutil.copytree(FIXTURES / name, staging, dirs_exist_ok=True)
-        (staging / "expected.trajectory.jsonl").unlink()
-        path = staging / "meta.json"
-        path.write_text(json.dumps({**json.loads(path.read_text()), **meta}))
-
-    return left
-
-
 def made(setup: Setup, which: Job) -> tuple[Path, RunRecord]:
-    record = make(which, setup, KEYS, world.made_with(setup), Journal(world.CAMPAIGN, print))
+    record = make(
+        which, setup, KEYS, world.made_with(setup), Journal(world.CAMPAIGN, print, setup.lanes)
+    )
     folder = store.run_dir(world.CAMPAIGN, str(which.run_id))
     assert RunRecord.model_validate_json((folder / "run.json").read_bytes()) == record
     assert not (config.STAGING / str(which.run_id)).exists()
@@ -143,16 +133,6 @@ def test_the_sandbox_is_told_all_that_the_task_and_the_campaign_say(
     assert filled == [
         ("a-volume", spec.repo, spec.base_sha, recipe.prepare, world.IMAGE, recipe.env)
     ]
-
-
-def scripted(*events: dict[str, Any], exit_: int = 0) -> Left:
-    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
-        recorded("fix", exit=exit_, relay=None)(plan, use, staging)
-        (staging / "relay.jsonl").unlink()
-        lines = [{"t": 0.0, "type": "system", "subtype": "init", "model": "made-up"}, *events]
-        (staging / "native.ndjson").write_text("".join(json.dumps(line) + "\n" for line in lines))
-
-    return left
 
 
 def test_the_scripted_agent_gets_its_made_up_token_and_no_relay(

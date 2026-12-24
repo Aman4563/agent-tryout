@@ -38,7 +38,7 @@ def kept() -> dict[str, Any]:
 
 def test_the_first_run_writes_down_what_the_campaign_is_made_of(ready: Setup) -> None:
     images = manifest.images(ready)
-    assert manifest.keep(ready, images, DAY) == []
+    first = manifest.keep(ready, images, DAY)
     found = kept()
     assert found["campaign"] == world.CAMPAIGN and found["amendments"] == []
     assert found["tool_sha"] == config.tool_sha()
@@ -47,7 +47,7 @@ def test_the_first_run_writes_down_what_the_campaign_is_made_of(ready: Setup) ->
     assert found["engine"] == ENGINE
     assert found["frozen_hash"] == ready.campaign.frozen_hash
     # The same again changes nothing.
-    assert manifest.keep(ready, images, DAY) == [] and kept() == found
+    assert manifest.keep(ready, images, DAY) == first and kept() == found
 
 
 def test_changes_that_are_not_committed_keep_a_campaign_from_starting(ready: Setup) -> None:
@@ -64,7 +64,7 @@ def test_manifest_drift_refused(ready: Setup) -> None:
     # The campaign's own notes are no part of the tool.
     world.put(config.REPO_ROOT, f"campaigns/{world.CAMPAIGN}/days/2026-12-26.md", "a day\n")
     commit_all(config.REPO_ROOT, "a day's notes")
-    assert manifest.keep(ready, images, DAY) == []
+    assert manifest.keep(ready, images, DAY).amendments == []
     world.put(config.REPO_ROOT, "src/tool.py", "VERSION = 2\n")
     commit_all(config.REPO_ROOT, "another version")
     with pytest.raises(Refused, match=r"this tool.*--amend-manifest --reason") as caught:
@@ -74,13 +74,14 @@ def test_manifest_drift_refused(ready: Setup) -> None:
     # Accepted with a reason, which the report shows.
     changed = manifest.keep(ready, images, DAY, amend="a wrong word in a message")
     after = kept()
-    assert changed == ["this tool"]
+    assert changed.model_dump(mode="json") == after
     assert after["amendments"] == [
         {"day": "2026-12-26", "reason": "a wrong word in a message", "changed": "this tool",
          "old_tool_sha": before["tool_sha"], "new_tool_sha": after["tool_sha"]}
     ]  # fmt: skip
     assert after["tool_sha"] == config.tool_sha() != before["tool_sha"]
-    assert manifest.keep(ready, images, DAY) == []
+    # Written down once, it holds; the same reason given again adds nothing.
+    assert manifest.keep(ready, images, DAY, amend="again") == changed
 
 
 @pytest.mark.parametrize(

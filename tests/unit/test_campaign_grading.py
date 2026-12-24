@@ -20,7 +20,7 @@ from tryout.grade.apply import HarnessVoid
 from tryout.schema import GateHit, Grading, RunRecord
 
 KEY = world.HOSTED["api_token"]
-JOURNAL = Journal(world.CAMPAIGN, print)
+JOURNAL = Journal(world.CAMPAIGN, print, {"hosted": "opencode"})
 
 
 @pytest.fixture

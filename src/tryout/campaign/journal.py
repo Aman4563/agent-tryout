@@ -11,6 +11,7 @@ from pathlib import Path
 from tryout import config
 from tryout.campaign import clock
 from tryout.queue.db import Job
+from tryout.schema import RunRecord
 from tryout.secrets.redact import Redactor
 
 
@@ -18,17 +19,18 @@ from tryout.secrets.redact import Redactor
 class Journal:
     campaign: str
     say: Callable[[str], None]
+    lanes: dict[str, str]  # of each config id
     known: list[bytes] = field(default_factory=list, repr=False)  # what no line may hold
 
     @property
     def path(self) -> Path:
         return config.LOGS / f"{self.campaign}.jsonl"
 
-    def step(self, step: str, detail: str = "", job: Job | None = None) -> None:
+    def step(self, step: str, detail: str = "", of: Job | RunRecord | None = None) -> None:
         line = {
             "ts": clock.now().isoformat(timespec="seconds"),
-            "run_id": job.run_id if job else None,
-            "lane": job.lane if job else None,
+            "run_id": of.run_id if of else None,
+            "lane": self.lanes.get(of.config_id) if of else None,
             "step": step,
             "detail": Redactor(self.known).redact_text(detail)[0],
         }

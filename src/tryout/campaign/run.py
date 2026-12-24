@@ -67,7 +67,7 @@ def make(job: Job, setup: Setup, keys: Keys, made_with: Manifest, journal: Journ
     }
     staging = config.STAGING / run_id
     with leftovers.held(run_id):
-        journal.step("agent starts", job=job)
+        journal.step("agent starts", of=job)
         try:
             plan = _plan(run_id, task, agent, setup, keys, facts["image_digest"])
             with _booked(plan) as use:

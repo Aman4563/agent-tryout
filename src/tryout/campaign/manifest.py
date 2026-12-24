@@ -76,9 +76,9 @@ def _now(setup: Setup, digests: dict[str, str]) -> Manifest:
     )
 
 
-def keep(setup: Setup, digests: dict[str, str], day: date, amend: str | None = None) -> list[str]:
+def keep(setup: Setup, digests: dict[str, str], day: date, amend: str | None = None) -> Manifest:
     """Write the manifest before the first run. Later, refuse whatever is no longer as it says, or
-    write the change down with the reason ``amend``. Returns what was changed that way."""
+    write the change down with the reason ``amend``. Returns the one that holds from now on."""
     if not config.tool_inputs_clean():
         raise Refused(
             "There are changes to this tool that are not committed, so nobody could say later "
@@ -87,10 +87,10 @@ def keep(setup: Setup, digests: dict[str, str], day: date, amend: str | None = N
     now, old = _now(setup, digests), read(setup.campaign.id)
     if old is None:
         store.write_json_atomic(path(setup.campaign.id), now)
-        return []
+        return now
     changed = [name for part, name in _PARTS.items() if getattr(now, part) != getattr(old, part)]
     if not changed:
-        return []
+        return old
     if amend is None:
         raise Refused(
             f"The campaign began with something else than there is now: {', '.join(changed)}. Runs "
@@ -107,4 +107,4 @@ def keep(setup: Setup, digests: dict[str, str], day: date, amend: str | None = N
     }
     now.amendments = [*old.amendments, amendment]
     store.write_json_atomic(path(setup.campaign.id), now)
-    return changed
+    return now
