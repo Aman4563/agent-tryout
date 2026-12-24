@@ -1,0 +1,65 @@
+schema_version: 1
+id: made-up-main
+headline: true
+task_ids:
+- alpha-1
+- alpha-2
+- alpha-3
+- alpha-4
+- beta-1
+- beta-2
+- beta-3
+- beta-4
+- beta-9
+- alpha-9
+frozen_hash: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+configs:
+- id: fake-a
+  agent: fake
+  model: made-up-model-a
+  effort: null
+  max_budget_usd: null
+  max_turns: null
+  extra_args: []
+  limits:
+    budget_input: 2000000
+    budget_output: 200000
+    context: 128000
+    output: 16000
+  endpoint: Made-up Host
+- id: fake-b
+  agent: fake
+  model: made-up-model-b
+  effort: null
+  max_budget_usd: null
+  max_turns: null
+  extra_args: []
+  limits:
+    budget_input: 2000000
+    budget_output: 200000
+    context: 128000
+    output: 16000
+  endpoint: Made-up Host
+- id: fake-c
+  agent: fake
+  model: made-up-model-c
+  effort: null
+  max_budget_usd: null
+  max_turns: null
+  extra_args: []
+  limits: null
+  endpoint: null
+- id: fake-d
+  agent: fake
+  model: made-up-model-d
+  effort: null
+  max_budget_usd: null
+  max_turns: null
+  extra_args: []
+  limits: null
+  endpoint: null
+samples: 3
+agent_timeout_s: 1800
+grade_timeout_s: 600
+model_pins: {}
+p90_job_minutes: 40.0

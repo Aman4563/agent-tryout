@@ -1,0 +1,1329 @@
+{
+  "campaigns": [
+    "made-up-main",
+    "made-up-trial"
+  ],
+  "headline": true,
+  "made_up": true,
+  "manifests": {
+    "made-up-main": "5f799fc30882785b66c42fca2d75d7df7cc4ac8c04cc351edf513f22fd6e9b6d",
+    "made-up-trial": null
+  },
+  "labels": {
+    "fake-a": {
+      "agent": "fake",
+      "cli_version": "0.0-made-up",
+      "model_id": "made-up-model-a",
+      "effort": null,
+      "first_run_date": "2026-11-01",
+      "last_run_date": "2026-11-03"
+    },
+    "fake-b": {
+      "agent": "fake",
+      "cli_version": "0.0-made-up",
+      "model_id": "made-up-model-b",
+      "effort": null,
+      "first_run_date": "2026-11-01",
+      "last_run_date": "2026-11-03"
+    },
+    "fake-c": {
+      "agent": "fake",
+      "cli_version": "0.0-made-up",
+      "model_id": "made-up-model-c",
+      "effort": null,
+      "first_run_date": "2026-11-01",
+      "last_run_date": "2026-11-03"
+    },
+    "fake-d": {
+      "agent": "fake",
+      "cli_version": "0.0-made-up",
+      "model_id": "made-up-model-d",
+      "effort": null,
+      "first_run_date": "2026-11-01",
+      "last_run_date": "2026-11-03"
+    }
+  },
+  "groups": {
+    "pooled": {
+      "fake-a": {
+        "n_tasks": 8,
+        "runs": 8,
+        "planned_runs": 24,
+        "dropped_runs": 0,
+        "solved": 7,
+        "not_solved": 0,
+        "unread": 1,
+        "unstable": 0,
+        "at_limit": 1,
+        "solved_at_limit": {
+          "timeout": 1
+        },
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.875,
+          "lo": 0.5426,
+          "hi": 0.9772
+        },
+        "pass1_if_accepted": {
+          "point": 1.0,
+          "lo": 0.6536,
+          "hi": 1.0
+        },
+        "free": false,
+        "cost_per_resolved": {
+          "point": 0.3208,
+          "lo": 0.2675,
+          "hi": 0.7269
+        },
+        "api_equivalent_per_resolved": null,
+        "wall_s": 85.0,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-b": {
+        "n_tasks": 8,
+        "runs": 8,
+        "planned_runs": 24,
+        "dropped_runs": 1,
+        "solved": 0,
+        "not_solved": 8,
+        "unread": 0,
+        "unstable": 1,
+        "at_limit": 1,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.0,
+          "lo": 0.0,
+          "hi": 0.3464
+        },
+        "pass1_if_accepted": null,
+        "free": false,
+        "cost_per_resolved": {
+          "point": Infinity,
+          "lo": 0.5613,
+          "hi": Infinity
+        },
+        "api_equivalent_per_resolved": null,
+        "wall_s": 85.0,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-c": {
+        "n_tasks": 8,
+        "runs": 8,
+        "planned_runs": 24,
+        "dropped_runs": 0,
+        "solved": 6,
+        "not_solved": 2,
+        "unread": 0,
+        "unstable": 0,
+        "at_limit": 1,
+        "solved_at_limit": {},
+        "not_counted": 1,
+        "pass1": {
+          "point": 0.75,
+          "lo": 0.4323,
+          "hi": 0.8945
+        },
+        "pass1_if_accepted": null,
+        "free": true,
+        "cost_per_resolved": null,
+        "api_equivalent_per_resolved": 0.1867,
+        "wall_s": 85.0,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-d": {
+        "n_tasks": 8,
+        "runs": 8,
+        "planned_runs": 24,
+        "dropped_runs": 0,
+        "solved": 4,
+        "not_solved": 4,
+        "unread": 0,
+        "unstable": 0,
+        "at_limit": 2,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.5,
+          "lo": 0.2525,
+          "hi": 0.7475
+        },
+        "pass1_if_accepted": null,
+        "free": false,
+        "cost_per_resolved": null,
+        "api_equivalent_per_resolved": null,
+        "wall_s": 85.0,
+        "no_usable_runs": [],
+        "unknown_cost": [
+          "beta-2"
+        ]
+      }
+    },
+    "alpha": {
+      "fake-a": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 0,
+        "solved": 4,
+        "not_solved": 0,
+        "unread": 0,
+        "unstable": 0,
+        "at_limit": 1,
+        "solved_at_limit": {
+          "timeout": 1
+        },
+        "not_counted": 0,
+        "pass1": {
+          "point": 1.0,
+          "lo": 0.5101,
+          "hi": 1.0
+        },
+        "pass1_if_accepted": null,
+        "free": false,
+        "cost_per_resolved": {
+          "point": 0.275,
+          "lo": 0.265,
+          "hi": 0.5391
+        },
+        "api_equivalent_per_resolved": null,
+        "wall_s": 85.5,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-b": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 1,
+        "solved": 0,
+        "not_solved": 4,
+        "unread": 0,
+        "unstable": 0,
+        "at_limit": 1,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.0,
+          "lo": 0.0,
+          "hi": 0.4899
+        },
+        "pass1_if_accepted": null,
+        "free": false,
+        "cost_per_resolved": {
+          "point": Infinity,
+          "lo": 0.5613,
+          "hi": Infinity
+        },
+        "api_equivalent_per_resolved": null,
+        "wall_s": 85.5,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-c": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 0,
+        "solved": 3,
+        "not_solved": 1,
+        "unread": 0,
+        "unstable": 0,
+        "at_limit": 1,
+        "solved_at_limit": {},
+        "not_counted": 1,
+        "pass1": {
+          "point": 0.75,
+          "lo": 0.3006,
+          "hi": 0.9544
+        },
+        "pass1_if_accepted": null,
+        "free": true,
+        "cost_per_resolved": null,
+        "api_equivalent_per_resolved": 0.1867,
+        "wall_s": 86.0,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-d": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 0,
+        "solved": 2,
+        "not_solved": 2,
+        "unread": 0,
+        "unstable": 0,
+        "at_limit": 2,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.5,
+          "lo": 0.15,
+          "hi": 0.85
+        },
+        "pass1_if_accepted": null,
+        "free": false,
+        "cost_per_resolved": {
+          "point": 0.55,
+          "lo": 0.28,
+          "hi": Infinity
+        },
+        "api_equivalent_per_resolved": null,
+        "wall_s": 85.5,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      }
+    },
+    "beta": {
+      "fake-a": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 0,
+        "solved": 3,
+        "not_solved": 0,
+        "unread": 1,
+        "unstable": 0,
+        "at_limit": 0,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.75,
+          "lo": 0.3006,
+          "hi": 0.9544
+        },
+        "pass1_if_accepted": {
+          "point": 1.0,
+          "lo": 0.5101,
+          "hi": 1.0
+        },
+        "free": false,
+        "cost_per_resolved": {
+          "point": 0.3667,
+          "lo": 0.265,
+          "hi": 1.14
+        },
+        "api_equivalent_per_resolved": null,
+        "wall_s": 84.5,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-b": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 0,
+        "solved": 0,
+        "not_solved": 4,
+        "unread": 0,
+        "unstable": 1,
+        "at_limit": 0,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.0,
+          "lo": 0.0,
+          "hi": 0.4899
+        },
+        "pass1_if_accepted": null,
+        "free": false,
+        "cost_per_resolved": {
+          "point": Infinity,
+          "lo": 0.5613,
+          "hi": Infinity
+        },
+        "api_equivalent_per_resolved": null,
+        "wall_s": 84.5,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-c": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 0,
+        "solved": 3,
+        "not_solved": 1,
+        "unread": 0,
+        "unstable": 0,
+        "at_limit": 0,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.75,
+          "lo": 0.3006,
+          "hi": 0.9544
+        },
+        "pass1_if_accepted": null,
+        "free": true,
+        "cost_per_resolved": null,
+        "api_equivalent_per_resolved": 0.1867,
+        "wall_s": 84.5,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-d": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 0,
+        "solved": 2,
+        "not_solved": 2,
+        "unread": 0,
+        "unstable": 0,
+        "at_limit": 0,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.5,
+          "lo": 0.15,
+          "hi": 0.85
+        },
+        "pass1_if_accepted": null,
+        "free": false,
+        "cost_per_resolved": null,
+        "api_equivalent_per_resolved": null,
+        "wall_s": 84.5,
+        "no_usable_runs": [],
+        "unknown_cost": [
+          "beta-2"
+        ]
+      }
+    }
+  },
+  "paired": [
+    {
+      "a": "fake-a",
+      "b": "fake-b",
+      "n_tasks": 8,
+      "unread_a": 1,
+      "unread_b": 0,
+      "distinguishable": true,
+      "point": 0.875,
+      "lo": 0.1897,
+      "hi": 0.9868,
+      "wins": 7,
+      "ties": 1,
+      "losses": 0,
+      "only_a": [],
+      "only_b": [],
+      "neither": []
+    },
+    {
+      "a": "fake-a",
+      "b": "fake-c",
+      "n_tasks": 8,
+      "unread_a": 1,
+      "unread_b": 0,
+      "distinguishable": false,
+      "point": null,
+      "lo": null,
+      "hi": null,
+      "wins": null,
+      "ties": null,
+      "losses": null,
+      "only_a": [],
+      "only_b": [],
+      "neither": []
+    },
+    {
+      "a": "fake-a",
+      "b": "fake-d",
+      "n_tasks": 8,
+      "unread_a": 1,
+      "unread_b": 0,
+      "distinguishable": false,
+      "point": null,
+      "lo": null,
+      "hi": null,
+      "wins": null,
+      "ties": null,
+      "losses": null,
+      "only_a": [],
+      "only_b": [],
+      "neither": []
+    },
+    {
+      "a": "fake-c",
+      "b": "fake-b",
+      "n_tasks": 8,
+      "unread_a": 0,
+      "unread_b": 0,
+      "distinguishable": true,
+      "point": 0.75,
+      "lo": 0.0723,
+      "hi": 0.9081,
+      "wins": 6,
+      "ties": 2,
+      "losses": 0,
+      "only_a": [],
+      "only_b": [],
+      "neither": []
+    },
+    {
+      "a": "fake-b",
+      "b": "fake-d",
+      "n_tasks": 8,
+      "unread_a": 0,
+      "unread_b": 0,
+      "distinguishable": false,
+      "point": null,
+      "lo": null,
+      "hi": null,
+      "wins": null,
+      "ties": null,
+      "losses": null,
+      "only_a": [],
+      "only_b": [],
+      "neither": []
+    },
+    {
+      "a": "fake-c",
+      "b": "fake-d",
+      "n_tasks": 8,
+      "unread_a": 0,
+      "unread_b": 0,
+      "distinguishable": false,
+      "point": null,
+      "lo": null,
+      "hi": null,
+      "wins": null,
+      "ties": null,
+      "losses": null,
+      "only_a": [],
+      "only_b": [],
+      "neither": []
+    }
+  ],
+  "fresh": {
+    "made-up-model-a": {
+      "fake-a": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 0,
+        "solved": 3,
+        "not_solved": 0,
+        "unread": 1,
+        "unstable": 0,
+        "at_limit": 0,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.75,
+          "lo": 0.3006,
+          "hi": 0.9544
+        },
+        "pass1_if_accepted": {
+          "point": 1.0,
+          "lo": 0.5101,
+          "hi": 1.0
+        },
+        "free": false,
+        "cost_per_resolved": {
+          "point": 0.3667,
+          "lo": 0.265,
+          "hi": 1.14
+        },
+        "api_equivalent_per_resolved": null,
+        "wall_s": 84.5,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-b": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 0,
+        "solved": 0,
+        "not_solved": 4,
+        "unread": 0,
+        "unstable": 1,
+        "at_limit": 0,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.0,
+          "lo": 0.0,
+          "hi": 0.4899
+        },
+        "pass1_if_accepted": null,
+        "free": false,
+        "cost_per_resolved": {
+          "point": Infinity,
+          "lo": 0.5613,
+          "hi": Infinity
+        },
+        "api_equivalent_per_resolved": null,
+        "wall_s": 84.5,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-c": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 0,
+        "solved": 3,
+        "not_solved": 1,
+        "unread": 0,
+        "unstable": 0,
+        "at_limit": 0,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.75,
+          "lo": 0.3006,
+          "hi": 0.9544
+        },
+        "pass1_if_accepted": null,
+        "free": true,
+        "cost_per_resolved": null,
+        "api_equivalent_per_resolved": 0.1867,
+        "wall_s": 84.5,
+        "no_usable_runs": [],
+        "unknown_cost": []
+      },
+      "fake-d": {
+        "n_tasks": 4,
+        "runs": 4,
+        "planned_runs": 12,
+        "dropped_runs": 0,
+        "solved": 2,
+        "not_solved": 2,
+        "unread": 0,
+        "unstable": 0,
+        "at_limit": 0,
+        "solved_at_limit": {},
+        "not_counted": 0,
+        "pass1": {
+          "point": 0.5,
+          "lo": 0.15,
+          "hi": 0.85
+        },
+        "pass1_if_accepted": null,
+        "free": false,
+        "cost_per_resolved": null,
+        "api_equivalent_per_resolved": null,
+        "wall_s": 84.5,
+        "no_usable_runs": [],
+        "unknown_cost": [
+          "beta-2"
+        ]
+      }
+    }
+  },
+  "weak_tasks": [
+    "alpha-1",
+    "beta-1"
+  ],
+  "without_weak": {
+    "fake-a": {
+      "n_tasks": 6,
+      "runs": 6,
+      "planned_runs": 18,
+      "dropped_runs": 0,
+      "solved": 5,
+      "not_solved": 0,
+      "unread": 1,
+      "unstable": 0,
+      "at_limit": 1,
+      "solved_at_limit": {
+        "timeout": 1
+      },
+      "not_counted": 0,
+      "pass1": {
+        "point": 0.8333,
+        "lo": 0.4707,
+        "hi": 0.9693
+      },
+      "pass1_if_accepted": {
+        "point": 1.0,
+        "lo": 0.603,
+        "hi": 1.0
+      },
+      "free": false,
+      "cost_per_resolved": {
+        "point": 0.35,
+        "lo": 0.2733,
+        "hi": Infinity
+      },
+      "api_equivalent_per_resolved": null,
+      "wall_s": 88.5,
+      "no_usable_runs": [],
+      "unknown_cost": []
+    },
+    "fake-b": {
+      "n_tasks": 6,
+      "runs": 6,
+      "planned_runs": 18,
+      "dropped_runs": 1,
+      "solved": 0,
+      "not_solved": 6,
+      "unread": 0,
+      "unstable": 1,
+      "at_limit": 0,
+      "solved_at_limit": {},
+      "not_counted": 0,
+      "pass1": {
+        "point": 0.0,
+        "lo": 0.0,
+        "hi": 0.397
+      },
+      "pass1_if_accepted": null,
+      "free": false,
+      "cost_per_resolved": {
+        "point": Infinity,
+        "lo": 0.4987,
+        "hi": Infinity
+      },
+      "api_equivalent_per_resolved": null,
+      "wall_s": 88.5,
+      "no_usable_runs": [],
+      "unknown_cost": []
+    },
+    "fake-c": {
+      "n_tasks": 6,
+      "runs": 6,
+      "planned_runs": 18,
+      "dropped_runs": 0,
+      "solved": 6,
+      "not_solved": 0,
+      "unread": 0,
+      "unstable": 0,
+      "at_limit": 0,
+      "solved_at_limit": {},
+      "not_counted": 1,
+      "pass1": {
+        "point": 1.0,
+        "lo": 0.603,
+        "hi": 1.0
+      },
+      "pass1_if_accepted": null,
+      "free": true,
+      "cost_per_resolved": null,
+      "api_equivalent_per_resolved": 0.14,
+      "wall_s": 89.0,
+      "no_usable_runs": [],
+      "unknown_cost": []
+    },
+    "fake-d": {
+      "n_tasks": 6,
+      "runs": 6,
+      "planned_runs": 18,
+      "dropped_runs": 0,
+      "solved": 4,
+      "not_solved": 2,
+      "unread": 0,
+      "unstable": 0,
+      "at_limit": 1,
+      "solved_at_limit": {},
+      "not_counted": 0,
+      "pass1": {
+        "point": 0.6667,
+        "lo": 0.3421,
+        "hi": 0.8589
+      },
+      "pass1_if_accepted": null,
+      "free": false,
+      "cost_per_resolved": null,
+      "api_equivalent_per_resolved": null,
+      "wall_s": 88.5,
+      "no_usable_runs": [],
+      "unknown_cost": [
+        "beta-2"
+      ]
+    }
+  },
+  "set_aside_tasks": [
+    "beta-2"
+  ],
+  "with_set_aside": {
+    "fake-a": {
+      "n_tasks": 8,
+      "runs": 8,
+      "planned_runs": 24,
+      "dropped_runs": 0,
+      "solved": 7,
+      "not_solved": 0,
+      "unread": 1,
+      "unstable": 0,
+      "at_limit": 1,
+      "solved_at_limit": {
+        "timeout": 1
+      },
+      "not_counted": 0,
+      "pass1": {
+        "point": 0.875,
+        "lo": 0.5426,
+        "hi": 0.9772
+      },
+      "pass1_if_accepted": {
+        "point": 1.0,
+        "lo": 0.6536,
+        "hi": 1.0
+      },
+      "free": false,
+      "cost_per_resolved": {
+        "point": 0.3208,
+        "lo": 0.2675,
+        "hi": 0.7269
+      },
+      "api_equivalent_per_resolved": null,
+      "wall_s": 85.0,
+      "no_usable_runs": [],
+      "unknown_cost": []
+    },
+    "fake-b": {
+      "n_tasks": 8,
+      "runs": 8,
+      "planned_runs": 24,
+      "dropped_runs": 1,
+      "solved": 0,
+      "not_solved": 8,
+      "unread": 0,
+      "unstable": 1,
+      "at_limit": 1,
+      "solved_at_limit": {},
+      "not_counted": 0,
+      "pass1": {
+        "point": 0.0,
+        "lo": 0.0,
+        "hi": 0.3464
+      },
+      "pass1_if_accepted": null,
+      "free": false,
+      "cost_per_resolved": {
+        "point": Infinity,
+        "lo": 0.5613,
+        "hi": Infinity
+      },
+      "api_equivalent_per_resolved": null,
+      "wall_s": 85.0,
+      "no_usable_runs": [],
+      "unknown_cost": []
+    },
+    "fake-c": {
+      "n_tasks": 8,
+      "runs": 8,
+      "planned_runs": 24,
+      "dropped_runs": 0,
+      "solved": 5,
+      "not_solved": 3,
+      "unread": 0,
+      "unstable": 0,
+      "at_limit": 1,
+      "solved_at_limit": {},
+      "not_counted": 1,
+      "pass1": {
+        "point": 0.625,
+        "lo": 0.3402,
+        "hi": 0.8276
+      },
+      "pass1_if_accepted": null,
+      "free": true,
+      "cost_per_resolved": null,
+      "api_equivalent_per_resolved": 0.2333,
+      "wall_s": 85.0,
+      "no_usable_runs": [],
+      "unknown_cost": []
+    },
+    "fake-d": {
+      "n_tasks": 8,
+      "runs": 8,
+      "planned_runs": 24,
+      "dropped_runs": 0,
+      "solved": 4,
+      "not_solved": 4,
+      "unread": 0,
+      "unstable": 0,
+      "at_limit": 2,
+      "solved_at_limit": {},
+      "not_counted": 0,
+      "pass1": {
+        "point": 0.5,
+        "lo": 0.2525,
+        "hi": 0.7475
+      },
+      "pass1_if_accepted": null,
+      "free": false,
+      "cost_per_resolved": null,
+      "api_equivalent_per_resolved": null,
+      "wall_s": 85.0,
+      "no_usable_runs": [],
+      "unknown_cost": [
+        "beta-2"
+      ]
+    }
+  },
+  "planned_passes": 3,
+  "with_dropped": {
+    "fake-a": {
+      "n_tasks": 9,
+      "runs": 9,
+      "planned_runs": 27,
+      "dropped_runs": 0,
+      "solved": 7,
+      "not_solved": 1,
+      "unread": 1,
+      "unstable": 0,
+      "at_limit": 1,
+      "solved_at_limit": {
+        "timeout": 1
+      },
+      "not_counted": 0,
+      "pass1": {
+        "point": 0.8,
+        "lo": 0.4933,
+        "hi": 0.9412
+      },
+      "pass1_if_accepted": {
+        "point": 0.9,
+        "lo": 0.5759,
+        "hi": 0.9819
+      },
+      "free": false,
+      "cost_per_resolved": {
+        "point": 0.3775,
+        "lo": 0.271,
+        "hi": 0.9263
+      },
+      "api_equivalent_per_resolved": null,
+      "wall_s": 88.0,
+      "no_usable_runs": [],
+      "unknown_cost": []
+    },
+    "fake-b": {
+      "n_tasks": 9,
+      "runs": 9,
+      "planned_runs": 27,
+      "dropped_runs": 1,
+      "solved": 0,
+      "not_solved": 9,
+      "unread": 0,
+      "unstable": 1,
+      "at_limit": 1,
+      "solved_at_limit": {},
+      "not_counted": 0,
+      "pass1": {
+        "point": 0.0,
+        "lo": 0.0,
+        "hi": 0.3274
+      },
+      "pass1_if_accepted": null,
+      "free": false,
+      "cost_per_resolved": {
+        "point": Infinity,
+        "lo": 0.6121,
+        "hi": Infinity
+      },
+      "api_equivalent_per_resolved": null,
+      "wall_s": 88.0,
+      "no_usable_runs": [],
+      "unknown_cost": []
+    },
+    "fake-c": {
+      "n_tasks": 9,
+      "runs": 9,
+      "planned_runs": 27,
+      "dropped_runs": 0,
+      "solved": 6,
+      "not_solved": 3,
+      "unread": 0,
+      "unstable": 0,
+      "at_limit": 1,
+      "solved_at_limit": {},
+      "not_counted": 1,
+      "pass1": {
+        "point": 0.675,
+        "lo": 0.3842,
+        "hi": 0.8493
+      },
+      "pass1_if_accepted": null,
+      "free": true,
+      "cost_per_resolved": null,
+      "api_equivalent_per_resolved": 0.21,
+      "wall_s": 88.0,
+      "no_usable_runs": [],
+      "unknown_cost": []
+    },
+    "fake-d": {
+      "n_tasks": 8,
+      "runs": 8,
+      "planned_runs": 27,
+      "dropped_runs": 0,
+      "solved": 4,
+      "not_solved": 4,
+      "unread": 0,
+      "unstable": 0,
+      "at_limit": 2,
+      "solved_at_limit": {},
+      "not_counted": 0,
+      "pass1": {
+        "point": 0.5,
+        "lo": 0.2525,
+        "hi": 0.7475
+      },
+      "pass1_if_accepted": null,
+      "free": false,
+      "cost_per_resolved": null,
+      "api_equivalent_per_resolved": null,
+      "wall_s": 85.0,
+      "no_usable_runs": [
+        "beta-9"
+      ],
+      "unknown_cost": [
+        "beta-2"
+      ]
+    }
+  },
+  "unknown_training": [
+    "made-up-model-b",
+    "made-up-model-c",
+    "made-up-model-d"
+  ],
+  "failure_modes": {
+    "fake-a": {
+      "resolved": 7,
+      "unread": 1,
+      "gate_fail": 0,
+      "timeout": 0,
+      "no_change": 0,
+      "build_break": 0,
+      "regression": 0,
+      "incomplete": 0,
+      "refused": 0,
+      "tests_hung": 0,
+      "out_of_memory": 0,
+      "out_of_budget": 0,
+      "over_limit": 0,
+      "harness_error": 0,
+      "rate_limited": 0
+    },
+    "fake-b": {
+      "resolved": 0,
+      "unread": 0,
+      "gate_fail": 1,
+      "timeout": 1,
+      "no_change": 1,
+      "build_break": 0,
+      "regression": 0,
+      "incomplete": 5,
+      "refused": 0,
+      "tests_hung": 0,
+      "out_of_memory": 0,
+      "out_of_budget": 0,
+      "over_limit": 0,
+      "harness_error": 0,
+      "rate_limited": 0
+    },
+    "fake-c": {
+      "resolved": 6,
+      "unread": 0,
+      "gate_fail": 0,
+      "timeout": 0,
+      "no_change": 0,
+      "build_break": 0,
+      "regression": 0,
+      "incomplete": 1,
+      "refused": 0,
+      "tests_hung": 0,
+      "out_of_memory": 1,
+      "out_of_budget": 0,
+      "over_limit": 0,
+      "harness_error": 1,
+      "rate_limited": 0
+    },
+    "fake-d": {
+      "resolved": 4,
+      "unread": 0,
+      "gate_fail": 0,
+      "timeout": 0,
+      "no_change": 0,
+      "build_break": 0,
+      "regression": 0,
+      "incomplete": 0,
+      "refused": 1,
+      "tests_hung": 1,
+      "out_of_memory": 0,
+      "out_of_budget": 1,
+      "over_limit": 1,
+      "harness_error": 0,
+      "rate_limited": 0
+    }
+  },
+  "process": {
+    "fake-a": {
+      "steps": {
+        "value": 8.0,
+        "measured": 7,
+        "runs": 8
+      },
+      "turns": {
+        "value": 3.0,
+        "measured": 7,
+        "runs": 8
+      },
+      "tool_errors": {
+        "value": 1.0,
+        "measured": 7,
+        "runs": 8
+      },
+      "tool_error_rate": {
+        "value": 0.2,
+        "measured": 7,
+        "runs": 8
+      },
+      "wasted_repeats": {
+        "value": 0.0,
+        "measured": 7,
+        "runs": 8
+      },
+      "wasted_reruns": {
+        "value": 0.0,
+        "measured": 7,
+        "runs": 8
+      },
+      "reverted_edits": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "share_with_ran_tests": {
+        "value": 1.0,
+        "measured": 7,
+        "runs": 8
+      },
+      "time_to_first_edit_s": {
+        "value": 12.5,
+        "measured": 7,
+        "runs": 8
+      },
+      "blocked_egress": {
+        "value": 0.0,
+        "measured": 7,
+        "runs": 8
+      },
+      "share_with_retrieval_attempts": {
+        "value": 0.1429,
+        "measured": 7,
+        "runs": 8
+      }
+    },
+    "fake-b": {
+      "steps": {
+        "value": 6.5,
+        "measured": 8,
+        "runs": 8
+      },
+      "turns": {
+        "value": 3.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "tool_errors": {
+        "value": 1.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "tool_error_rate": {
+        "value": 0.2,
+        "measured": 8,
+        "runs": 8
+      },
+      "wasted_repeats": {
+        "value": 0.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "wasted_reruns": {
+        "value": 0.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "reverted_edits": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "share_with_ran_tests": {
+        "value": 1.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "time_to_first_edit_s": {
+        "value": 12.5,
+        "measured": 8,
+        "runs": 8
+      },
+      "blocked_egress": {
+        "value": 0.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "share_with_retrieval_attempts": {
+        "value": 0.0,
+        "measured": 8,
+        "runs": 8
+      }
+    },
+    "fake-c": {
+      "steps": {
+        "value": 7.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "turns": {
+        "value": 3.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "tool_errors": {
+        "value": 1.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "tool_error_rate": {
+        "value": 0.2,
+        "measured": 8,
+        "runs": 8
+      },
+      "wasted_repeats": {
+        "value": 0.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "wasted_reruns": {
+        "value": 0.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "reverted_edits": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "share_with_ran_tests": {
+        "value": 1.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "time_to_first_edit_s": {
+        "value": 12.5,
+        "measured": 8,
+        "runs": 8
+      },
+      "blocked_egress": {
+        "value": 0.0,
+        "measured": 8,
+        "runs": 8
+      },
+      "share_with_retrieval_attempts": {
+        "value": 0.0,
+        "measured": 8,
+        "runs": 8
+      }
+    },
+    "fake-d": {
+      "steps": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "turns": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "tool_errors": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "tool_error_rate": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "wasted_repeats": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "wasted_reruns": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "reverted_edits": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "share_with_ran_tests": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "time_to_first_edit_s": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "blocked_egress": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      },
+      "share_with_retrieval_attempts": {
+        "value": null,
+        "measured": 0,
+        "runs": 8
+      }
+    }
+  },
+  "grader": {
+    "agreeing": 31,
+    "double_graded": 32,
+    "unstable": 1,
+    "not_tested": 0
+  },
+  "excluded": {
+    "campaigns": [
+      {
+        "id": "made-up-trial",
+        "reason": "not a headline campaign; runs left out: 1, solved: 1"
+      }
+    ],
+    "configs": [],
+    "tasks": [
+      {
+        "id": "alpha-9",
+        "reason": "made-up: its image no longer builds"
+      },
+      {
+        "id": "beta-9",
+        "reason": "flaky_f2p; runs left out: 3, solved: 0"
+      }
+    ],
+    "jobs": [
+      {
+        "id": "alpha-2.fake-b",
+        "reason": "made-up: out of attempts, see https://example.invalid :tada:"
+      }
+    ],
+    "amendments": [
+      {
+        "night": "2026-11-02",
+        "reason": "made-up amendment"
+      }
+    ]
+  },
+  "spot_check": {
+    "made-up-main": null
+  }
+}

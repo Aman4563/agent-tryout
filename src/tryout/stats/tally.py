@@ -11,10 +11,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from statistics import median
 
+from tryout.grade.failure import NOT_GRADED
 from tryout.schema import Grading, RunRecord, Strict
 from tryout.stats.passk import TaskScore
-
-_NOT_THE_AGENTS = ("harness_error", "rate_limited", "auth_failed")
 
 
 @dataclass(frozen=True)
@@ -44,11 +43,11 @@ def _usable(runs: Sequence[GradedRun]) -> list[tuple[RunRecord, Grading]]:
         run, grading = item.run, item.grading
         if grading is not None and grading.run_id != run.run_id:
             raise ValueError(f"the grading of {run.run_id} belongs to {grading.run_id}")
-        if run.exit in _NOT_THE_AGENTS:
+        if run.exit in NOT_GRADED:
             continue
         if grading is None:
             raise ValueError(f"{run.run_id} has no grading")
-        if grading.failure_mode in _NOT_THE_AGENTS:
+        if grading.failure_mode in NOT_GRADED.values():
             continue
         key = (run.campaign, run.task_id, run.config_id, run.sample)
         if key in seen:

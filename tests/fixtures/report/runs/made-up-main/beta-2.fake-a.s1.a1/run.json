@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "run_id": "beta-2.fake-a.s1.a1",
+  "campaign": "made-up-main",
+  "task_id": "beta-2",
+  "config_id": "fake-a",
+  "sample": 1,
+  "attempt": 1,
+  "isolation": "container",
+  "cli_version": "0.0-made-up",
+  "cli_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+  "image_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "model_id_reported": "made-up-model-a",
+  "started_at": "2026-11-03T12:00:00Z",
+  "ended_at": "2026-11-03T12:01:07Z",
+  "wall_s": 81.0,
+  "exit": "ok",
+  "exit_code": 0,
+  "harness_reason": null,
+  "timed_out": false,
+  "usage": {
+    "input_tokens": 100000,
+    "output_tokens": 20000,
+    "cache_read_tokens": 0,
+    "cache_write_tokens": 0,
+    "cost_usd": 0.27,
+    "cost_source": "cli",
+    "model_ids": [
+      "made-up-model-a"
+    ],
+    "duration_ms": 1000,
+    "sources_agree": true
+  },
+  "synthetic": true,
+  "tool_sha": "0000000000000000000000000000000000000000000000000000000000000000"
+}
