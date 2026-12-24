@@ -23,6 +23,7 @@ from tryout.agents.fake import TOKEN_ENV
 from tryout.agents.opencode import ENDPOINT, LIMITS, MODEL
 from tryout.campaign import clock, grading, loop, machine, manifest, run
 from tryout.campaign.setup import Setup
+from tryout.env.recipe import Recipe
 from tryout.queue import db
 from tryout.sandbox import allowance, docker, leftovers
 from tryout.schema import Grading, Manifest, RunRecord
@@ -74,11 +75,26 @@ def _task(root: Path, task_id: str) -> str:
 
 def build(root: Path, *configs: dict[str, Any], frozen: bool = True, **changes: Any) -> None:
     """Write the repository into ``root`` and commit it. ``changes`` go into the campaign."""
-    configs = configs or (SCRIPTED_CONFIG,)
     hashes = {task_id: _task(root, task_id) for task_id in TASKS}
-    document = {"repos": [{"slug": "click", "task_ids": list(TASKS), "task_hashes": hashes}]}
+    changes = {"samples": 2, **changes}
+    configs = configs or (SCRIPTED_CONFIG,)
+    around(root, recipe(), hashes, *configs, name=CAMPAIGN, frozen=frozen, **changes)
+
+
+def around(
+    root: Path,
+    recipe: Recipe,
+    hashes: dict[str, str],
+    *configs: dict[str, Any],
+    name: str,
+    frozen: bool = True,
+    **changes: Any,
+) -> None:
+    """Write what the campaign ``name`` on these tasks needs beside them, and commit it all."""
+    slug, tasks = recipe.slug, list(hashes)
+    document = {"repos": [{"slug": slug, "task_ids": tasks, "task_hashes": hashes}]}
     put(root, "limits.yaml", (REPO / "limits.yaml").read_bytes())
-    put(root, "recipes/click.yaml", yaml.safe_dump(recipe().model_dump(mode="json")))
+    put(root, f"recipes/{slug}.yaml", yaml.safe_dump(recipe.model_dump(mode="json")))
     decisions = json.loads((REPO / "spike" / "decisions.json").read_text())
     decisions["agents"]["opencode"]["mode"] = "container"
     put(root, "spike/decisions.json", json.dumps(decisions))
@@ -87,16 +103,15 @@ def build(root: Path, *configs: dict[str, Any], frozen: bool = True, **changes: 
         put(root, "tasks/frozen.json", json.dumps(document))
     campaign = {
         "schema_version": 1,
-        "id": CAMPAIGN,
+        "id": name,
         "headline": False,
-        "task_ids": list(TASKS),
-        "frozen_hash": store.frozen_hash_of(document, ["click"]),
+        "task_ids": tasks,
+        "frozen_hash": store.frozen_hash_of(document, [slug]),
         "configs": list(configs),
-        "samples": 2,
         "model_pins": {cfg["id"]: cfg["model"] for cfg in configs if cfg["agent"] != "fake"},
         **changes,
     }
-    put(root, f"campaigns/{CAMPAIGN}.yaml", yaml.safe_dump(campaign))
+    put(root, f"campaigns/{name}.yaml", yaml.safe_dump(campaign))
     put(root, ".gitignore", "/runs/\n")
     git(root, "init", "-q", "-b", "main")
     commit_all(root, "made up")

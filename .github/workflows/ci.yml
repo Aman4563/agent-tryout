@@ -50,7 +50,8 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy --strict src
-      - run: uv run pytest
+      # The tests of a whole campaign have a job of their own, below.
+      - run: uv run pytest --ignore-glob "tests/unit/test_campaign_*.py"
       - run: uv run tryout --help
 
   gitleaks:
@@ -81,8 +82,10 @@ jobs:
           echo "${GITLEAKS_SHA256_ARM64}  gitleaks.tar.gz" | sha256sum -c -
           tar -xzf gitleaks.tar.gz gitleaks && sudo install -m 0755 gitleaks /usr/local/bin/gitleaks && rm gitleaks gitleaks.tar.gz
       - run: uv sync --frozen
-      # The relay's tests have a job of their own, below.
-      - run: uv run pytest -m "docker and not network and not live" --ignore tests/docker/test_relay.py
+      # The tests of the relay and of a campaign have jobs of their own, below.
+      - run: >-
+          uv run pytest -m "docker and not network and not live"
+          --ignore tests/docker/test_relay.py --ignore tests/docker/test_campaign.py
 
   relay:
     runs-on: ubuntu-24.04-arm
@@ -100,6 +103,26 @@ jobs:
       - run: uv sync --frozen
       - name: Attack the relay, and run OpenCode through it with a scripted model
         run: uv run pytest -s tests/docker/test_relay.py tests/docker/test_opencode.py -m docker
+
+  campaign:
+    needs: [authors, gitleaks]  # so that no more than six jobs run at once
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.9"
+      - name: Install gitleaks (every run is scanned with it)
+        run: |
+          curl -fsSL -o gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz"
+          echo "${GITLEAKS_SHA256_ARM64}  gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf gitleaks.tar.gz gitleaks && sudo install -m 0755 gitleaks /usr/local/bin/gitleaks && rm gitleaks gitleaks.tar.gz
+      - run: uv sync --frozen
+      - name: Kill the runner in every state, and go on
+        run: uv run pytest --durations 10 tests/unit/test_campaign_*.py
+      - name: Run whole campaigns in containers, with a scripted agent and a scripted model
+        run: uv run pytest -s --durations 10 tests/docker/test_campaign.py -m docker
 
   click-env:
     runs-on: ubuntu-24.04-arm
