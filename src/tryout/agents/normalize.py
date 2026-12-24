@@ -54,7 +54,7 @@ Json = dict[str, Any]
 @dataclass(frozen=True)
 class Log:
     events: list[Event]
-    used: tuple[int, int] | None  # input and output tokens; None: some of the log is missing
+    used: tuple[int, int] | None  # input and output tokens; None: some of them are not told
     models: list[str]
     failed: bool  # the agent's own session ended with an error
 
@@ -177,7 +177,7 @@ class _Reader:
             self._part(part, at)
         if info.get("error"):
             self._error(info.get("sessionID"), info["error"], at, main)
-        reply = self._replies.get(str(info.get("id")))
+        reply = self._replies.get(_text(info.get("id")) or "")
         if reply is not None:
             reply.summary = info.get("summary") is True
             model = _text(info.get("modelID"))
@@ -194,8 +194,8 @@ class _Reader:
 
     def _part(self, part: Json, at: float) -> None:
         """``at`` is when it was printed or its message was made, for a part without a time."""
-        name, message = part.get("id"), part.get("messageID")
-        if not isinstance(name, str) or not isinstance(message, str) or name in self._parts:
+        name, message = _text(part.get("id")), _text(part.get("messageID"))
+        if name is None or message is None or name in self._parts:
             return
         if len(self._parts) >= _MOST_PARTS:
             return
@@ -225,7 +225,7 @@ class _Reader:
         reply.acted.append(start)
 
         raw, asked = (_text(part.get("tool")) or "")[:100], _object(state.get("input"))
-        given: str | None = _asked(raw, asked)
+        given = _text(_asked(raw, asked))
         kind: ToolKind | None = _TOOLS.get(raw, "other")
         unread = raw == _UNREAD
         if unread:
@@ -266,9 +266,9 @@ class _Reader:
             event.model_copy(update={"t": round((at - first) / 1000, 3)})
             for at, event in self._found
         ]
-        counted = [reply.tokens for reply in replies if reply.tokens]
-        used = sum(count[0] for count in counted), sum(count[1] for count in counted)
-        whole = bool(events) and not self._missing
+        counts = [reply.tokens for reply in replies if reply.tokens]
+        used = sum(count[0] for count in counts), sum(count[1] for count in counts)
+        whole = bool(events) and not self._missing and len(counts) == len(replies)
         return Log(events, used if whole else None, self._models, self._failed)
 
 

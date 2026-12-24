@@ -238,6 +238,7 @@ def test_opencode_exports_every_session_whatever_its_output_says(tmp_path: Path)
     native.write_text('{"sessionID": "--help"}\n')
     ((shell, flag, script, cli),) = OpenCodeAdapter(decision(cli="opencode")).export_cmds(native)
     assert (shell, flag, cli) == ("sh", "-c", "/opt/cli/opencode")
+    assert 'db "SELECT id FROM session ORDER BY time_created"' in script, "no session is left out"
     stub = tmp_path / "opencode"
     stub.write_text(
         '#!/bin/sh\n[ "$1" = db ] && printf "id\\nses_main\\n--help\\nses_a b\\n" && exit\n'

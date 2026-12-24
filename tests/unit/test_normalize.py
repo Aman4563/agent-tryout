@@ -6,6 +6,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -66,7 +67,7 @@ class Seen(NamedTuple):
     turns: int | None
     errors: int | None = 0
     exit: str = "ok"
-    agree: bool | None = True  # None: the provider did not count every request
+    agree: bool | None = True  # None: one of the two does not know what every reply took
 
 
 SEEN = {
@@ -94,7 +95,7 @@ SEEN = {
     "errors-that-pass": Seen("read edit bash", 4, agree=None),
     "long-history": Seen("read edit bash", 4),
     "out-of-time": Seen("read", 2, exit="error", agree=None),
-    "subagent-out-of-time": Seen("read task bash", 3, exit="error"),
+    "subagent-out-of-time": Seen("read task bash", 3, errors=None, exit="error", agree=None),
     "held-out-of-time": Seen("read", 1, exit="error"),
     # It was killed before it could take in the third reply.
     "cut-in-a-line": Seen("read bash", 2, exit="error", agree=False),
@@ -173,9 +174,11 @@ def test_a_file_that_was_written_over_is_not_told() -> None:
 
 
 def test_an_attempt_to_use_the_web_is_seen_though_opencode_has_no_such_tool() -> None:
-    found = gate_hits(FilteredDiff(b"", (), ()), events("wrong-calls"), recipe())
-    assert [hit.split(" at ")[0] for hit in found.hits["web_use"]] == ["webfetch", "websearch"]
-    assert not gate_hits(FilteredDiff(b"", (), ()), events("every-tool"), recipe()).hits
+    hits = gate_hits(FilteredDiff(""), events("wrong-calls"), recipe()).hits
+    assert {(hit.gate, hit.evidence.split(" at ")[0]) for hit in hits} == {
+        ("web_use", "webfetch"), ("web_use", "websearch")
+    }  # fmt: skip
+    assert not gate_hits(FilteredDiff(""), events("every-tool"), recipe()).hits
 
 
 def test_a_summary_of_the_history_is_no_turn_of_the_agent() -> None:
@@ -248,6 +251,20 @@ def test_an_error_that_the_agent_wrote_into_its_log_gives_no_other_try(tmp_path:
     assert ADAPTER.classify_exit(RawArtifacts.of(folder), 1) == ExitClass("error", None)
 
 
+def test_an_error_of_the_session_counts_and_one_of_a_subagent_does_not(tmp_path: Path) -> None:
+    """A subagent that fails is a result for the agent, which goes on."""
+    folder = shutil.copytree(FIXTURES / "every-tool", tmp_path / "run")
+    main, child = sessions(raw("every-tool"))
+    assert "parentID" not in main["info"] and "parentID" in child["info"]
+    error = {"name": "APIError", "data": {"message": "It broke."}}
+    for broken, kind in ((child, "ok"), (main, "error")):
+        broken["messages"][-1]["info"]["error"] = error
+        (folder / "exports" / "0.out").write_text(json.dumps(main) + "\n" + json.dumps(child))
+        whole = RawArtifacts.of(folder)
+        assert ADAPTER.classify_exit(whole, 0).kind == kind
+        assert "APIError: It broke." in [event.output for event in ADAPTER.normalize(whole)]
+
+
 def test_without_the_relays_log_nothing_is_a_refusal(tmp_path: Path) -> None:
     folder = shutil.copytree(FIXTURES / "allowance", tmp_path / "run")
     (folder / "relay.jsonl").unlink()
@@ -272,7 +289,7 @@ def test_a_refusal_without_a_time_names_none(tmp_path: Path) -> None:
     whole = with_relay_log(tmp_path, "no-room", "no-room")
     assert whole.relay is not None
     log = whole.relay.read_text()
-    whole.relay.write_text(log.replace('"retry_after_s": 3600', '"retry_after_s": null'))
+    whole.relay.write_text(log.replace('"retry_after_s":3600', '"retry_after_s":null'))
     assert log != whole.relay.read_text()
     assert ADAPTER.classify_exit(whole, 1) == ExitClass("rate_limited", None)
 
@@ -311,6 +328,17 @@ def test_without_the_relays_log_opencodes_own_sum_stands_alone() -> None:
     assert (usage.sources_agree, usage.cache_read_tokens) == (None, None)
 
 
+def test_cached_tokens_and_reasoning_are_part_of_the_sum(tmp_path: Path) -> None:
+    """OpenCode takes them out of its counts of what went in and what came out."""
+    native = tmp_path / "native"
+    tokens = {"input": 10, "output": 5, "reasoning": 3, "cache": {"read": 100, "write": 7}}
+    part = {"id": "p", "messageID": "m", "type": "step-finish", "tokens": tokens}
+    native.write_text(json.dumps({"type": "step_finish", "timestamp": 1.8e12, "part": part}))
+    usage = ADAPTER.usage(only(native))
+    assert (usage.input_tokens, usage.output_tokens) == (117, 8)
+    assert [event.tokens for event in read_log(only(native)).events] == [8]
+
+
 @pytest.mark.parametrize(("factor", "agree"), [(1.009, True), (1.011, False), (0.98, False)])
 def test_sources_agree_within_one_percent(tmp_path: Path, factor: float, agree: bool) -> None:
     folder = shutil.copytree(FIXTURES / "cut-by-budget", tmp_path / "run")
@@ -342,15 +370,17 @@ def only(native: Path) -> RawArtifacts:
     return RawArtifacts(native, native, None, {})
 
 
+def sessions(whole: RawArtifacts) -> list[Any]:
+    text = whole.exports["0"].read_text()
+    return [json.loads(part) for part in re.split(r"(?m)(?<=^}\n)", text) if part.strip()]
+
+
 def damaged(name: str, change: Callable[[Any], Any], folder: Path) -> RawArtifacts:
     whole = raw(name)
     lines = [json.dumps(change(json.loads(line))) for line in whole.native.read_text().splitlines()]
     (folder / "native.ndjson").write_text("\n".join(lines))
-    text, at, sessions = whole.exports["0"].read_text(), 0, []
-    while (at := text.find("{", at)) >= 0:
-        session, at = json.JSONDecoder().raw_decode(text, at)
-        sessions.append(json.dumps(change(session)))
-    (folder / "0.out").write_text("\n".join(sessions))
+    exported = "\n".join(json.dumps(change(session)) for session in sessions(whole))
+    (folder / "0.out").write_text(exported)
     return RawArtifacts(folder / "native.ndjson", folder / "err", None, {"0": folder / "0.out"})
 
 
@@ -419,6 +449,19 @@ def test_deep_arguments_do_not_end_the_reading(tmp_path: Path) -> None:
             break
         native.write_bytes(written + b"\n" + line(2))
         assert any(event.call_id == "p2" for event in read_log(only(native)).events), depth
+
+
+def test_half_a_character_does_not_end_the_reading(tmp_path: Path) -> None:
+    """JSON can spell one, and UTF-8 has no form for it."""
+    native = tmp_path / "native"
+    half = "\ud800"
+    asked = [{"command": half}, {"command": "ls", half: half}, {"filePath": half, "content": half}]
+    lines = [line(n, input=given, output=half) for n, given in enumerate(asked)]
+    lines.append(line(9).replace(b'"p9"', b'"\\ud800"').replace(b'"bash"', b'"\\ud800"'))
+    native.write_bytes(b"\n".join(lines))
+    told = read_log(only(native)).events
+    assert len(told) == 3 * len(lines)
+    assert all(Event.model_validate_json(event.model_dump_json()) == event for event in told)
 
 
 def test_a_flood_of_entries_is_only_read_so_far(tmp_path: Path) -> None:
