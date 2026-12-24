@@ -2,14 +2,14 @@
 
 > **Made-up data. No agent was run.** These pages show what a report looks like, not a result.
 
-> **Not final.** 1 run waits for a person to read the change; 32 of 96 planned runs are in, as each task is to be run 3 times.
+> **Not final.** 1 run waits for a person to read the change; 32 of 96 planned runs are in, 1 dropped, as each task is to be run 3 times.
 
 pass@1 is how often one run solves a task: each task's share of solved runs, averaged over 8 tasks, with every repository weighing the same. In brackets is the 95% interval: with this few tasks, the rate on others like them could be anywhere in it.
 
 | Config | pass@1 [95%] | If waiting runs were accepted | With the dropped tasks' runs | Runs done | Agent | Model | CLI | Run dates |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | fake-a | 88% [54–98] | 100% [65–100] | 80% [49–94] | 8 of 24 planned | fake | `made-up-model-a` | `0.0-made-up` | 2026-11-01 to 2026-11-03 |
-| fake-b | 0% [0–35] | 0% [0–35] | 0% [0–33] | 8 of 24 planned | fake | `made-up-model-b` | `0.0-made-up` | 2026-11-01 to 2026-11-03 |
+| fake-b | 0% [0–35] | 0% [0–35] | 0% [0–33] | 8 of 24 planned, 1 dropped | fake | `made-up-model-b` | `0.0-made-up` | 2026-11-01 to 2026-11-03 |
 | fake-c | 75% [43–89] | 75% [43–89] | 68% [38–85] | 8 of 24 planned | fake | `made-up-model-c` | `0.0-made-up` | 2026-11-01 to 2026-11-03 |
 | fake-d | 50% [25–75] | 50% [25–75] | 50% [25–75] | 8 of 24 planned | fake | `made-up-model-d` | `0.0-made-up` | 2026-11-01 to 2026-11-03 |
 
@@ -31,7 +31,7 @@ A difference is stated only if its interval leaves zero out and an exact sign-fl
 | Config | pass@1 [95%] | Tasks | Runs | Runs solved | Runs not solved | Runs waiting for a person | Unstable runs | Cost per solved run [95%] | Median time | Agent | Model | CLI | Effort | Run dates |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | fake-a | 88% [54–98] | 8 of 8 | 8 of 24 planned | 7 | 0 | 1 | 0 | $0.32 [$0.27–$0.73] | 85 s | fake | `made-up-model-a` | `0.0-made-up` | default | 2026-11-01 to 2026-11-03 |
-| fake-b | 0% [0–35] | 8 of 8 | 8 of 24 planned | 0 | 8 | 0 | 1 | ∞ [$0.56–∞] | 85 s | fake | `made-up-model-b` | `0.0-made-up` | default | 2026-11-01 to 2026-11-03 |
+| fake-b | 0% [0–35] | 8 of 8 | 8 of 24 planned, 1 dropped | 0 | 8 | 0 | 1 | ∞ [$0.56–∞] | 85 s | fake | `made-up-model-b` | `0.0-made-up` | default | 2026-11-01 to 2026-11-03 |
 | fake-c | 75% [43–89] | 8 of 8 | 8 of 24 planned | 6 | 2 | 0 | 0 | $0 (free model); API-equivalent $0.19 | 85 s | fake | `made-up-model-c` | `0.0-made-up` | default | 2026-11-01 to 2026-11-03 |
 | fake-d | 50% [25–75] | 8 of 8 | 8 of 24 planned | 4 | 4 | 0 | 0 | n/a | 85 s | fake | `made-up-model-d` | `0.0-made-up` | default | 2026-11-01 to 2026-11-03 |
 
@@ -44,7 +44,7 @@ A difference is stated only if its interval leaves zero out and an exact sign-fl
 | Config | pass@1 [95%] | Tasks | Runs | Runs solved | Runs not solved | Runs waiting for a person | Unstable runs | Cost per solved run [95%] | Median time | Agent | Model | CLI | Effort | Run dates |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | fake-a | 100% [51–100] | 4 of 4 | 4 of 12 planned | 4 | 0 | 0 | 0 | $0.28 [$0.27–$0.54] | 86 s | fake | `made-up-model-a` | `0.0-made-up` | default | 2026-11-01 to 2026-11-03 |
-| fake-b | 0% [0–49] | 4 of 4 | 4 of 12 planned | 0 | 4 | 0 | 0 | ∞ [$0.56–∞] | 86 s | fake | `made-up-model-b` | `0.0-made-up` | default | 2026-11-01 to 2026-11-03 |
+| fake-b | 0% [0–49] | 4 of 4 | 4 of 12 planned, 1 dropped | 0 | 4 | 0 | 0 | ∞ [$0.56–∞] | 86 s | fake | `made-up-model-b` | `0.0-made-up` | default | 2026-11-01 to 2026-11-03 |
 | fake-c | 75% [30–95] | 4 of 4 | 4 of 12 planned | 3 | 1 | 0 | 0 | $0 (free model); API-equivalent $0.19 | 86 s | fake | `made-up-model-c` | `0.0-made-up` | default | 2026-11-01 to 2026-11-03 |
 | fake-d | 50% [15–85] | 4 of 4 | 4 of 12 planned | 2 | 2 | 0 | 0 | $0.55 [$0.28–∞] | 86 s | fake | `made-up-model-d` | `0.0-made-up` | default | 2026-11-01 to 2026-11-03 |
 

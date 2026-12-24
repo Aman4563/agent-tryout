@@ -867,3 +867,24 @@ def test_a_log_that_was_not_read_to_its_end_is_said_to_be_one(repo: Path) -> Non
     page = (repo / "report" / MAIN / f"{RUN_A}.md").read_text()
     assert "| agent log read to its end | no |" in page
     assert "this list may be incomplete" in page
+
+
+def test_a_dropped_job_does_not_leave_the_report_unfinished_for_ever(repo: Path) -> None:
+    """With one pass planned, and every run in or dropped, nothing is still to come."""
+    campaign = repo / "campaigns" / "made-up-main.yaml"
+    campaign.write_text(campaign.read_text().replace("samples: 3", "samples: 1"))
+    (repo / MAIN / "alpha-2.fake-b.s1.a1" / "grading.json").unlink()
+    edit_json(
+        repo / MAIN / "alpha-2.fake-b.s1.a1" / "run.json", lambda d: d.update(exit="harness_error")
+    )
+    reading = repo / MAIN / "beta-4.fake-a.s1.a1" / "grading.json"
+    edit_json(reading, lambda data: data.update(NOT_SOLVED, review=[]))
+    data = build(repo)
+    assert data.groups["pooled"]["fake-b"].dropped_runs == 1
+    top = first_screen(repo)
+    assert "Not final" not in top
+    assert "31 of 32 planned runs are in, 1 dropped" in top
+    assert "| 7 of 8 planned, 1 dropped |" in top
+    (repo / "campaigns" / "made-up-main" / "drops.jsonl").unlink()
+    build(repo)
+    assert "**Not final.** 31 of 32 planned runs are in." in first_screen(repo)

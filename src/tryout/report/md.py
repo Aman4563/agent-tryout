@@ -169,6 +169,11 @@ def _fact(value: object) -> str:
     return esc(str(value))
 
 
+def _done(row: Row) -> str:
+    dropped = f", {row.dropped_runs} dropped" if row.dropped_runs else ""
+    return f"{row.runs} of {row.planned_runs} planned{dropped}"
+
+
 def _dates(data: ReportData, config_id: str) -> str:
     label = data.labels[config_id]
     if label.first_run_date is None:
@@ -204,7 +209,7 @@ def leaderboard(data: ReportData, rows: dict[str, Row]) -> str:
                 config_id,
                 pass_rate(row),
                 f"{row.n_tasks} of {row.n_tasks + len(row.no_usable_runs)}",
-                f"{row.runs} of {row.planned_runs} planned",
+                _done(row),
                 str(row.solved),
                 str(row.not_solved),
                 str(row.unread),
@@ -248,10 +253,11 @@ def _notes(rows: dict[str, Row], costs: bool = True) -> str:
 
 
 def _not_final(data: ReportData) -> str:
+    """Can a number still change: does a run wait for a person, or is one still to come?"""
     rows = data.groups["pooled"].values()
     waiting = any(row.unread for row in rows)
-    unfinished = any(row.runs < row.planned_runs for row in rows)
-    return " (not final)" if waiting or unfinished else ""
+    to_come = any(row.runs + row.dropped_runs < row.planned_runs for row in rows)
+    return " (not final)" if waiting or to_come else ""
 
 
 def _headline(data: ReportData) -> str:
@@ -260,19 +266,22 @@ def _headline(data: ReportData) -> str:
     waiting = sum(row.unread for row in rows.values())
     runs = sum(row.runs for row in rows.values())
     planned = sum(row.planned_runs for row in rows.values())
+    dropped = sum(row.dropped_runs for row in rows.values())
+    said = []
+    if waiting:
+        verb = "run waits" if waiting == 1 else "runs wait"
+        said.append(f"{waiting} {verb} for a person to read the change")
+    if runs < planned:
+        times = f", as each task is to be run {data.planned_passes} times"
+        said.append(
+            f"{runs} of {planned} planned runs are in"
+            + (f", {dropped} dropped" if dropped else "")
+            + (times if data.planned_passes > 1 else "")
+        )
     text = ""
-    if _not_final(data):
-        said = []
-        if waiting:
-            verb = "run waits" if waiting == 1 else "runs wait"
-            said.append(f"{waiting} {verb} for a person to read the change")
-        if runs < planned:
-            times = f", as each task is to be run {data.planned_passes} times"
-            said.append(
-                f"{runs} of {planned} planned runs are in"
-                + (times if data.planned_passes > 1 else "")
-            )
-        text += f"> **Not final.** {'; '.join(said)}.\n\n"
+    if said:
+        start = "> **Not final.** " if _not_final(data) else "> "
+        text += f"{start}{'; '.join(said)}.\n\n"
     text += _reading_aid(data)
 
     head = ["Config", "pass@1 [95%]"]
@@ -290,7 +299,7 @@ def _headline(data: ReportData) -> str:
         if data.with_dropped:
             cells.append(pass_rate(data.with_dropped[config_id]))
         cells += [
-            f"{row.runs} of {row.planned_runs} planned",
+            _done(row),
             label.agent,
             code(label.model_id),
             code(label.cli_version),

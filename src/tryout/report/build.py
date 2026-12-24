@@ -238,6 +238,12 @@ def _row(
         for c in counted
         if any(cfg.id == config_id for cfg in c.configs)
     )
+    dropped = {
+        d["job_id"]
+        for c in counted
+        for d in _jsonl(config.REPO_ROOT / "campaigns" / c.id / "drops.jsonl")
+        if d["config_id"] == config_id and d["task_id"] in tasks
+    }
     by_task = {t: [i for i in items if i.run.task_id == t] for t in tasks}
     every = {t: task_score(t, _slug(source, t), [i.graded for i in by_task[t]]) for t in tasks}
     scores = {t: s for t, s in every.items() if s.n}
@@ -280,6 +286,7 @@ def _row(
         n_tasks=len(scores),
         runs=counts.runs,
         planned_runs=planned,
+        dropped_runs=len(dropped),
         solved=counts.solved,
         not_solved=counts.not_solved,
         unread=counts.unread,

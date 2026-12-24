@@ -47,7 +47,8 @@ class Row(_Model):
 
     n_tasks: int  # tasks with a usable run
     runs: int
-    planned_runs: int  # on these tasks, in all passes; the rest is to come or was dropped
+    planned_runs: int  # on these tasks, in all passes
+    dropped_runs: int  # of those, given up after too many faults: they will not come
     solved: int
     not_solved: int
     unread: int  # pass the tests and wait for a person: not solved, and not "not solved"
