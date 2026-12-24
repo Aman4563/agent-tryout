@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import ipaddress
 import json
 import os
@@ -25,7 +24,6 @@ import re
 import signal
 import socket
 import sys
-import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -460,19 +458,8 @@ def egress_image() -> str:
     """Build (or reuse) ``tryout/egress:<sha12 of egress.py + Dockerfile>``."""
     from tryout.sandbox import docker
 
-    script = Path(__file__).resolve()
     dockerfile = _source_root() / "docker" / "egress.Dockerfile"
-    digest = hashlib.sha256(script.read_bytes() + b"\0" + dockerfile.read_bytes()).hexdigest()
-    tag = f"tryout/egress:{digest[:12]}"
-    if docker.run(["image", "inspect", tag], check=False).returncode == 0:
-        return tag
-    with tempfile.TemporaryDirectory() as context:
-        (Path(context) / "egress.py").write_bytes(script.read_bytes())
-        docker.run(
-            ["build", "-q", "-t", tag, "-f", str(dockerfile), context],
-            timeout=20 * 60,
-        )
-    return tag
+    return docker.script_image("tryout/egress", Path(__file__).resolve(), dockerfile)
 
 
 if __name__ == "__main__":

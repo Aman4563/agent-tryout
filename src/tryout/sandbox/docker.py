@@ -132,3 +132,19 @@ def build(
             timeout=timeout if timeout is not None else config.BUILD_TIMEOUT_S,
         )
     return tag
+
+
+def script_image(name: str, script: Path, dockerfile: Path) -> str:
+    """Build (or reuse) ``<name>:<sha12 of the script and the Dockerfile>``. The build sees the
+    script and nothing else."""
+    digest = hashlib.sha256(script.read_bytes() + b"\0" + dockerfile.read_bytes()).hexdigest()
+    tag = f"{name}:{digest[:12]}"
+    if image_exists(tag):
+        return tag
+    with tempfile.TemporaryDirectory() as context:
+        (Path(context) / script.name).write_bytes(script.read_bytes())
+        run(
+            ["build", "-q", "-t", tag, "-f", str(dockerfile), context],
+            timeout=config.BUILD_TIMEOUT_S,
+        )
+    return tag
