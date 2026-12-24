@@ -64,6 +64,9 @@ class FakeAdapter:
     def cli_path(self) -> Path:
         return FAKE_DIR
 
+    def mounts(self) -> dict[str, Path]:
+        return {}
+
     def argv(self, cfg: AgentConfig, prompt: str) -> list[str]:
         return ["python3", f"{self.cli_mount}/fake_agent.py", "--mode", cfg.model]
 

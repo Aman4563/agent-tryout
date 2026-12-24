@@ -118,6 +118,14 @@ def test_both_containers_start_with_ipv6_disabled(monkeypatch: pytest.MonkeyPatc
         assert argv.index("--sysctl") < image, "a docker option, not a container argument"
 
 
+def test_other_files_are_mounted_read_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls = Calls(monkeypatch)
+    replace(_box(), mounts={"/usr/local/bin/rg": tmp_path / "rg"}).start()
+    _, agent, _ = calls.one("run", "agent-unit-1")
+    assert f"{(tmp_path / 'rg').resolve()}:/usr/local/bin/rg:ro" in agent
+    assert agent.index("-w") > agent.index("-v")
+
+
 # --- The relay ---
 
 

@@ -18,7 +18,7 @@ from tryout.agents.claude_code import ClaudeCodeAdapter
 from tryout.agents.fake import FakeAdapter
 from tryout.agents.grok import GrokAdapter
 from tryout.agents.opencode import OpenCodeAdapter
-from tryout.schema import AgentConfig
+from tryout.schema import AgentConfig, TokenLimits
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -117,43 +117,90 @@ def test_grok_argv() -> None:
 
 def test_opencode_argv() -> None:
     adapter = OpenCodeAdapter(decision(cli="opencode"))
-    assert adapter.prompt_via == "arg"
-    model = "opencode/deepseek-v4.1-flash-free"
-    assert adapter.argv(cfg("opencode", model), "fix it") == [
+    assert adapter.prompt_via == "stdin"
+    assert adapter.argv(cfg("opencode", "@cf/maker/model"), "fix it") == [
         "/opt/cli/opencode",
         "run",
         "--format",
         "json",
         "-m",
-        model,
+        "relay/@cf/maker/model",
         "--auto",
         "--dir",
         "/workspace",
-        "fix it",
     ]
 
 
-def test_extra_args_from_decision_and_config_come_before_prompt() -> None:
+def test_extra_args_come_from_decision_and_config() -> None:
     adapter = OpenCodeAdapter(decision(cli="opencode", extra_args=["--pure"]))
     argv = adapter.argv(cfg("opencode", "m", extra_args=["--x"]), "the prompt")
-    assert argv[-3:] == ["--pure", "--x", "the prompt"]
+    assert argv[-2:] == ["--pure", "--x"] and "the prompt" not in argv
     claude = ClaudeCodeAdapter(decision(cli="claude_code", extra_args=["--debug-to-stderr"]))
     argv = claude.argv(cfg("claude_code", "sonnet", "high", max_budget_usd=2.5), "p")
     assert argv[-3:] == ["--max-budget-usd", "2.5", "--debug-to-stderr"]
     assert "p" not in argv
 
 
-def test_opencode_config_denies_web_tools() -> None:
-    adapter = OpenCodeAdapter(decision(cli="opencode", deny_tools=["webfetch", "websearch"]))
-    files = adapter.home_files(cfg("opencode", "m"))
-    config = json.loads(files[".config/opencode/opencode.json"])
-    assert config["permission"] == {"webfetch": "deny", "websearch": "deny"}
-    assert config["autoupdate"] is False
-    bare = OpenCodeAdapter(decision(cli="opencode", deny_tools=[]))
-    bare_config = json.loads(
-        bare.home_files(cfg("opencode", "m"))[".config/opencode/opencode.json"]
-    )
-    assert bare_config["permission"] == {"webfetch": "deny"}
+def opencode_files(**overrides: Any) -> dict[str, bytes]:
+    limits = TokenLimits(budget_input=9, budget_output=8, context=7, output=6)
+    config = cfg("opencode", "@cf/maker/model", limits=limits, endpoint="A service")
+    decided = decision(cli="opencode", version="1.2.3", **overrides)
+    return OpenCodeAdapter(decided).home_files(config)
+
+
+def test_opencode_reaches_its_model_through_the_relay_and_holds_no_key() -> None:
+    settings = json.loads(opencode_files()[".config/opencode/opencode.json"])
+    assert settings["enabled_providers"] == ["relay"] == list(settings["provider"])
+    provider = settings["provider"]["relay"]
+    assert provider["options"] == {"baseURL": "http://relay:8080/v1", "headerTimeout": False}
+    assert list(provider["models"]) == ["@cf/maker/model"]
+    model = provider["models"]["@cf/maker/model"]
+    assert model["limit"] == {"context": 7, "output": 6}, "the model's sizes, not the budget"
+
+
+@pytest.mark.parametrize("listed", [[], ["webfetch"], ["codesearch"]])
+def test_opencode_settings_switch_off_the_web_and_all_that_calls_home(listed: list[str]) -> None:
+    settings = json.loads(opencode_files(deny_tools=listed)[".config/opencode/opencode.json"])
+    denied = dict.fromkeys([*listed, "webfetch", "websearch"], "deny")
+    assert settings["permission"] == denied
+    assert (settings["share"], settings["autoupdate"]) == ("disabled", False)
+    assert settings["agent"] == {"title": {"disable": True}}
+
+
+def test_opencode_finds_its_plugin_package_installed() -> None:
+    """Otherwise it would run an installation in the background."""
+    files = opencode_files()
+    assert files[".config/opencode/node_modules/.keep"] == b""
+    assert json.loads(files[".config/opencode/package.json"]) == {}
+    lock = json.loads(files[".config/opencode/package-lock.json"])
+    assert lock["packages"][""]["dependencies"] == {"@opencode-ai/plugin": "1.2.3"}
+
+
+def test_opencode_needs_the_limits_of_its_model() -> None:
+    with pytest.raises(ValueError, match="limits"):
+        OpenCodeAdapter(decision(cli="opencode")).home_files(cfg("opencode", "m"))
+
+
+def test_opencode_brings_its_search_program(monkeypatch: pytest.MonkeyPatch) -> None:
+    from tryout.agents import pins
+
+    monkeypatch.setattr(pins, "fetch", lambda name: Path("/pinned") / name)
+    adapter = OpenCodeAdapter(decision(cli="opencode"))
+    assert adapter.mounts() == {"/usr/local/bin/rg": Path("/pinned/ripgrep")}
+    assert GrokAdapter(decision()).mounts() == FakeAdapter().mounts() == {}
+
+
+def test_the_agents_of_this_release() -> None:
+    """The others need a paid subscription."""
+    decisions = load_decisions(ROOT / "spike" / "decisions.json")
+    for name in ("claude_code", "grok"):
+        assert decisions[name].mode == "excluded" and "subscription" in decisions[name].reason
+    agent = decisions["opencode"]
+    assert agent.terms == "clear" and agent.auth.kind == "none"
+    assert agent.allow_hosts == [], "its container needs no way out"
+    for switch in ("DISABLE_AUTOUPDATE", "DISABLE_MODELS_FETCH", "DISABLE_LSP_DOWNLOAD",
+                   "DISABLE_DEFAULT_PLUGINS", "DISABLE_PROJECT_CONFIG", "PURE"):  # fmt: skip
+        assert agent.env[f"OPENCODE_{switch}"] == "1"
 
 
 def test_fake_adapter() -> None:
@@ -351,6 +398,8 @@ def test_decision_versions_match_pins() -> None:
 
     table = pins.load_pins()
     decisions = load_decisions(ROOT / "spike" / "decisions.json")
-    assert {name: d.version for name, d in decisions.items()} == {
-        name: str(pin["version"]) for name, pin in table.items()
-    }
+    assert set(table) - set(decisions) == {"ripgrep"}, "which is a part of OpenCode's set-up"
+    for name, d in decisions.items():
+        assert d.version == str(table[name]["version"])
+        for key in ("url", "sha256", "filename"):
+            assert getattr(d.artifact, key) == table[name].get(key, "")

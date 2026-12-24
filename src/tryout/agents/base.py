@@ -127,6 +127,7 @@ class AgentAdapter(Protocol):
 
     def decision(self) -> AgentDecision: ...
     def cli_path(self) -> Path: ...
+    def mounts(self) -> dict[str, Path]: ...  # more read-only files, by their place there
     def argv(self, cfg: AgentConfig, prompt: str) -> list[str]: ...
     def home_files(self, cfg: AgentConfig) -> dict[str, bytes]: ...
     def export_cmds(self, native: Path) -> list[list[str]]: ...
@@ -164,6 +165,9 @@ class AdapterBase:
         from tryout.agents import pins
 
         return pins.fetch(self.name)
+
+    def mounts(self) -> dict[str, Path]:
+        return {}
 
     def extras(self, cfg: AgentConfig) -> list[str]:
         return [*self.decision().extra_args, *cfg.extra_args]

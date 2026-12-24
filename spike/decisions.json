@@ -8,7 +8,7 @@
         "sha256": "",
         "filename": ""
       },
-      "mode": "untested",
+      "mode": "excluded",
       "launch": "headless",
       "egress": "connect",
       "auth": {
@@ -31,7 +31,7 @@
       "session_paths": [],
       "terms": "unchecked",
       "terms_notes": "",
-      "reason": ""
+      "reason": "It needs a paid subscription, and this release uses nothing that is paid for."
     },
     "grok": {
       "cli": "grok",
@@ -41,7 +41,7 @@
         "sha256": "",
         "filename": ""
       },
-      "mode": "untested",
+      "mode": "excluded",
       "launch": "headless",
       "egress": "connect",
       "auth": {
@@ -61,15 +61,15 @@
       "session_paths": [],
       "terms": "unchecked",
       "terms_notes": "",
-      "reason": ""
+      "reason": "It needs a paid subscription, and this release uses nothing that is paid for."
     },
     "opencode": {
       "cli": "opencode",
       "version": "1.19.6",
       "artifact": {
-        "url": "",
-        "sha256": "",
-        "filename": ""
+        "url": "https://github.com/anomalyco/opencode/releases/download/v1.19.6/opencode-linux-arm64.tar.gz",
+        "sha256": "5b68c1f4c5e75b4134e664cc8f36d634d64208d4fcfe5bcf3b48bab699c2dbac",
+        "filename": "opencode"
       },
       "mode": "untested",
       "launch": "headless",
@@ -85,14 +85,22 @@
       },
       "allow_hosts": [],
       "noise_hosts": [],
-      "env": {},
+      "env": {
+        "OPENCODE_PURE": "1",
+        "OPENCODE_DISABLE_AUTOUPDATE": "1",
+        "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
+        "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
+        "OPENCODE_DISABLE_MODELS_FETCH": "1",
+        "OPENCODE_DISABLE_PROJECT_CONFIG": "1"
+      },
       "deny_tools": [
-        "webfetch"
+        "webfetch",
+        "websearch"
       ],
       "extra_args": [],
       "session_paths": [],
-      "terms": "unchecked",
-      "terms_notes": "",
+      "terms": "clear",
+      "terms_notes": "docs/terms.md",
       "reason": ""
     }
   },

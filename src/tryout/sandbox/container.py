@@ -140,6 +140,7 @@ class AgentSandbox:
     egress: Literal["connect", "sni"]
     env: dict[str, str]
     secret_env: dict[str, str]
+    mounts: dict[str, Path] = field(default_factory=dict)  # more read-only files, by their place
     relay: RelaySetup | None = None  # None: the agent reaches its model through the proxy
     # True once a cleanup could not confirm that every agent process was stopped.
     leftovers: bool = field(default=False, init=False)
@@ -220,6 +221,8 @@ class AgentSandbox:
         mounts = ["-v", f"{self.volume}:{WORKSPACE}"]
         if self.cli_path is not None:
             mounts += ["-v", f"{self.cli_path.resolve()}:{self.cli_mount}:ro"]
+        for place, file in self.mounts.items():
+            mounts += ["-v", f"{file.resolve()}:{place}:ro"]
         docker.run(
             [
                 "run",
