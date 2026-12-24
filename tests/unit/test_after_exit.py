@@ -9,6 +9,7 @@ import os
 import subprocess
 import tarfile
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -753,3 +754,11 @@ def test_ctrl_c_once_the_agent_has_started_keeps_the_booking(
     with pytest.raises(KeyboardInterrupt):
         _run_relayed()
     assert _left() == 10_000 - 4_999
+
+
+def test_a_run_outside_the_main_thread_still_cleans_up(engine: FakeDocker) -> None:
+    """Signals can only be set in the main thread, where a campaign's runs may not be."""
+    with ThreadPoolExecutor(1) as pool:
+        meta = pool.submit(_run).result()[1]
+    assert meta["void_reason"] is None
+    assert ["rm", "-f"] in [args[:2] for args in engine.calls]

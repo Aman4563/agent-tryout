@@ -928,8 +928,9 @@ class Relay:
         else:
             # An error instead of a reply: the request may have been read, but nothing was said.
             unanswered = entry.upstream_status not in (0, 200)
-            # A reply that ran on past its limit has used more than that: four bytes a token.
-            output = max(most_output, reply.written // 4)
+            # A reply that ran on past its limit shows that the limit was not kept. Then the most
+            # it could have used of what came is a token for each byte.
+            output = reply.written if reply.too_long else most_output
             entry.input_tokens, entry.output_tokens = most_input, 0 if unanswered else output
         self.meter.charge(request, entry.input_tokens, entry.output_tokens, counted=counted)
 
@@ -1029,9 +1030,9 @@ class Relay:
 
     def _holds_a_secret(self, line: bytes, value: Any) -> bool:
         """Whether a line of a reply holds the key or the account ID. It is also looked at as
-        what it says, in which no character is written in another way. A secret in pieces over
-        several lines is not found; the model never sees one, so only the provider could send
-        it, and that would be in one piece."""
+        what it says, in which no character is written in another way. Other ways of writing it
+        pass: in base32, backwards, or in pieces over several lines. That is accepted: the model
+        is never shown the key, so only the provider could send it, and it has the key already."""
         said = json.dumps(value, ensure_ascii=False).encode("utf-8", "replace")
         seen = b"\n".join((line, line.lower(), said, said.lower()))
         return any(form in seen for form in self._secrets)

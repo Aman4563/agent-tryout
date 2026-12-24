@@ -1390,7 +1390,7 @@ def test_a_reply_clearly_longer_than_asked_is_broken_off_and_paid_for(name: str)
     got = sum(relay._text_bytes(c["delta"]) for o in objects(body) for c in o["choices"])
     assert b"[DONE]" not in body and got <= 16 * 100 + 4096, "no more than that is passed on"
     # What had come by then was more than asked for, so it is charged as that.
-    assert 4 * entry.output_tokens > 16 * 100, "not only the 100 that were asked for"
+    assert entry.output_tokens > 16 * 100 + 4096, "a token for each byte that came"
     assert world.relay.meter.output_left == SETTINGS.budget_output - entry.output_tokens
 
 

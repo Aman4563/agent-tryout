@@ -27,6 +27,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
 from collections.abc import Iterator, Sequence
@@ -941,7 +942,11 @@ def _relay_summary(log: RelayLog | None) -> dict[str, object] | None:
 
 @contextmanager
 def _undisturbed() -> Iterator[None]:
-    """Ignore the signals that end the program for the block."""
+    """Ignore the signals that end the program for the block. Only the main thread can set
+    them, and only there are they delivered: elsewhere the block runs as it is."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
     before = {each: signal.signal(each, signal.SIG_IGN) for each in (signal.SIGHUP, signal.SIGTERM)}
     try:
         yield
