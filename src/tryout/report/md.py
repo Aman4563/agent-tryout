@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 
 from tryout import config, store
 from tryout.report import svg
-from tryout.report.data import PairRow, ReportData, Row
+from tryout.report.data import PairRow, ReportData, Row, rounded
 from tryout.schema import Event
 
 if TYPE_CHECKING:
@@ -411,7 +411,7 @@ def _timeline(folder: Path) -> str:
                 ended = f"error {ended}".strip()
             rows.append(
                 [
-                    f"{event.t:.1f}",
+                    f"{rounded(event.t, 4):.1f}",
                     event.tool or event.kind,
                     esc(event.raw_tool or ""),
                     esc((event.input or "")[:MAX_INPUT]),
@@ -465,8 +465,8 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
         ],
     )
     spent = run.usage.cost_usd
-    facts = [["exit", run.exit], ["time", seconds(run.wall_s)]]
-    facts.append(["cost reported", "n/a" if spent is None else usd(spent)])
+    facts = [["exit", run.exit], ["time", seconds(rounded(run.wall_s, 1))]]
+    facts.append(["cost reported", "n/a" if spent is None else usd(rounded(spent, 4) or 0.0)])
     if grading is None:
         facts.insert(0, ["outcome", "not graded"])
     else:
@@ -486,6 +486,7 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
     text += "\n## Outcome\n\n" + table(["What", "Value"], facts)
     if grading is not None:
         process = grading.process.model_dump()
+        process = {k: rounded(v, 4) if isinstance(v, float) else v for k, v in process.items()}
         process["retrieval_attempts"] = "; ".join(process["retrieval_attempts"]) or "none"
         text += "\n## Process\n\n" + table(
             ["Measure", "Value"],

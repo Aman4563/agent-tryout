@@ -113,8 +113,19 @@ def test_rounding_hides_last_bit_float_noise(built: tuple[Path, ReportData], rep
         if usage["cost_usd"] is not None:
             usage["cost_usd"] += 1e-12
 
+    def nudge_process(data: dict[str, object]) -> None:
+        process = data["process"]
+        assert isinstance(process, dict)
+        process["tool_error_rate"] += 1e-12
+        process["time_to_first_edit_s"] += 1e-12
+
     for path in (repo / "runs").rglob("run.json"):
         edit_json(path, nudge)
+    for path in (repo / "runs").rglob("grading.json"):
+        edit_json(path, nudge_process)
+    for path in (repo / "runs").rglob("trajectory.jsonl"):
+        events = [json.loads(line) for line in path.read_text().splitlines()]
+        path.write_text("".join(json.dumps(e | {"t": e["t"] + 1e-12}) + "\n" for e in events))
     build(repo)
     assert files(repo / "report") == files(built[0] / "report")
 
@@ -240,13 +251,25 @@ def test_headline_excludes_nonheadline_items(repo: Path) -> None:
     for rows in data.groups.values():
         assert "fake-d" not in rows
     assert [d.id for d in data.excluded.configs] == ["fake-d"]
-    assert [(d.id, d.reason) for d in data.excluded.tasks] == [("beta-9", "flaky_f2p")]
+    assert [(d.id, d.reason) for d in data.excluded.tasks] == [
+        ("alpha-9", "made-up: its image no longer builds"),
+        ("beta-9", "flaky_f2p"),
+    ]
+    assert [d.id for d in data.excluded.jobs] == ["made-up-main/alpha-2/fake-b/s2"]
     assert [d.id for d in data.excluded.campaigns] == ["made-up-trial"]
     # Neither the trial's run nor the dropped task's is counted.
     assert data.groups["pooled"]["fake-a"].runs == 8
     text = (repo / "report" / "README.md").read_text()
     excluded = text.split("## Excluded")[1]
-    for item in ("fake-d", "beta-9", "made-up-trial", "made-up amendment"):
+    assert "made-up-trial" in excluded
+    for item in (
+        "fake-d",
+        "alpha-9",
+        "beta-9",
+        "dropped job",
+        "out of attempts",
+        "made-up amendment",
+    ):
         assert item in excluded
 
 
