@@ -29,6 +29,7 @@ from tryout.schema import TokenLimits
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures/cli/opencode/1.19.6/scripted"
 CALC = "/workspace/toy/calc.py"
 README = "/workspace/README.md"
+NOTES = "/workspace/notes.md"
 
 
 def call(tool: str, **arguments: Any) -> dict[str, Any]:
@@ -102,7 +103,7 @@ SCENARIOS = {
             },
             {"tools": [call("glob", pattern="tests/*.py")]},  # the subagent
             {"text": "tests/test_calc.py"},  # the subagent
-            {"tools": [call("write", filePath="/workspace/notes.md", content="add is wrong\n")]},
+            {"tools": [call("write", filePath=NOTES, content="add is wrong\n")]},
             {"tools": [call("read", filePath=README)]},
             {"tools": [call("write", filePath=README, content="# toy\n\nIt adds.\n")]},
             FIX,
@@ -194,8 +195,17 @@ SCENARIOS = {
         TokenLimits(budget_input=750_000, budget_output=250, context=32_768, output=8_192),
     ),
     "errors-that-pass": Scenario(
-        "An error of the provider and a reply that breaks off, each tried again by OpenCode.",
-        (READ, OUR_FAULT, {**FIX, "text": "Now the fix.", "break_after": 3}, FIX, CHECK, DONE),
+        "An error of the provider, and replies that break off in a text and in a call. OpenCode "
+        "asks again each time.",
+        (
+            READ,
+            OUR_FAULT,
+            {"text": "Now I fix it. " * 90, "break_after": 40},
+            {"tools": [call("write", filePath=NOTES, content="word " * 400)], "break_after": 70},
+            FIX,
+            CHECK,
+            DONE,
+        ),
     ),
     "long-history": Scenario(
         "The history gets too long for its context, so it is summed up on the way.",
