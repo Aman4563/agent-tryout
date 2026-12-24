@@ -118,7 +118,7 @@ def _relay(cfg: AgentConfig, override: dict[str, str] | None) -> RelaySetup | No
         raise SpikeError(
             f"no key for {cfg.endpoint} is stored yet: run `uv run tryout secrets cloudflare`"
         ) from None
-    return RelaySetup(found, cfg.model, cfg.limits)
+    return RelaySetup(found, cfg.model, cfg.limits, AGENT_TIMEOUT_S)
 
 
 def _credentials(

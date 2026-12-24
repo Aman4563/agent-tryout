@@ -58,7 +58,9 @@ class Provider:
         return f"model-{self.tag}"
 
     def relay(self, limits: TokenLimits = LIMITS["small"]) -> RelaySetup:
-        return RelaySetup(CREDENTIAL, MODEL, limits, uplink=self.network, ca_file=self.trusted)
+        return RelaySetup(
+            CREDENTIAL, MODEL, limits, 1800, uplink=self.network, ca_file=self.trusted
+        )
 
     def requests(self) -> list[dict[str, Any]]:
         """What the model was asked, with the path and the headers."""

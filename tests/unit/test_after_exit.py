@@ -712,3 +712,14 @@ def test_the_credential_of_the_relay_is_redacted_like_any_other(
     assert b"[REDACTED:" in (folder / "native.ndjson").read_bytes()
     for value in (CREDENTIAL_PAIR.account_id, CREDENTIAL_PAIR.api_token):
         assert value.encode() not in kept
+
+
+def test_the_relay_of_a_run_outlasts_the_agent_by_five_minutes(
+    relayed: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[int] = []
+    monkeypatch.setattr(
+        container.AgentSandbox, "start", lambda box: seen.append(box.relay.time_limit_s)
+    )
+    _run_relayed()
+    assert seen == [spike.AGENT_TIMEOUT_S]

@@ -14,7 +14,7 @@ from tests.docker.conftest import SandboxFactory
 from tests.docker.provider import CREDENTIAL, Provider, certificate, provider
 from tests.e2e.model.scripted_model import MODEL, Step
 from tryout.agents.opencode import LIMITS
-from tryout.sandbox import docker
+from tryout.sandbox import container, docker
 from tryout.sandbox.container import AgentSandbox, RelaySetup
 from tryout.sandbox.egress import read_proxy_log
 from tryout.sandbox.relay import RelayLog, read_relay_log
@@ -227,6 +227,17 @@ def test_a_relay_that_is_killed_leaves_a_log_that_is_not_whole(
     assert not log.whole and len(log.entries) == 1
 
 
+def test_a_relay_that_nobody_stops_ends_by_itself_and_its_log_is_whole(
+    make_sandbox: SandboxFactory, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(container, "RELAY_OUTLASTS_S", 0)
+    setup = RelaySetup(CREDENTIAL, MODEL, LIMITS["small"], 5)
+    box = make_sandbox(relay=setup, allow=NOBODY)
+    done = docker.run(["wait", box.relay_name], timeout=60)
+    assert done.stdout.strip() == b"0"
+    assert end(box, tmp_path).entries == []
+
+
 OUTSIDE = """
 import asyncio, relay
 
@@ -243,7 +254,7 @@ asyncio.run(main())
 @pytest.mark.network
 def test_the_relay_finds_its_way_out_and_the_agent_does_not(make_sandbox: SandboxFactory) -> None:
     """With the network it has in a real run. No provider is asked: any site will do."""
-    box = make_sandbox(relay=RelaySetup(CREDENTIAL, MODEL, LIMITS["small"]), allow=NOBODY)
+    box = make_sandbox(relay=RelaySetup(CREDENTIAL, MODEL, LIMITS["small"], 1800), allow=NOBODY)
     done = docker.run(["exec", "-i", "-w", "/app", box.relay_name, "python", "-c", OUTSIDE])
     assert done.stdout.decode().split() == ["TLSv1.3", "200"]
     assert "open" not in in_agent(box, "print(reach('github.com', 443))")

@@ -3,8 +3,8 @@
 This file is copied alone into the relay image, so module-level imports are standard library
 only. Run it as ``python relay.py``; it reads ``TRYOUT_RELAY_ACCOUNT_ID``, ``.._API_TOKEN``,
 ``.._MODEL`` and ``.._LIMITS`` (tokens for the run's input, for its output and for one reply,
-with commas), listens on port 8080 and writes one JSON line per request to stdout, and a last
-one when it is stopped.
+with commas) and ``.._LASTS_S``, listens on port 8080 and writes one JSON line per request to
+stdout, and a last one when it is stopped.
 
 The agent is not trusted, and neither is the code of its task, which shares its network:
 
@@ -23,6 +23,9 @@ The agent is not trusted, and neither is the code of its task, which shares its 
 - Four things end a run for good, and nothing more is sent: the budget is used up (a request did
   not fit, a reply was cut to fit, or there were too many requests), the provider's free
   allowance is, the provider refuses the key, or it had no room for too long.
+- The relay has an end of its own, by the clock on the wall: if nobody stops it, because the
+  program that started it is gone, it stops by itself then, and its process no longer holds the
+  key. (The container's settings hold it until the container is removed.)
 - Every read, write and wait has an end, and so has the memory a request can take. A client
   that hangs up, or reads too slowly, has its reply read to the end, for the counts.
 - A line in the log holds numbers and fixed words, never anything the agent or the provider
@@ -1055,14 +1058,26 @@ def settings_from_environment() -> Settings:
     return Settings(account, token, model, budget_input, budget_output, output)
 
 
-async def serve(settings: Settings, bind: str, port: int, log: TextIO) -> None:
-    """Serve until SIGTERM."""
+def lasts_from_environment() -> int:
+    try:
+        return int(os.environ["TRYOUT_RELAY_LASTS_S"])
+    except (KeyError, ValueError):
+        raise SystemExit("the relay needs to know how long it may last") from None
+
+
+async def serve(settings: Settings, bind: str, port: int, log: TextIO, lasts_s: float) -> None:
+    """Serve until SIGTERM, or for ``lasts_s`` seconds by the clock on the wall."""
+    end = time.time() + lasts_s
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     relay = Relay(settings, log)
     server = await relay.listen(bind, port)
     print(f"relay listening on {bind}:{port}", file=sys.stderr, flush=True)
-    await stop.wait()
+    # Looked at every second: a timer of the loop stands still while the computer sleeps.
+    while not stop.is_set() and time.time() < end:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(1):
+                await stop.wait()
     server.close()  # not awaited: that would wait for the connections to close
     await relay.stop()
 
@@ -1076,4 +1091,5 @@ def relay_image() -> str:
 
 
 if __name__ == "__main__":
-    asyncio.run(serve(settings_from_environment(), own_address(), LISTEN_PORT, sys.stdout))
+    settings, lasts_s = settings_from_environment(), lasts_from_environment()
+    asyncio.run(serve(settings, own_address(), LISTEN_PORT, sys.stdout, lasts_s))

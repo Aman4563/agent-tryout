@@ -1404,3 +1404,65 @@ def test_a_reply_that_may_be_as_long_as_asked_is_passed_on(limit: int, size: int
 
     (entry,) = run(talk, [{"text": "x" * size}]).lines()
     assert (entry.outcome, entry.counts) == ("answered", "provider")
+
+
+# --- Its own end ---
+
+
+def free_port() -> int:
+    with socket.socket() as found:
+        found.bind(("127.0.0.1", 0))
+        return int(found.getsockname()[1])
+
+
+def serve_until_its_end(lasts_s: float, *, sleeps: Callable[[], None] | None = None) -> str:
+    """The log of a relay that nobody stops, with one request still coming in at its end.
+    ``sleeps`` is called once the request is open."""
+    log = io.StringIO()
+    port = free_port()
+
+    async def main() -> None:
+        running = asyncio.create_task(relay.serve(SETTINGS, "127.0.0.1", port, log, lasts_s))
+        for _ in range(200):
+            with contextlib.suppress(OSError):
+                reader, writer = await asyncio.open_connection("127.0.0.1", port)
+                break
+            await asyncio.sleep(0.01)
+        writer.write(b"POST /v1/chat/completions HTTP/1.1\r\n")
+        await asyncio.sleep(0.1)
+        assert not running.done(), "not before its time"
+        if sleeps:
+            sleeps()
+        await asyncio.wait_for(running, 5)
+        with pytest.raises(OSError):
+            await asyncio.open_connection("127.0.0.1", port)
+        writer.close()
+
+    asyncio.run(main())
+    return log.getvalue()
+
+
+def test_the_relay_ends_by_itself_and_its_log_is_whole() -> None:
+    log = read_relay_log(serve_until_its_end(0.5))
+    assert log.whole and [entry.outcome for entry in log.entries] == ["stopped"]
+
+
+def test_it_ends_by_the_clock_on_the_wall(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A computer that slept for an hour has not run for an hour, but the hour is over."""
+    later: list[float] = []
+    real = time.time
+    monkeypatch.setattr(relay.time, "time", lambda: real() + sum(later))
+    log = serve_until_its_end(3_600, sleeps=lambda: later.append(3_601.0))
+    assert read_relay_log(log).whole
+
+
+def test_how_long_it_lasts_comes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TRYOUT_RELAY_LASTS_S", "2100")
+    assert relay.lasts_from_environment() == 2100
+    for wrong in ("", "soon"):
+        monkeypatch.setenv("TRYOUT_RELAY_LASTS_S", wrong)
+        with pytest.raises(SystemExit):
+            relay.lasts_from_environment()
+    monkeypatch.delenv("TRYOUT_RELAY_LASTS_S")
+    with pytest.raises(SystemExit):
+        relay.lasts_from_environment()

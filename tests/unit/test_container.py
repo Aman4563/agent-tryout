@@ -131,7 +131,10 @@ def test_other_files_are_mounted_read_only(monkeypatch: pytest.MonkeyPatch, tmp_
 
 CREDENTIAL = Credential(FAKE_CF_ACCOUNT, fake_cf_token())
 SETUP = RelaySetup(
-    CREDENTIAL, "@cf/maker/model", TokenLimits(budget_input=7, budget_output=5, context=3, output=2)
+    CREDENTIAL,
+    "@cf/maker/model",
+    TokenLimits(budget_input=7, budget_output=5, context=3, output=2),
+    time_limit_s=1800,
 )
 
 
@@ -176,6 +179,7 @@ def test_the_credential_goes_to_the_relay_only(monkeypatch: pytest.MonkeyPatch) 
         assert relay[relay.index(name) - 1] == "-e", "the name alone: docker takes the value"
     assert "TRYOUT_RELAY_MODEL=@cf/maker/model" in relay
     assert "TRYOUT_RELAY_LIMITS=7,5,2" in relay
+    assert "TRYOUT_RELAY_LASTS_S=2100" in relay, "the run's time limit and five minutes"
     _, agent, _ = calls.one("run", "agent-unit-1")
     assert not [arg for arg in agent if "RELAY" in arg]
 
