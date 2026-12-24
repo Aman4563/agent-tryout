@@ -240,3 +240,28 @@ def test_the_relay_is_stopped_so_that_its_log_is_whole(monkeypatch: pytest.Monke
     assert [args for args, _ in calls.made] == [
         ["stop", "-t", "10", "relay-unit-1"], ["wait", "relay-unit-1"],
     ]  # fmt: skip
+
+
+def test_the_relay_has_memory_of_its_own_and_the_proxy_keeps_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deeply nested JSON took the relay to 114 of 128 MB."""
+    calls = Calls(monkeypatch)
+    replace(_box(), relay=SETUP).start()
+    _, relay, _ = calls.one("run", "relay-unit-1")
+    _, proxy, _ = calls.one("run", "egress-unit-1")
+    assert relay[relay.index("--memory") + 1] == "256m"
+    assert proxy[proxy.index("--memory") + 1] == "128m"
+
+
+def test_the_relay_never_runs_as_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process that holds the key: neither its image nor its start makes it root."""
+    calls = Calls(monkeypatch)
+    replace(_box(), relay=SETUP).start()
+    _, relay, _ = calls.one("run", "relay-unit-1")
+    assert relay[relay.index("--user") + 1] == "65534:65534"
+    assert relay.count("--user") + relay.count("-u") == 1 and "--privileged" not in relay
+    dockerfile = Path(__file__).parents[2] / "docker" / "relay.Dockerfile"
+    users = [line.split()[1] for line in dockerfile.read_text().splitlines()
+             if line.startswith("USER ")]  # fmt: skip
+    assert users[-1:] == ["65534:65534"]

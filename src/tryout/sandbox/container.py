@@ -75,6 +75,23 @@ EGRESS_LIMITS = [
     "--cpus",
     "0.5",
 ]
+# The relay holds the key, so it says itself that it is not root, whatever its image says. Its
+# memory has room for the largest request it takes, read into objects.
+RELAY_LIMITS = [
+    "--user",
+    "65534:65534",
+    "--read-only",
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges",
+    "--pids-limit",
+    "128",
+    "--memory",
+    "256m",
+    "--cpus",
+    "0.5",
+]
 _READY_TIMEOUT_S = 15.0
 # The relay ends by itself this long after the run's time limit, should nobody have stopped it.
 RELAY_OUTLASTS_S = 300
@@ -271,7 +288,7 @@ class AgentSandbox:
                 "--name",
                 self.relay_name,
                 *self._label,
-                *EGRESS_LIMITS,
+                *RELAY_LIMITS,
                 *NO_IPV6,
                 "--network",
                 self.network,
