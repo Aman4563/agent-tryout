@@ -14,6 +14,8 @@ session files) is untrusted: allow-listed, capped, matched in linear time and pr
 the redaction budget. A failure agent input can cause ends as a void run with meta.json kept;
 only a known secret form of the injected credentials left after redaction (a redactor bug)
 deletes the run.
+
+A campaign's runs go the same way, from ``run_once`` on, with a task in the toy repo's place.
 """
 
 from __future__ import annotations
@@ -30,9 +32,10 @@ import tempfile
 import threading
 import time
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -94,6 +97,26 @@ RECORDED = (
 
 class SpikeError(RuntimeError):
     """The spike could not run, or its output failed the secret scan."""
+
+
+@dataclass(frozen=True)
+class Plan:
+    """All that one run is made of. A spike runs on the toy repository, a campaign on a task; what
+    happens between the start and the redacted output is the same."""
+
+    run_id: str
+    adapter: AgentAdapter
+    cfg: AgentConfig
+    prompt: str
+    egress_mode: EgressMode
+    image: str
+    fill: Callable[[str], object]  # puts the code to work on into the volume with this name
+    ignore_globs: list[str]  # not packed with the workspace, neither before the run nor after it
+    timeout_s: int  # for the agent
+    env: dict[str, str]
+    secret_env: dict[str, str] = field(repr=False)
+    cred_file: bytes | None = field(repr=False)
+    relay: RelaySetup | None
 
 
 def _config(cli: str, model: str | None) -> AgentConfig:
@@ -826,7 +849,7 @@ class _Collected:
 
 def _collect(
     box: AgentSandbox,
-    adapter: AgentAdapter,
+    plan: Plan,
     d: AgentDecision,
     staging: Path,
     *,
@@ -838,7 +861,7 @@ def _collect(
     reason and the run is kept."""
     got = _Collected()
     try:
-        _collect_into(got, box, adapter, d, staging, credential_written)
+        _collect_into(got, box, plan, d, staging, credential_written)
     except Exception as exc:
         # Defence in depth: each step handles the failures it is known to have.
         got.reasons.append(
@@ -851,14 +874,14 @@ def _collect(
 def _collect_into(
     got: _Collected,
     box: AgentSandbox,
-    adapter: AgentAdapter,
+    plan: Plan,
     d: AgentDecision,
     staging: Path,
     credential_written: bool,
 ) -> None:
     exports = staging / "exports"
     exports.mkdir()
-    got.exports_skipped = _exports(box, adapter, staging / "native.ndjson", exports)
+    got.exports_skipped = _exports(box, plan.adapter, staging / "native.ndjson", exports)
     if box.leftovers:
         # What still runs could rotate a credential file after it is read back.
         got.meta_only = d.auth.file_rel is not None
@@ -915,7 +938,7 @@ def _collect_into(
         return
     try:
         got.final_tar = collect.tar_workspace(
-            box.volume, box.image, IGNORE_GLOBS, staging / "final.tar"
+            box.volume, box.image, plan.ignore_globs, staging / "final.tar"
         )
     except (collect.CollectError, OSError) as exc:
         # The agent can make its workspace too large to collect: void, no diff.
@@ -1031,18 +1054,15 @@ def run_spike(
     cfg = _config(cli, model)
     setup = _relay(cfg, secret_override)
     run_id = f"spike-{cli.replace('_', '-')}-{prompt}-{secrets.token_hex(3)}"
+    plan = partial(_plan, adapter, cfg, prompt, egress_mode, secret_override, run_id, setup)
     leftovers.sweep()
     with leftovers.held(run_id):
         if setup is None or secret_override is not None:  # a test's credential: not booked
-            staging = _run_once(
-                adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, allowance.Use()
-            )
+            staging = run_once(plan(), allowance.Use())
         else:
             try:
                 with allowance.booked(run_id, setup.limits) as use:
-                    staging = _run_once(
-                        adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, use
-                    )
+                    staging = run_once(plan(), use)
             except allowance.NoRoom as exc:
                 leftovers.forget(run_id)
                 raise SpikeError(str(exc)) from None
@@ -1068,7 +1088,7 @@ def _to_fixture(staging: Path, target: Path) -> Path:
     return target
 
 
-def _run_once(
+def _plan(
     adapter: AgentAdapter,
     cfg: AgentConfig,
     prompt: Prompt,
@@ -1076,14 +1096,37 @@ def _run_once(
     secret_override: dict[str, str] | None,
     run_id: str,
     setup: RelaySetup | None,
-    use: allowance.Use,
-) -> Path:
-    """One run, from its sandbox to its redacted staging folder, which is returned."""
+) -> Plan:
+    """A run on the toy repository."""
+    d = adapter.decision()
+    text = (config.REPO_ROOT / PROMPTS_DIR / f"{prompt}.md").read_text(encoding="utf-8")
+    secret_env, cred_file = _credentials(d, secret_override)
+    image = toy.toy_image()
+    return Plan(
+        run_id=run_id,
+        adapter=adapter,
+        cfg=cfg,
+        prompt=text,
+        egress_mode=egress_mode,
+        image=image,
+        fill=lambda volume: populate(volume, toy.TOY_REPO, toy.toy_mirror(), [], image, {}),
+        ignore_globs=IGNORE_GLOBS,
+        timeout_s=AGENT_TIMEOUT_S,
+        env=dict(d.env),
+        secret_env=secret_env,
+        cred_file=cred_file,
+        relay=setup,
+    )
+
+
+def run_once(plan: Plan, use: allowance.Use) -> Path:
+    """One run, from its sandbox to its redacted staging folder, which is returned. ``use`` is
+    told what the run used of the allowance, once that is known."""
+    adapter, cfg, run_id, prompt_text = plan.adapter, plan.cfg, plan.run_id, plan.prompt
+    cred_file, setup = plan.cred_file, plan.relay
     d = adapter.decision()
     cli = adapter.name
-    prompt_text = (config.REPO_ROOT / PROMPTS_DIR / f"{prompt}.md").read_text(encoding="utf-8")
-    secret_env, cred_file = _credentials(d, secret_override)
-    before = [v.encode() for v in secret_env.values()] + ([cred_file] if cred_file else [])
+    before = [v.encode() for v in plan.secret_env.values()] + ([cred_file] if cred_file else [])
     if setup is not None:  # the agent never has it: should it get out all the same, it is redacted
         before.append(json.dumps(asdict(setup.credential)).encode())
     harvest = _harvest_ids(before)
@@ -1092,18 +1135,17 @@ def _run_once(
     staging = config.STAGING / run_id
     staging.mkdir(parents=True)
     volume = f"tryout-ws-{run_id}"
-    image = toy.toy_image()
     box = AgentSandbox(
         run_id=run_id,
-        image=image,
+        image=plan.image,
         cli_path=adapter.cli_path(),
         cli_mount=adapter.cli_mount,
         volume=volume,
         allow=frozenset(d.allow_hosts),
-        egress_mode=egress_mode,
+        egress_mode=plan.egress_mode,
         egress=d.egress,
-        env=dict(d.env),
-        secret_env=secret_env,
+        env=plan.env,
+        secret_env=plan.secret_env,
         mounts=adapter.mounts(),
         relay=setup,
     )
@@ -1111,8 +1153,10 @@ def _run_once(
     ended = False
     try:
         docker.volume_create(volume, labels={"tryout.run": run_id})
-        populate(volume, toy.TOY_REPO, toy.toy_mirror(), [], image, {})
-        base_tar = collect.tar_workspace(volume, image, IGNORE_GLOBS, staging / "base.tar")
+        plan.fill(volume)
+        base_tar = collect.tar_workspace(
+            volume, plan.image, plan.ignore_globs, staging / "base.tar"
+        )
         box.start()
         for rel, data in adapter.home_files(cfg).items():
             box.write_home_file(rel, data)
@@ -1127,7 +1171,7 @@ def _run_once(
             open(staging / "stderr.log", "wb") as err,
         ):
             use.unknown()
-            result = box.exec_agent(argv, out, err, stdin, timeout_s=AGENT_TIMEOUT_S)
+            result = box.exec_agent(argv, out, err, stdin, timeout_s=plan.timeout_s)
         shown = [a for a in argv if not (adapter.prompt_via == "arg" and a == prompt_text)]
         meta: dict[str, object] = {
             "argv_without_prompt": shown,
@@ -1145,7 +1189,7 @@ def _run_once(
         # agent input can cause end inside _conclude, with meta.json kept.
         try:
             written = cred_file is not None and d.auth.file_rel is not None
-            got = _collect(box, adapter, d, staging, credential_written=written)
+            got = _collect(box, plan, d, staging, credential_written=written)
             meta["proxy_log_capped"] = got.proxy_log_capped
             meta["exports_skipped"] = got.exports_skipped
             meta["relay"] = _relay_summary(got.relay)
