@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "id": "alpha-1",
+  "repo": "example/made-up-alpha",
+  "slug": "alpha",
+  "pr": 1,
+  "issue": 101,
+  "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "merge_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "merged_at": "2026-02-01T00:00:00Z",
+  "issue_created_at": "2026-01-23T00:00:00Z",
+  "first_commit_at": "2026-01-30T00:00:00Z",
+  "statement": "Made-up issue alpha-1: `add(2, 2)` returns 5.\nSee <b>this</b> @nobody.",
+  "interface_names": [
+    "add"
+  ],
+  "src_lines": 3,
+  "files": [
+    "src/calc.py"
+  ],
+  "labels": {
+    "ai_coauthored": false,
+    "solution_in_statement": false,
+    "weak_tests": null,
+    "interface_note": true,
+    "hint": null
+  }
+}

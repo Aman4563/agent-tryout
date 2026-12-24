@@ -41,7 +41,6 @@ for _name, _summary in (
     ("freeze", "Freeze a repo's validated tasks and record their hashes."),
     ("run", "Run a campaign's queued jobs in sandboxed containers."),
     ("grade", "Grade finished runs against the hidden tests."),
-    ("report", "Build the Markdown and SVG results report."),
     ("status", "Show lanes, progress and ETA for a campaign."),
     ("doctor", "Check the machine and setup before a campaign night."),
 ):
@@ -139,6 +138,38 @@ def validate_command(
             f"{note}"
         )
     raise typer.Exit(1 if failed else 0)
+
+
+@app.command("report")
+def report_command(
+    campaign: Annotated[list[str], typer.Option("--campaign", help="Campaign id; repeatable.")],
+    out: Annotated[Path, typer.Option("--out", help="Where the report goes.")] = Path("report"),
+    readme: Annotated[
+        Path | None, typer.Option("--readme", help="Also rewrite its results block.")
+    ] = None,
+    check: Annotated[
+        bool, typer.Option("--check", help="Only list what a new build would change; exit 1.")
+    ] = False,
+) -> None:
+    """Build the Markdown and SVG results report."""
+    from tryout import config
+    from tryout.report.build import ReportError, build_report
+    from tryout.report.check import check_report
+
+    out = config.REPO_ROOT / out
+    readme = None if readme is None else config.REPO_ROOT / readme
+    runs = config.REPO_ROOT / "runs"
+    try:
+        if check:
+            stale = check_report(campaign, runs, out, readme)
+            for path in stale:
+                typer.echo(path)
+            raise typer.Exit(1 if stale else 0)
+        data = build_report(campaign, runs, out, readme)
+    except (OSError, ValueError, ReportError) as error:
+        typer.echo(f"tryout report: {error}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"wrote the report for {', '.join(data.campaigns)}")
 
 
 secrets_app = typer.Typer(

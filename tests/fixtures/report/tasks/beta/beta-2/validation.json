@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "task_id": "beta-2",
+  "image_digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "f2p": [
+    "tests/test_calc.py::test_add"
+  ],
+  "p2p": [
+    "tests/test_calc.py::test_zero"
+  ],
+  "flaky_dropped": [],
+  "gold_resolves": true,
+  "empty_resolves": false,
+  "profile_ok": true,
+  "mutants": [],
+  "status": "valid",
+  "drop_reason": null,
+  "drop_detail": null,
+  "set_aside": [],
+  "incomplete_fix": {
+    "resolves": false,
+    "rejected_by_f2p": [
+      "tests/test_calc.py::test_add"
+    ],
+    "rejected_by_p2p": [],
+    "changed": 1
+  },
+  "regression": null,
+  "tests": [],
+  "not_loading_before": [],
+  "after_runs": 0,
+  "inputs": ""
+}

@@ -1,0 +1,19 @@
+schema_version: 1
+id: made-up-trial
+headline: false
+task_ids:
+- alpha-1
+frozen_hash: dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+configs:
+- id: fake-a
+  agent: fake
+  model: made-up-model-a
+  effort: null
+  max_budget_usd: null
+  max_turns: null
+  extra_args: []
+samples: 1
+agent_timeout_s: 1800
+grade_timeout_s: 600
+model_pins: {}
+p90_job_minutes: 40.0

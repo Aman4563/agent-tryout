@@ -33,7 +33,7 @@ def test_help_lists_commands() -> None:
 
 
 def test_unimplemented_command_exits_2() -> None:
-    result = runner.invoke(app, ["report"])
+    result = runner.invoke(app, ["freeze"])
     assert result.exit_code == 2
     assert "not implemented yet" in result.output
 

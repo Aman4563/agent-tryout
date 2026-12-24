@@ -18,3 +18,5 @@ __pycache__/
 .superpowers/
 # How long a validation took on this machine
 tasks/*/*/timing.json
+# The report tests read made-up runs.
+!tests/fixtures/report/runs/
