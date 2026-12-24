@@ -212,27 +212,33 @@ def secrets_cloudflare(ctx: typer.Context) -> None:
     if fd is None:
         _say("Run this in your own Terminal: it takes nothing from a pipe or a file.")
         raise typer.Exit(2)
+    kept = ["Nothing was stored."]  # what a stop at this moment has to say
     try:
         with terminal.hidden(fd) as ask:
-            code = _cloudflare_values(ask)
+            code = _cloudflare_values(ask, kept)
     except (terminal.TerminalError, keychain.KeychainError) as exc:  # their texts hold no value
-        _say(f"Stopped: {exc}.")
+        _say(f"Stopped: {exc}. {kept[0]}")
         code = 1
     except EOFError:
-        _say("Stopped. Nothing was stored.")
+        _say(f"Stopped. {kept[0]}")
         code = 1
+    except KeyboardInterrupt:
+        _say(f"\nStopped by Ctrl-C. {kept[0]}")
+        code = 130
     except Exception as exc:  # any other text could hold one
-        _say(f"Stopped by an unexpected error ({type(exc).__name__}).")
+        _say(f"Stopped by an unexpected error ({type(exc).__name__}). {kept[0]}")
         code = 1
     raise typer.Exit(code)
 
 
-def _cloudflare_values(ask: Ask) -> int:
-    """Ask for both values, check them, store them. The exit status."""
+def _cloudflare_values(ask: Ask, kept: list[str]) -> int:
+    """Ask for both values, check them, store them. The exit status. ``kept[0]`` is kept true
+    about what has been stored, for the caller to say if this is cut short."""
     from tryout.secrets import cloudflare
 
     before = keychain.has(cloudflare.NAME)
     nothing = "Nothing was stored." + (" The values stored before stay." if before else "")
+    kept[0] = nothing
     if before:
         _say("Values are stored already. They stay until new ones are stored.")
     _say("Nothing shows while you type or paste. Press Enter after each value.")
@@ -253,7 +259,11 @@ def _cloudflare_values(ask: Ask) -> int:
     elif outcome.may_store == "no":
         _say(nothing)
         return 1
+    kept[0] = (
+        "It is not known whether the new values were stored. Run the command again to be sure."
+    )
     cloudflare.store(credential)
+    kept[0] = "The new values are stored."
     typer.echo(
         f"stored {cloudflare.NAME}" + (" (not checked)" if outcome.may_store == "ask" else "")
     )
