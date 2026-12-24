@@ -33,9 +33,9 @@ from tryout.sandbox.egress import ProxyEntry, read_proxy_log
 from tryout.sandbox.relay import TEMPLATE_TOKENS, RelayLog, read_relay_log
 from tryout.schema import AgentConfig, Event, RunExit, TokenLimits, log_complete
 
-OUTAGE = "the model's provider failed at the end of the run"
+OUTAGE = "the model's service failed at the end of the run"
 BROKEN_REPLIES = (
-    "replies that the model's provider broke off used up the token budget, which had room without "
+    "replies that the model's service broke off used up the token budget, which had room without "
     "them"
 )
 _RELAY_FAULT = "relay_failed: "

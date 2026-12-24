@@ -518,7 +518,7 @@ def test_a_rate_limited_run_has_its_own_line(repo: Path) -> None:
     assert (modes["rate_limited"], modes["harness_error"], modes["resolved"]) == (1, 0, 7)
 
 
-GIVEN_BACK = "the model's provider failed at the end of the run"
+GIVEN_BACK = "the model's service failed at the end of the run"
 
 
 def test_a_run_that_was_given_back_is_told_with_its_reason(repo: Path) -> None:

@@ -70,8 +70,8 @@ _ENDED_BY = {
     "oom": "the run used up its memory",
     "out_of_budget": "the run used up its token budget",
     "over_limit": "too much output, or a change or workspace over the size limits",
-    "provider_failed": "the model's provider failed, and the run is not made again",
-    "request_rejected": "the model's provider took a request of the agent for a wrong one",
+    "provider_failed": "the model's service failed, and the run is not made again",
+    "request_rejected": "the model's service took a request of the agent for a wrong one",
 }
 
 

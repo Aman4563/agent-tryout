@@ -2,7 +2,7 @@
 
 A run has one of three results. Only "solved" counts as solved, and "unread" (it passes the tests
 and a person has yet to read it) is counted on its own. A run that the harness, a rate limit or a
-failed sign-in ended, or that was given back as the model's provider failed, says nothing about the
+failed sign-in ended, or that was given back as the model's service failed, says nothing about the
 agent: it is counted apart and scores nothing.
 """
 
