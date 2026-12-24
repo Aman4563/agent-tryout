@@ -85,7 +85,7 @@ def test_a_run_is_read_graded_and_measured(
     name: str, ended: str, turns: int, mode: str,
 ) -> None:  # fmt: skip
     solved = mode == "resolved"
-    folder = play(name, tmp_path / "run")
+    folder = play(name, tmp_path / "run", RECIPE.ignore_globs)
     adapter, raw = OpenCodeAdapter(), RawArtifacts.of(folder)
     events = list(adapter.normalize(raw))
     lines = "".join(event.model_dump_json() + "\n" for event in events)

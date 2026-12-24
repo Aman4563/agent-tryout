@@ -253,8 +253,9 @@ SCENARIOS = {
 }
 
 
-def play(name: str, target: Path) -> Path:
-    """Run one scenario in the sandbox and keep what is left of it in ``target``."""
+def play(name: str, target: Path, ignore_globs: list[str] | None = None) -> Path:
+    """Run one scenario in the sandbox and keep what is left of it in ``target``. Files that match
+    ``ignore_globs`` are not part of its change."""
     scenario = SCENARIOS[name]
     with tempfile.TemporaryDirectory() as tmp:
         cache = Path(tmp) / "cache"
@@ -266,7 +267,7 @@ def play(name: str, target: Path) -> Path:
                 MAX_AGENT_STDOUT_BYTES=stdout,
             ),
             patch.multiple(
-                spike, AGENT_TIMEOUT_S=scenario.timeout_s,
+                spike, AGENT_TIMEOUT_S=scenario.timeout_s, IGNORE_GLOBS=ignore_globs or [],
                 _relay=lambda cfg, override: model.relay(scenario.limits or LIMITS["small"]),
             ),
         ):  # fmt: skip

@@ -66,6 +66,9 @@ EgressMode = Literal["log-only", "enforce"]
 PROMPTS_DIR = Path("spike") / "prompts"
 FIXTURES = Path("tests") / "fixtures" / "cli"
 AGENT_TIMEOUT_S = 1800
+# Nothing: a spike shows all that an agent leaves behind. A change that is to be graded has to be
+# packed without the recipe's ``ignore_globs``, both times, as the grader does.
+IGNORE_GLOBS: list[str] = []
 # Wall-clock budget for redacting and scanning one run (the diff scan included). Past it the
 # run keeps meta.json only: redaction can no longer be shown complete.
 REDACTION_BUDGET_S = 300
@@ -899,7 +902,9 @@ def _collect_into(
         got.meta_only = True
         return
     try:
-        got.final_tar = collect.tar_workspace(box.volume, box.image, [], staging / "final.tar")
+        got.final_tar = collect.tar_workspace(
+            box.volume, box.image, IGNORE_GLOBS, staging / "final.tar"
+        )
     except (collect.CollectError, OSError) as exc:
         # The agent can make its workspace too large to collect: void, no diff.
         got.reasons.append(
@@ -1069,7 +1074,7 @@ def _run_once(
     try:
         docker.volume_create(volume, labels={"tryout.run": run_id})
         populate(volume, toy.TOY_REPO, toy.toy_mirror(), [], image, {})
-        base_tar = collect.tar_workspace(volume, image, [], staging / "base.tar")
+        base_tar = collect.tar_workspace(volume, image, IGNORE_GLOBS, staging / "base.tar")
         box.start()
         for rel, data in adapter.home_files(cfg).items():
             box.write_home_file(rel, data)
