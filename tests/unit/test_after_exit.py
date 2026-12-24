@@ -723,3 +723,12 @@ def test_the_relay_of_a_run_outlasts_the_agent_by_five_minutes(
     )
     _run_relayed()
     assert seen == [spike.AGENT_TIMEOUT_S]
+
+
+def test_no_other_model_is_booked_at_the_price_of_this_one(relayed: FakeDocker) -> None:
+    with pytest.raises(spike.SpikeError, match="only @cf/zai-org/glm-4.7-flash"):
+        spike.run_spike(
+            "opencode", "trivial", "enforce", record=False,
+            model="@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        )  # fmt: skip
+    assert _left() == 10_000 and relayed.calls == []

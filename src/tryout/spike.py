@@ -112,6 +112,9 @@ def _relay(cfg: AgentConfig, override: dict[str, str] | None) -> RelaySetup | No
     """What the run's relay needs, or None if the agent reaches its model without one."""
     if cfg.endpoint is None or cfg.limits is None:
         return None
+    if cfg.model != opencode.MODEL:
+        # A run is booked at this model's price, and the relay's budget is counted for it.
+        raise SpikeError(f"only {opencode.MODEL} is run through the relay, not another model")
     try:
         found = cloudflare.load() if override is None else cloudflare.Credential(**override)
     except KeyError:
