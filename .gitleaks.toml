@@ -23,3 +23,15 @@ id = "xai-key"
 description = "API key"
 regex = '''xai-[A-Za-z0-9]{20,}'''
 keywords = ["xai-"]
+
+[[rules]]
+id = "cloudflare-token"
+description = "API token or key"
+regex = '''cf(?:ut|at|k|oat)_[A-Za-z0-9_-]{40,}'''
+keywords = ["cfut_", "cfat_", "cfk_", "cfoat_"]
+
+[[rules]]
+id = "cloudflare-account"
+description = "Account ID in a web address"
+regex = '''(?i)(?:dash\.cloudflare\.com|client(?:/|%2F)v4(?:/|%2F)accounts)(?:/|%2F)(?P<tok>[0-9a-f]{32})'''
+keywords = ["dash.cloudflare.com", "accounts"]

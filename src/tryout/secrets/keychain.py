@@ -1,4 +1,4 @@
-"""Subscription credentials in the macOS Keychain (service ``agent-tryout``).
+"""Credentials in the macOS Keychain (service ``agent-tryout``).
 
 Values are stored base64-encoded. They go to ``security`` on stdin, never on an argv, and
 ``-T /usr/bin/security`` lets the ``security`` tool read them back without a prompt at night.
@@ -15,8 +15,16 @@ import subprocess
 
 SERVICE = "agent-tryout"
 SECURITY = "/usr/bin/security"
-NAMES: tuple[str, ...] = ("claude-oauth-token", "grok-credentials", "opencode-credentials")
-NAME_CLI: dict[str, str] = dict(zip(NAMES, ("claude_code", "grok", "opencode"), strict=True))
+NAMES: tuple[str, ...] = (
+    "claude-oauth-token",
+    "grok-credentials",
+    "opencode-credentials",
+    "cloudflare-workers-ai",
+)
+# Whose list of secret fields (``redact.SECRET_FIELDS``) each credential follows.
+NAME_CLI: dict[str, str] = dict(
+    zip(NAMES, ("claude_code", "grok", "opencode", "cloudflare"), strict=True)
+)
 _NOT_FOUND = 44  # errSecItemNotFound, as the security tool's exit status
 _NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _TIMEOUT_S = 60
