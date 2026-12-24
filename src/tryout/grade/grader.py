@@ -29,7 +29,7 @@ from tryout.grade.failure import NOT_GRADED, failure_mode
 from tryout.grade.gates import gate_hits, shown
 from tryout.grade.process import process_metrics
 from tryout.mine.split import parse_diff_files
-from tryout.sandbox import docker
+from tryout.sandbox import docker, leftovers
 from tryout.sandbox.collect import tar_workspace
 from tryout.sandbox.egress import ProxyEntry
 from tryout.sandbox.workspace import populate
@@ -246,8 +246,7 @@ def _judge(
     )
 
 
-def _fresh_volume(task: TaskSpec, recipe: Recipe, image: str) -> str:
-    name = "tryout-ws-grade-" + secrets.token_hex(6)
+def _fresh_volume(name: str, task: TaskSpec, recipe: Recipe, image: str) -> str:
     docker.volume_create(name, labels={"tryout.run": name})
     try:
         populate(name, task.repo, task.base_sha, recipe.prepare, image, recipe.env)
@@ -286,9 +285,10 @@ def grade_outcome(
     names = {
         path for file in parse_diff_files(hidden) for path in (file.path, file.old_path) if path
     }
-    with tempfile.TemporaryDirectory() as tmp:
+    name = "tryout-ws-grade-" + secrets.token_hex(6)
+    with tempfile.TemporaryDirectory() as tmp, leftovers.held(name):
         trees = Trees(Path(tmp))
-        volume = _fresh_volume(task, recipe, image)
+        volume = _fresh_volume(name, task, recipe, image)
         try:
             # The workspace as every agent finds it, packed as it was for ``agent.diff``.
             pack = Path(tmp) / "workspace.tar"
@@ -319,6 +319,7 @@ def grade_outcome(
             return _judge(filtered, events, recipe, v, run_once, untouched)
         finally:
             _remove(volume)
+            leftovers.forget(name)
 
 
 def _nothing_collected(

@@ -10,7 +10,7 @@ import pytest
 from tests.unit.prs import recipe
 from tryout import config
 from tryout.env import testrun
-from tryout.sandbox import collect, container, docker
+from tryout.sandbox import collect, container, docker, leftovers
 
 ONE = b'<testsuites><testsuite><testcase classname="t" name="a"/></testsuite></testsuites>'
 FAILED = ONE.replace(b"/></", b"><failure/></testcase></")
@@ -45,12 +45,17 @@ class Harness:
         self.stream: dict[str, Any] = {}
         self.capped = False
         self.popen: dict[str, Any] = {}
+        self.held: list[bool] = []  # was the container's name locked when it came, or went?
         monkeypatch.setattr(docker, "run", self._run)
         monkeypatch.setattr(collect, "stream_to_file", self._stream)
         monkeypatch.setattr(testrun.subprocess, "Popen", self._popen)
 
     def _run(self, args: list[str], **kw: Any) -> subprocess.CompletedProcess[bytes]:
         self.calls.append((args, kw.get("input")))
+        if args[0] in ("run", "rm"):
+            name = args[args.index("--name") + 1] if args[0] == "run" else args[-1]
+            lock = config.CACHE / "runs" / f"{name}.lock"
+            self.held.append(lock.exists() and leftovers._locked(lock, 0) is None)
         if args[-1] == testrun._APPLY and self.apply_code and kw["input"] == b"bad":
             raise subprocess.CalledProcessError(self.apply_code, args, stderr=b"does not apply")
         if args[0] == "rm":
@@ -80,7 +85,8 @@ class Harness:
 
 
 @pytest.fixture
-def harness(monkeypatch: pytest.MonkeyPatch) -> Harness:
+def harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Harness:
+    monkeypatch.setattr(config, "CACHE", tmp_path / "cache")
     return Harness(monkeypatch)
 
 
@@ -128,6 +134,17 @@ def test_a_dead_container_or_a_killed_git_is_no_patch_error(
     with pytest.raises(RuntimeError) as caught:
         harness.go(patches=["bad"])
     assert not isinstance(caught.value, testrun.PatchError)
+
+
+def test_a_container_is_looked_for_at_the_next_start_until_it_is_gone(harness: Harness) -> None:
+    """The computer can lose power while the tests run."""
+    harness.go()
+    testrun.apply_patches("img", "vol", recipe(), ["patch"])
+    assert list((config.CACHE / "runs").iterdir()) == []
+    assert all(harness.held) and len(harness.held) == 4, "for as long as it is there"
+    harness.rm_code = 1
+    name = harness.go().left_behind
+    assert [path.name for path in (config.CACHE / "runs").iterdir()] == [f"{name}.lock"]
 
 
 def test_a_container_that_cannot_be_removed_is_reported(harness: Harness) -> None:

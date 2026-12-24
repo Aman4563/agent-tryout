@@ -59,6 +59,13 @@ def test_the_next_start_removes_what_a_dead_run_left_and_says_so(
         assert word in said
 
 
+def test_what_a_campaigns_run_left_is_found_by_its_longer_name(state: Path) -> None:
+    staging = left_behind(state, "alpha-1.fake-a.s1.a1")
+    leftovers.sweep()
+    assert names(state) == set() and not staging.exists()
+    assert list((config.CACHE / "runs").iterdir()) == []
+
+
 def test_a_run_that_is_going_on_is_left_alone(
     state: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -97,7 +104,19 @@ def test_what_cannot_be_removed_is_named_and_tried_again(
     assert names(state) == set()
 
 
-@pytest.mark.parametrize("name", ["..lock", "...lock", "-x.lock", "Kept.lock", "a b.lock"])
+NO_RUNS = ["", ".", "..", "-x", "Kept", "a b", ".a", "a.", "a..b", "a.-b", "a/b", "a.b\n"]
+
+
+@pytest.mark.parametrize("name", NO_RUNS)
+def test_a_run_cannot_go_by_a_name_that_the_next_start_would_not_find(
+    state: Path, name: str
+) -> None:
+    with pytest.raises(ValueError, match="cannot name a run"), leftovers.held(name):
+        pass
+    assert not (config.CACHE / "runs").exists()
+
+
+@pytest.mark.parametrize("name", [f"{name}.lock" for name in NO_RUNS if name and "/" not in name])
 def test_a_file_that_names_no_run_is_left_alone(state: Path, name: str) -> None:
     """Read as a run's name, the first two would stand for every run and for the whole cache."""
     kept = [config.STAGING / "kept-run", config.CACHE / "mirrors", config.CACHE / "runs"]
