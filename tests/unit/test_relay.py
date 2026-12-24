@@ -14,6 +14,7 @@ import json
 import logging
 import socket
 import struct
+import time
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -1197,3 +1198,37 @@ def test_asyncio_does_not_log_a_connection_that_broke(caplog: pytest.LogCaptureF
     run(talk, [{"text": "x" * 200, "pause_s": 0.01}])
     holds_nothing(caplog.text)
     assert "exception was never retrieved" not in caplog.text
+
+
+# --- What one client can cost the others ---
+
+
+def test_a_header_of_spaces_costs_hardly_any_time() -> None:
+    """Sixteen such lines at once once kept the relay from everything else for many seconds."""
+    line = b"X:" + b" " * 40_000 + b"\0"
+    began = time.process_time()
+    assert relay._HEADER.fullmatch(line) is None
+    assert time.process_time() - began < 0.5
+
+
+@pytest.mark.parametrize(("size", "status"), [(8 * 1024, 200), (8 * 1024 + 1, 413)])
+def test_one_line_of_a_header_has_a_length(size: int, status: int) -> None:
+    async def talk(w: World) -> None:
+        answer = await w.send(post(ask(), "X: " + "a" * (size - 3)))
+        assert split(answer)[0] == status
+
+    (entry,) = run(talk).lines()
+    assert (entry.outcome, entry.reason) == (("answered", "") if status == 200 else
+                                             ("refused", "size"))  # fmt: skip
+
+
+def test_eight_connections_at_once_and_the_ninth_is_told_so() -> None:
+    async def talk(w: World) -> None:
+        idle = [await asyncio.open_connection("127.0.0.1", w.port) for _ in range(8)]
+        await until(lambda: len(w.relay._open) == 8)
+        status, body = split(await w.send(b""))
+        assert status == 503 and b"Too many connections" in body
+        for _, writer in idle:
+            writer.close()
+
+    run(talk)

@@ -59,6 +59,7 @@ LISTEN_PORT = 8080
 TEMPLATE_TOKENS = 1024
 MAX_REFUSALS_LOGGED = 1000  # further ones are counted: a flood must not hide the other lines
 MAX_MESSAGES, MAX_TOOLS, MAX_LEVELS = 2000, 200, 32  # in one request
+MAX_HEADER_LINE = 8 * 1024
 _LINE = 1 << 20
 
 StreamPair = tuple[asyncio.StreamReader, asyncio.StreamWriter]
@@ -105,7 +106,7 @@ class Limits:
     requests: int = 1000  # in one run; a real one has about a hundred
     body_bytes: int = 1 << 20
     reply_bytes: int = 16 << 20
-    connections: int = 16
+    connections: int = 8
 
 
 @dataclass
@@ -217,7 +218,9 @@ def _broken() -> Refusal:
 
 # --- What the agent sends ---
 
-_HEADER = re.compile(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*([^\r\n\0]*)")
+# The value is taken with the blanks around it, and stripped afterwards: a pattern that skips them
+# first tries every place to split a long run of blanks, at a cost that grows with its square.
+_HEADER = re.compile(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):([^\r\n\0]*)")
 _LENGTH = re.compile(rb"[0-9]{1,9}")
 _ROLES = ("system", "user", "assistant", "tool")
 
@@ -241,6 +244,8 @@ async def _receive(reader: asyncio.StreamReader, limits: Limits) -> bytes:
         raise _refuse("path", 404, f"Only {PATH} is here.")
     if parts[0] != b"POST":
         raise _refuse("method", 405, "Only POST is taken.")
+    if any(len(line) > MAX_HEADER_LINE for line in lines):
+        raise _refuse("size", 413, "A line of the head is too long.")
     headers = [_HEADER.fullmatch(line) for line in lines]
     if not all(headers):
         raise _refuse("form", 400, "A header is not in the right form.")
