@@ -136,6 +136,14 @@ class Campaign(Strict):
 ToolKind = Literal["shell", "read", "edit", "search", "web", "subagent", "other"]
 
 
+class EditChange(Strict):
+    """What one edit replaced with what, so that an edit can be told to undo another."""
+
+    path: str
+    old_sha256: str  # of the whole text that was replaced
+    new_sha256: str
+
+
 class Event(Strict):
     t: float
     kind: Literal[
@@ -150,6 +158,8 @@ class Event(Strict):
     is_error: bool
     exit_code: int | None
     tokens: int | None
+    call_id: str | None = None  # the CLI's name of a call, on the call and on its result
+    edit: EditChange | None = None  # on the call of an edit
 
 
 class Usage(Strict):
@@ -238,17 +248,19 @@ class Judged(Strict):
 
 
 class ProcessMetrics(Strict):
-    steps: int
-    turns: int
-    tool_errors: int
-    tool_error_rate: float
-    wasted_repeats: int
-    wasted_reruns: int
+    """How the agent worked. None is "not measured": what the metric is read from is missing."""
+
+    steps: int | None
+    turns: int | None
+    tool_errors: int | None
+    tool_error_rate: float | None
+    wasted_repeats: int | None
+    wasted_reruns: int | None
     reverted_edits: int | None
-    ran_tests: bool
+    ran_tests: bool | None
     time_to_first_edit_s: float | None
-    blocked_egress: int
-    retrieval_attempts: list[str]
+    blocked_egress: int | None
+    retrieval_attempts: list[str] | None
 
 
 FailureMode = Literal[

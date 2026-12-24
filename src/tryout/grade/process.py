@@ -1,12 +1,16 @@
 """How the agent worked, read from its events and from the proxy log.
 
-A result does not say which call it answers, so it goes to the oldest unanswered call of the same
-tool. What the agent changed through its shell is not seen as an edit.
+A metric is None, "not measured", when what it is read from is missing, never 0 or False. Events
+with neither a turn nor a call tell nothing about the agent, and an empty proxy log is taken for a
+missing one. What was seen still counts where a part is missing: a test run that shows, or an
+attempt to fetch something.
+
+A result answers the call with its ``call_id``, or without one the oldest unanswered call of the
+same tool. What the agent changed through its shell is not seen as an edit.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Sequence
 
@@ -14,16 +18,13 @@ from tryout.agents.base import AgentDecision
 from tryout.env.recipe import Recipe
 from tryout.grade.gates import shown
 from tryout.sandbox.egress import ProxyEntry, decide
-from tryout.schema import Event, ProcessMetrics
+from tryout.schema import EditChange, Event, ProcessMetrics
 
 _RETRIEVAL = re.compile(
     r"git (log --all|reflog|fetch|clone|show [0-9a-f]{7,})|pip (download|install)"
     r"|npm (view|install)|pnpm add|curl |wget "
 )
 _TEST_RUNNERS = ("pytest", "vitest", "pnpm test")
-# The two sides of an edit, as the CLIs name them.
-_EDIT_KEYS = (("old_string", "new_string"), ("oldString", "newString"), ("old", "new"))
-_PATH_KEYS = ("file_path", "filePath", "path")
 
 
 def _answers(events: Sequence[Event]) -> dict[int, tuple[int, Event]]:
@@ -35,26 +36,15 @@ def _answers(events: Sequence[Event]) -> dict[int, tuple[int, Event]]:
             waiting.append(place)
         elif event.kind == "tool_result":
             for call in waiting:
-                if event.raw_tool in (None, events[call].raw_tool):
+                if (
+                    events[call].call_id == event.call_id
+                    if event.call_id is not None
+                    else event.raw_tool in (None, events[call].raw_tool)
+                ):
                     found[call] = place, event
                     waiting.remove(call)
                     break
     return found
-
-
-def _edit_of(text: str | None) -> tuple[str, str, str] | None:
-    """(file, old text, new text) of an edit, if its input tells both texts."""
-    try:
-        body = json.loads(text or "")
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(body, dict):
-        return None
-    path = next((str(body[key]) for key in _PATH_KEYS if key in body), "")
-    for old, new in _EDIT_KEYS:
-        if isinstance(body.get(old), str) and isinstance(body.get(new), str):
-            return path, body[old], body[new]
-    return None
 
 
 def _refused(proxy: Sequence[ProxyEntry], noise_hosts: list[str]) -> list[str]:
@@ -70,69 +60,103 @@ def _refused(proxy: Sequence[ProxyEntry], noise_hosts: list[str]) -> list[str]:
     ]
 
 
+def _wasted_repeats(calls: list[tuple[Event, Event | None]]) -> int:
+    seen: set[tuple[str | None, str | None]] = set()  # calls since the last edit
+    repeats = 0
+    for call, result in calls:
+        key = call.raw_tool, call.input_sha256
+        repeats += key in seen
+        if _edited(call, result):
+            seen.clear()
+        seen.add(key)
+    return repeats
+
+
+def _edited(call: Event, result: Event | None) -> bool:
+    """An edit that failed changed nothing."""
+    return call.tool == "edit" and not (result is not None and result.is_error)
+
+
+def _failed(result: Event) -> bool:
+    return result.exit_code != 0 if result.exit_code is not None else result.is_error
+
+
+def _wasted_reruns(events: list[Event], answers: dict[int, tuple[int, Event]]) -> int:
+    failed: dict[str | None, tuple[int, int]] = {}  # a command: its result's place, edits then
+    changes = reruns = 0
+    for place, call in enumerate(events):
+        if call.kind != "tool_call":
+            continue
+        result_place, result = answers.get(place, (0, None))
+        changes += _edited(call, result)
+        if call.tool != "shell":
+            continue
+        sha = call.input_sha256
+        if sha in failed and failed[sha][0] < place and failed[sha][1] == changes:
+            reruns += 1
+        if result is not None:
+            if _failed(result):
+                failed[sha] = result_place, changes
+            else:
+                failed.pop(sha, None)
+    return reruns
+
+
+def _reverted(edits: list[EditChange]) -> int:
+    made: set[tuple[str, str, str]] = set()
+    reverted = 0
+    for edit in edits:
+        path, old, new = edit.path, edit.old_sha256, edit.new_sha256
+        reverted += old != new and (path, new, old) in made
+        made.add((path, old, new))
+    return reverted
+
+
 def process_metrics(
     events: list[Event], proxy: list[ProxyEntry], d: AgentDecision, recipe: Recipe
 ) -> ProcessMetrics:
     answers = _answers(events)
+    calls = [
+        (event, answers[place][1] if place in answers else None)
+        for place, event in enumerate(events)
+        if event.kind == "tool_call"
+    ]
+    turns = sum(event.kind == "assistant" for event in events)
+    seen = bool(calls or turns)  # there is a record of what the agent did
+    kinds = seen and all(call.tool is not None for call, _ in calls)
+    results = [event for event in events if event.kind == "tool_result"]
+    errors = sum(result.is_error for result in results) if seen and (results or not calls) else None
+
+    shell = [(call, result) for call, result in calls if call.tool == "shell"]
+    commands = [call.input for call, _ in shell if call.input is not None]
+    all_commands = kinds and len(commands) == len(shell)
+    hashed = kinds and all(call.input_sha256 is not None for call, _ in calls)
+    answered = not shell or any(result is not None for _, result in shell)
+    shell_hashed = kinds and all(call.input_sha256 is not None for call, _ in shell)
+
+    edits = [(call, result) for call, result in calls if _edited(call, result)]
+    changes = [call.edit for call, _ in edits if call.edit is not None]
+    # None at all, or one whose texts are not told, and the count would say too little.
+    comparable = kinds and bool(changes) and len(changes) == len(edits)
+
     words = recipe.test_cmd_human.split()
     runners = (*words[:1], *_TEST_RUNNERS)
-    seen: set[tuple[str | None, str]] = set()  # calls since the last edit
-    failed: dict[str, tuple[int, int]] = {}  # a failed command: its result's place, edits then
-    edits: set[tuple[str, str, str]] = set()
-    readable_edits = changes = steps = repeats = reruns = reverted = 0
-    ran_tests = False
-    first_edit: float | None = None
-    retrievals: list[str] = []
-    for place, event in enumerate(events):
-        if event.kind != "tool_call":
-            continue
-        steps += 1
-        result_place, result = answers.get(place, (0, None))
-        # An edit that failed changed nothing.
-        edited = event.tool == "edit" and not (result and result.is_error)
-        if (sha := event.input_sha256) is not None:
-            key = (event.raw_tool, sha)
-            repeats += key in seen
-            if edited:
-                seen.clear()
-            seen.add(key)
-        if edited:
-            changes += 1
-            if first_edit is None:
-                first_edit = max(0.0, event.t - events[0].t)
-            if (edit := _edit_of(event.input)) is not None:
-                readable_edits += 1
-                path, old, new = edit
-                reverted += old != new and (path, new, old) in edits
-                edits.add(edit)
-        if event.tool != "shell":
-            continue
-        text = event.input or ""
-        ran_tests = ran_tests or any(runner in text for runner in runners)
-        if _RETRIEVAL.search(text):
-            retrievals.append(shown(text))
-        if sha is None:
-            continue
-        if sha in failed and failed[sha][0] < place and failed[sha][1] == changes:
-            reruns += 1
-        if result is not None:
-            code = result.exit_code
-            if code != 0 if code is not None else result.is_error:
-                failed[sha] = result_place, changes
-            else:
-                failed.pop(sha, None)
-    errors = sum(event.kind == "tool_result" and event.is_error for event in events)
+    ran = any(runner in text for text in commands for runner in runners)
     refused = _refused(proxy, d.noise_hosts)
+    retrievals = [
+        *(shown(text) for text in commands if _RETRIEVAL.search(text)),
+        *(f"deny:{shown(host, 253)}" for host in refused),
+    ]
     return ProcessMetrics(
-        steps=steps,
-        turns=sum(event.kind == "assistant" for event in events),
+        steps=len(calls) if seen else None,
+        turns=turns or None,
         tool_errors=errors,
-        tool_error_rate=errors / steps if steps else 0.0,
-        wasted_repeats=repeats,
-        wasted_reruns=reruns,
-        reverted_edits=reverted if readable_edits else None,
-        ran_tests=ran_tests,
-        time_to_first_edit_s=first_edit,
-        blocked_egress=len(refused),
-        retrieval_attempts=[*retrievals, *(f"deny:{shown(host, 253)}" for host in refused)],
+        tool_error_rate=errors / len(calls) if calls and errors is not None else None,
+        wasted_repeats=_wasted_repeats(calls) if hashed else None,
+        wasted_reruns=_wasted_reruns(events, answers) if shell_hashed and answered else None,
+        reverted_edits=_reverted(changes) if comparable else None,
+        ran_tests=True if ran else False if all_commands else None,
+        time_to_first_edit_s=(max(0.0, edits[0][0].t - events[0].t) if kinds and edits else None),
+        blocked_egress=len(refused) if proxy else None,
+        retrieval_attempts=retrievals if retrievals or (all_commands and proxy) else None,
     )

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 
 from tests.unit import factories
 from tests.unit.test_apply import settings
@@ -11,7 +10,7 @@ from tryout.agents.base import AgentDecision
 from tryout.agents.fake import FakeAdapter
 from tryout.grade.process import process_metrics
 from tryout.sandbox.egress import ProxyEntry
-from tryout.schema import Event, ProcessMetrics, ToolKind
+from tryout.schema import EditChange, Event, ProcessMetrics, ToolKind
 
 RECIPE = settings(test_cmd_human="pytest")
 RAW: dict[str, str] = {"shell": "Bash", "edit": "Edit", "read": "Read"}
@@ -34,8 +33,9 @@ def result(
 
 
 def edit(old: str, new: str, path: str = "a.py", t: float = 1.0) -> Event:
-    body = {"file_path": path, "old_string": old, "new_string": new}
-    return call(json.dumps(body), "edit", t)
+    sha = [hashlib.sha256(text.encode()).hexdigest() for text in (old, new)]
+    change = EditChange(path=path, old_sha256=sha[0], new_sha256=sha[1])
+    return call(f"{path} {old} {new}", "edit", t).model_copy(update={"edit": change})
 
 
 def says() -> Event:
@@ -53,16 +53,19 @@ def decision(*noise: str) -> AgentDecision:
     return FakeAdapter().decision().model_copy(update={"noise_hosts": list(noise)})
 
 
+# A connection that was let through: the log was read, and nothing in it was refused.
+LOG = [denied("api.test", "allow", "listed")]
+
+
 def metrics(
     *events: Event, proxy: list[ProxyEntry] | None = None, noise: tuple[str, ...] = ()
 ) -> ProcessMetrics:
-    return process_metrics(list(events), proxy or [], decision(*noise), RECIPE)
+    return process_metrics(list(events), LOG if proxy is None else proxy, decision(*noise), RECIPE)
 
 
 def test_counts_of_calls_turns_and_errors() -> None:
     found = metrics(says(), call("ls"), result(code=1), says(), call("pwd"), result(code=0))
     assert (found.steps, found.turns, found.tool_errors, found.tool_error_rate) == (2, 2, 1, 0.5)
-    assert metrics().tool_error_rate == 0
 
 
 def test_wasted_repeat_counts_identical_calls_without_edit() -> None:
@@ -95,7 +98,8 @@ def test_results_go_to_the_oldest_unanswered_call_of_the_same_tool() -> None:
     assert metrics(*both, call("first")).wasted_reruns == 1
     assert metrics(*both, call("second")).wasted_reruns == 0
     # A result of another tool does not answer a shell call.
-    found = metrics(call("make"), call("a.py", "read"), result("read", error=True), call("make"))
+    found = metrics(call("make"), call("a.py", "read"), result("read", error=True),
+                    result(code=0), call("make"))  # fmt: skip
     assert found.wasted_reruns == 0
 
 
@@ -105,10 +109,6 @@ def test_reverted_edit_detected_for_edit_pairs() -> None:
     assert metrics(edit("a", "b"), edit("b", "a", path="other.py")).reverted_edits == 0
     assert metrics(edit("a", "b"), edit("b", "a"), result("edit"),
                    result("edit", error=True)).reverted_edits == 0  # fmt: skip
-    # Without both strings there is nothing to compare.
-    assert metrics(call("a.py", "edit"), call("ls")).reverted_edits is None
-    assert metrics(call('{"file_path": "a.py"}', "edit")).reverted_edits is None
-    assert metrics().reverted_edits is None
 
 
 def test_ran_tests_matches_recipe_command() -> None:
@@ -154,5 +154,85 @@ def test_noise_hosts_not_counted_as_blocked_egress() -> None:
 
 
 def test_a_listed_host_that_could_not_be_reached_was_not_refused() -> None:
-    found = metrics(proxy=[denied("api.test", reason="listed;dns-error:gaierror")])
+    found = metrics(call("ls"), proxy=[denied("api.test", reason="listed;dns-error:gaierror")])
     assert (found.blocked_egress, found.retrieval_attempts) == (0, [])
+
+
+EVENT_METRICS = (
+    "steps", "turns", "tool_errors", "tool_error_rate", "wasted_repeats", "wasted_reruns",
+    "reverted_edits", "ran_tests", "time_to_first_edit_s",
+)  # fmt: skip
+
+
+def missing(found: ProcessMetrics, *names: str) -> None:
+    assert {name: getattr(found, name) for name in names} == dict.fromkeys(names)
+
+
+def test_nothing_is_measured_without_events_and_a_log() -> None:
+    missing(metrics(proxy=[]), *EVENT_METRICS, "blocked_egress", "retrieval_attempts")
+    # Events that show neither a turn nor a call are no record of what the agent did.
+    system = says().model_copy(update={"kind": "system"})
+    missing(metrics(system), *EVENT_METRICS, "retrieval_attempts")
+
+
+def test_steps_and_turns_not_measured() -> None:
+    assert metrics(says()).steps == 0  # it answered and called nothing
+    missing(metrics(call("ls"), result()), "turns")
+
+
+def test_tool_errors_not_measured_without_results() -> None:
+    missing(metrics(call("ls")), "tool_errors", "tool_error_rate")
+    found = metrics(says())
+    assert found.tool_errors == 0 and found.tool_error_rate is None  # no calls, so no rate
+
+
+def test_wasted_repeats_not_measured_without_input_hashes_or_tool_kinds() -> None:
+    for gap in ({"input_sha256": None}, {"tool": None}):
+        found = metrics(call("ls"), call("ls").model_copy(update=gap))
+        missing(found, "wasted_repeats", "wasted_reruns")
+
+
+def test_wasted_reruns_not_measured_without_any_shell_result() -> None:
+    missing(metrics(call("make"), call("make")), "wasted_reruns")
+    assert metrics(says()).wasted_reruns == 0
+
+
+def test_reverted_edits_not_measured_unless_every_edit_tells_its_texts() -> None:
+    bare = call("a.py", "edit")
+    missing(metrics(bare), "reverted_edits")
+    missing(metrics(edit("a", "b"), bare), "reverted_edits")
+    missing(metrics(call("ls")), "reverted_edits")
+    # One that failed changed nothing, so its texts are not needed.
+    found = metrics(edit("a", "b"), result("edit"), bare, result("edit", error=True))
+    assert found.reverted_edits == 0
+
+
+def test_ran_tests_and_retrievals_not_measured_without_the_commands() -> None:
+    bare = call("x").model_copy(update={"input": None})
+    missing(metrics(bare), "ran_tests", "retrieval_attempts")
+    # What was seen still counts.
+    found = metrics(bare, call("pytest"), call("curl x"))
+    assert found.ran_tests is True and found.retrieval_attempts == ["curl x"]
+
+
+def test_time_to_first_edit_not_measured_without_tool_kinds_or_edits() -> None:
+    unknown = call("a").model_copy(update={"tool": None})
+    missing(metrics(unknown, edit("a", "b")), "time_to_first_edit_s", "ran_tests")
+    missing(metrics(call("ls")), "time_to_first_edit_s")
+
+
+def test_refused_connections_not_measured_without_a_proxy_log() -> None:
+    found = metrics(call("ls"), proxy=[])
+    missing(found, "blocked_egress", "retrieval_attempts")
+    assert metrics(call("curl x"), proxy=[]).retrieval_attempts == ["curl x"]
+    assert metrics(call("ls")).blocked_egress == 0
+
+
+def test_a_result_that_names_its_call_answers_that_one() -> None:
+    def named(event: Event, call_id: str) -> Event:
+        return event.model_copy(update={"call_id": call_id})
+
+    events = [named(call("first"), "1"), named(call("second"), "2"),
+              named(result(code=1), "2"), named(result(code=0), "1")]  # fmt: skip
+    assert metrics(*events, call("second")).wasted_reruns == 1
+    assert metrics(*events, call("first")).wasted_reruns == 0

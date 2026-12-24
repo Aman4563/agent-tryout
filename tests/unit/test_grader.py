@@ -441,4 +441,5 @@ def test_the_fake_agents_events(tmp_path: Path) -> None:
         ("tool_result", "web", "WebFetch"), ("tool_call", "shell", "shell"),
         ("result", None, None),
     ]  # fmt: skip
+    assert [e.call_id for e in events] == [None, "c1", "c1", "c2", None]
     assert events[2].is_error and len(events[3].input or "") == 4096
