@@ -12,7 +12,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from tryout.agents.base import AdapterBase, session_id
+from tryout.agents.base import AdapterBase
 from tryout.sandbox.container import RELAY_URL, WORKSPACE
 from tryout.schema import AgentConfig, TokenLimits
 
@@ -31,6 +31,10 @@ WEB_TOOLS = ("webfetch", "websearch")
 _HOME = ".config/opencode"
 CONFIG_FILE = f"{_HOME}/opencode.json"
 _PLUGIN = "@opencode-ai/plugin"
+_EXPORT_ALL = (
+    '"$0" db "SELECT id FROM session ORDER BY time_created" </dev/null | while read -r id; do '
+    'case $id in ses_*) "$0" export "$id" </dev/null ;; esac; done'
+)
 
 
 class OpenCodeAdapter(AdapterBase):
@@ -102,5 +106,6 @@ class OpenCodeAdapter(AdapterBase):
         }
 
     def export_cmds(self, native: Path) -> list[list[str]]:
-        sid = session_id(native, keys=("sessionID", "session_id", "sessionId"))
-        return [[self.cli_mount, "export", sid]] if sid else []
+        """Every session, one after the other: the output has only the main one, not those of
+        subagents. Their names come from OpenCode's database, not from its output."""
+        return [["sh", "-c", _EXPORT_ALL, self.cli_mount]]

@@ -1,4 +1,5 @@
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -229,6 +230,22 @@ def test_real_adapters_are_not_synthetic() -> None:
     assert get_adapter("fake").synthetic is True
     with pytest.raises(KeyError):
         get_adapter("other")
+
+
+def test_opencode_exports_every_session_whatever_its_output_says(tmp_path: Path) -> None:
+    """Those of subagents are in no other log. The ids come from its database, as one word each."""
+    native = tmp_path / "native.ndjson"
+    native.write_text('{"sessionID": "--help"}\n')
+    ((shell, flag, script, cli),) = OpenCodeAdapter(decision(cli="opencode")).export_cmds(native)
+    assert (shell, flag, cli) == ("sh", "-c", "/opt/cli/opencode")
+    stub = tmp_path / "opencode"
+    stub.write_text(
+        '#!/bin/sh\n[ "$1" = db ] && printf "id\\nses_main\\n--help\\nses_a b\\n" && exit\n'
+        'cat >/dev/null; echo "$#:$*"\n'
+    )
+    stub.chmod(0o755)
+    done = subprocess.run([shell, flag, script, str(stub)], capture_output=True, text=True)
+    assert done.stdout.splitlines() == ["2:export ses_main", "2:export ses_a b"]
 
 
 def test_grok_export_cmds_are_local_only(tmp_path: Path) -> None:

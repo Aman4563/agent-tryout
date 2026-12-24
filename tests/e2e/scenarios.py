@@ -138,6 +138,19 @@ SCENARIOS = {
             {"text": "None of this helped."},
         ),
     ),
+    "cut-in-a-call": Scenario(
+        "A reply gets too long in the middle of a call.",
+        (
+            READ,
+            {
+                "tools": [{"name": "write", "arguments": '{"filePath": "/workspace/a.py", "con'}],
+                "finish": "length",
+            },
+            FIX,
+            CHECK,
+            DONE,
+        ),
+    ),
     "words": Scenario(
         "It says, and a command prints, what a refusal by the provider could sound like.",
         (
@@ -197,6 +210,24 @@ SCENARIOS = {
     "out-of-time": Scenario(
         "The time is up while a reply comes in.",
         (READ, {"text": "word " * 2_000, "pause_s": 0.5}),
+        timeout_s=40,
+    ),
+    "subagent-out-of-time": Scenario(
+        "The time is up while a subagent waits for a command.",
+        (
+            READ,
+            {
+                "tools": [
+                    call(
+                        "task",
+                        description="Run the tests",
+                        prompt="Run the tests and say what fails.",
+                        subagent_type="general",
+                    )
+                ]
+            },
+            {"tools": [bash("python -m pytest -q; sleep 100", "Run the tests")]},
+        ),
         timeout_s=40,
     ),
     "held-out-of-time": Scenario(

@@ -1873,12 +1873,11 @@ def _box() -> Any:
 
 
 def _expected_cmds(cli: str, sid: str) -> list[list[str]]:
-    mount = get_adapter(cli).cli_mount
-    return [[mount, "trace", sid, "--local"]] if cli == "grok" else [[mount, "export", sid]]
+    return [[get_adapter(cli).cli_mount, "trace", sid, "--local"]]
 
 
 @pytest.mark.parametrize("depth", [10_000, 200_000])
-@pytest.mark.parametrize("cli", ["grok", "opencode"])
+@pytest.mark.parametrize("cli", ["grok"])
 def test_a_deeply_nested_stdout_line_does_not_end_the_export_step(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli: str, depth: int
 ) -> None:
@@ -1913,7 +1912,7 @@ _REJECTED_IDS = {
 
 
 @pytest.mark.parametrize("name", sorted(_REJECTED_IDS))
-@pytest.mark.parametrize("cli", ["grok", "opencode"])
+@pytest.mark.parametrize("cli", ["grok"])
 def test_a_session_id_outside_the_strict_form_runs_no_export(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli: str, name: str
 ) -> None:
@@ -1953,8 +1952,7 @@ def test_a_session_id_of_the_strict_form_is_used(tmp_path: Path, sid: str) -> No
 
     native = _native(tmp_path, b'{"text": 1}', json.dumps({"sessionId": sid}).encode())
     assert session_id(native) == sid
-    for cli in ("grok", "opencode"):
-        assert get_adapter(cli).export_cmds(native) == _expected_cmds(cli, sid)
+    assert get_adapter("grok").export_cmds(native) == _expected_cmds("grok", sid)
 
 
 @pytest.mark.parametrize(
