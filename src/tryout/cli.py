@@ -2,23 +2,29 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 import typer
 
 from tryout.secrets import keychain
 from tryout.secrets.redact import harvest_account_ids, scan_tree, secret_values
 
+if TYPE_CHECKING:
+    from tryout.secrets.terminal import Ask
+
 app = typer.Typer(
     name="tryout",
     help="Mine a repo's merged pull requests into sealed tasks and measure coding agents on them.",
     no_args_is_help=True,
     add_completion=False,
+    pretty_exceptions_show_locals=False,  # a variable can hold a credential
 )
 
 _PASSTHROUGH = {"allow_extra_args": True, "ignore_unknown_options": True}
@@ -141,9 +147,7 @@ def validate_command(
     raise typer.Exit(1 if failed else 0)
 
 
-secrets_app = typer.Typer(
-    help="Store, check and scan subscription credentials.", no_args_is_help=True
-)
+secrets_app = typer.Typer(help="Store, check and scan credentials.", no_args_is_help=True)
 app.add_typer(secrets_app, name="secrets")
 
 
@@ -176,11 +180,126 @@ def secrets_put(
     typer.echo(f"stored {name} ({len(data)} bytes)")
 
 
+def _own_terminal() -> int | None:
+    """The terminal this command reads from, or None if its input is a pipe or a file."""
+    try:
+        fd = sys.stdin.fileno()
+    except (AttributeError, OSError, ValueError):
+        return None
+    return fd if os.isatty(fd) else None
+
+
+def _say(text: str) -> None:
+    typer.echo(text, err=True)
+
+
+@secrets_app.command("cloudflare", context_settings=_PASSTHROUGH)
+def secrets_cloudflare(ctx: typer.Context) -> None:
+    """Ask for the Cloudflare Account ID and API token, check them and store them."""
+    from tryout.secrets import terminal
+
+    if ctx.args:
+        _say(
+            "This command takes no values: on the command line they stay in the shell's history. "
+            "If you put the token there, delete it in the Cloudflare dashboard and create a new "
+            "one. Then run the command alone; it asks for both values."
+        )
+        raise typer.Exit(2)
+    if sys.platform != "darwin":
+        _say("The values are kept in the macOS Keychain, and this is not a Mac.")
+        raise typer.Exit(2)
+    fd = _own_terminal()
+    if fd is None:
+        _say("Run this in your own Terminal: it takes nothing from a pipe or a file.")
+        raise typer.Exit(2)
+    try:
+        with terminal.hidden(fd) as ask:
+            code = _cloudflare_values(ask)
+    except (terminal.TerminalError, keychain.KeychainError) as exc:  # their texts hold no value
+        _say(f"Stopped: {exc}.")
+        code = 1
+    except EOFError:
+        _say("Stopped. Nothing was stored.")
+        code = 1
+    except Exception as exc:  # any other text could hold one
+        _say(f"Stopped by an unexpected error ({type(exc).__name__}).")
+        code = 1
+    raise typer.Exit(code)
+
+
+def _cloudflare_values(ask: Ask) -> int:
+    """Ask for both values, check them, store them. The exit status."""
+    from tryout.secrets import cloudflare
+
+    before = keychain.has(cloudflare.NAME)
+    nothing = "Nothing was stored." + (" The values stored before stay." if before else "")
+    if before:
+        _say("Values are stored already. They stay until new ones are stored.")
+    _say("Nothing shows while you type or paste. Press Enter after each value.")
+    account = _value(ask, "Account ID: ", cloudflare.account_id)
+    token = _value(ask, "API token: ", cloudflare.api_token) if account else None
+    if account is None or token is None:
+        _say(f"Stopped after {_TRIES} tries. {nothing}")
+        return 1
+    credential = cloudflare.Credential(account, token)
+    _say("Checking with Cloudflare.")
+    outcome = cloudflare.check(credential)
+    _say(f"{outcome.message}\n({outcome.detail})")
+    if outcome.may_store == "ask":
+        answer = ask("Store them unchecked? Type yes (it does not show), or press Enter to stop: ")
+        if [line.lower() for line in answer] != ["yes"]:
+            _say(nothing)
+            return 1
+    elif outcome.may_store == "no":
+        _say(nothing)
+        return 1
+    cloudflare.store(credential)
+    typer.echo(
+        f"stored {cloudflare.NAME}" + (" (not checked)" if outcome.may_store == "ask" else "")
+    )
+    _say("If you copied the token, it is still on the clipboard: copy something else.")
+    return 0
+
+
+_TRIES = 3
+
+
+def _value(ask: Ask, question: str, form: Callable[[str], str]) -> str | None:
+    """One value in its form, or None after too many wrong answers."""
+    from tryout.secrets.cloudflare import FormError
+
+    for _ in range(_TRIES):
+        lines = ask(question)
+        if len(lines) == 1:
+            try:
+                return form(lines[0])
+            except FormError as exc:  # never quotes the value
+                _say(str(exc))
+        elif lines:
+            _say("That was more than one line. Enter one value at a time.")
+        else:
+            _say("Nothing was entered.")
+    return None
+
+
 @secrets_app.command("check")
 def secrets_check() -> None:
     """Print present or missing for each credential name (never the value)."""
     for name in keychain.NAMES:
-        typer.echo(f"{name} {'present' if keychain.has(name) else 'missing'}")
+        typer.echo(f"{name} {_presence(name)}")
+
+
+def _presence(name: str) -> str:
+    from tryout.secrets import cloudflare
+
+    if not keychain.has(name):
+        return "missing"
+    if name == cloudflare.NAME:
+        try:
+            cloudflare.load()
+        except keychain.KeychainError:
+            return "incomplete"
+    return "present"
 
 
 @secrets_app.command("scan")

@@ -21,6 +21,16 @@ def fake_bearer_value() -> str:
     return "abc." + "Z" * 30
 
 
+# A Cloudflare account ID is 32 hexadecimal characters; an API token is a prefix, 40 characters
+# and a checksum, or just 40 characters if it is an older one.
+FAKE_CF_ACCOUNT = "c1" + "9f3a" * 7 + "7e"
+FAKE_CF_OLD_TOKEN = "Ab3dE" * 8
+
+
+def fake_cf_token(prefix: str = "cfut_") -> str:
+    return prefix + "Xy7_Q" * 8 + "0f1e2d3c"
+
+
 def fake_account_blob() -> bytes:
     """A credential file shaped like a CLI's OAuth store, holding synthetic values only."""
     return json.dumps(
