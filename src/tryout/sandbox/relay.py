@@ -23,10 +23,10 @@ The agent is not trusted, and neither is the code of its task, which shares its 
   not fit, a reply was cut to fit, or there were too many requests), the provider's free
   allowance is, the provider refuses the key, or it had no room for too long.
 - Every read, write and wait has an end, and so has the memory a request can take. A client
-  that hangs up has its reply read to the end, for the counts.
+  that hangs up, or reads too slowly, has its reply read to the end, for the counts.
 - A line in the log holds numbers and fixed words, never anything the agent or the provider
   wrote, and no flood of requests can hide the line that ended the run. So the end of a run can
-  be judged from it.
+  be judged from it. "failed" is never the doing of a client that is slow or goes away.
 """
 
 from __future__ import annotations
@@ -97,7 +97,7 @@ class Limits:
     connect_s: float = 15.0
     first_s: float = 180.0  # until the provider begins to answer
     idle_s: float = 120.0  # between two pieces of a reply
-    write_s: float = 30.0  # until the agent has read a piece
+    write_s: float = 30.0  # the most a reply waits for the agent to read, all pieces together
     total_s: float = 900.0
     gap_s: float = 1.0  # from one request to the next: the provider allows 300 a minute
     pause_s: float = 2.0  # before a refused request is sent again; then twice as long each time
@@ -595,6 +595,7 @@ class _Agent:
     async def send(self, data: bytes) -> None:
         if self.gone:
             return
+        began = time.monotonic()
         try:
             async with asyncio.timeout(self._wait_s):
                 self._writer.write(data)
@@ -602,6 +603,7 @@ class _Agent:
         except (OSError, TimeoutError):  # a TimeoutError is an OSError too
             self.gone = True
             self._writer.transport.abort()
+        self._wait_s -= time.monotonic() - began
 
     async def begin(self) -> None:
         self.status = 200
@@ -725,7 +727,10 @@ class Relay:
     ) -> None:
         if len(self._open) > self.limits.connections:
             raise _refuse("busy", 503, "Too many connections at once.")
-        body = await _receive(reader, self.limits)
+        try:
+            body = await _receive(reader, self.limits)
+        except OSError:  # the connection was reset
+            raise _refuse("agent-gone", 400, "The connection was closed.") from None
         entry.request_bytes = len(body)
         async with self._turn:  # reading it too: it can take many times the memory of its bytes
             if self._end is not None:
