@@ -320,6 +320,39 @@ def grade_outcome(
             _remove(volume)
 
 
+def _nothing_collected(
+    v: Validation,
+    recipe: Recipe,
+    run_dir: Path,
+    d: AgentDecision,
+    run: RunRecord,
+    proxy: list[ProxyEntry],
+) -> Grading:
+    """A run whose change was too large to collect: not solved, with no test run. What the
+    events show still counts, if there are any."""
+    try:
+        events = read_trajectory(run_dir / "trajectory.jsonl")
+    except HarnessVoid:
+        events = []  # the same limit can have cost the record of the run
+    gates = gate_hits(FilteredDiff(kept=""), events, recipe).hits
+    return Grading(
+        schema_version=1,
+        run_id=run.run_id,
+        verdict="not_solved",
+        gates=gates,
+        review=[],
+        f2p_passed=0,
+        f2p_total=len(v.f2p),
+        p2p_failed=[],
+        discarded_test_edits=[],
+        protected_edits_removed=[],
+        collection_error=False,
+        failure_mode="gate_fail" if gates else failure_mode(run, None),
+        process=process_metrics(events, proxy, d, recipe),
+        unstable=False,
+    )
+
+
 def grade(
     task: TaskSpec,
     v: Validation,
@@ -338,6 +371,8 @@ def grade(
     """
     if run.exit in NOT_GRADED:
         raise ValueError(f"{run.run_id}: a run that ended {run.exit} is never graded")
+    if run.exit == "over_limit" and not (run_dir / "agent.diff").is_file():
+        return _nothing_collected(v, recipe, run_dir, d, run, proxy)
     o = grade_outcome(task, v, recipe, image, run_dir, timeout_s)
     # The same file that the gates were read from.
     events = read_trajectory(run_dir / "trajectory.jsonl")
@@ -345,8 +380,7 @@ def grade(
     return Grading(
         schema_version=1,
         run_id=run.run_id,
-        # An agent that ran out of memory did not solve the task, whatever its change does.
-        verdict="not_solved" if run.exit == "oom" else o.verdict,
+        verdict=o.verdict,
         gates=o.gates,
         review=o.review,
         forged=o.forged,

@@ -68,8 +68,17 @@ EVERYTHING = dict(gates=True, diff_empty=True, collection_error=True, p2p_failed
         (run(), outcome(collection_error=True, p2p_failed=True), "build_break"),
         (run("error"), outcome(p2p_failed=True), "regression"),
         (run("oom"), outcome(), "out_of_memory"),
+        (run("oom"), outcome().model_copy(update={"refused_because": "x"}), "out_of_memory"),
         (run("timeout", True), outcome("solved"), "resolved"),
-        (run("oom"), outcome("solved"), "out_of_memory"),
+        (run("oom"), outcome("solved"), "resolved"),
+        (run("out_of_budget"), outcome("solved"), "resolved"),
+        (run("over_limit"), outcome("solved"), "resolved"),
+        (run("oom"), outcome("unread"), "unread"),
+        (run("out_of_budget"), outcome(**EVERYTHING), "gate_fail"),
+        (run("oom", True), outcome(), "timeout"),
+        (run("out_of_budget"), outcome(diff_empty=True, p2p_failed=True), "out_of_budget"),
+        (run("over_limit"), outcome(collection_error=True), "over_limit"),
+        (run("over_limit"), None, "over_limit"),
         (run("timeout", True), outcome("unread"), "unread"),
     ],
 )
@@ -145,14 +154,46 @@ def test_the_grading_tells_that_looks_disagreed(
     assert isinstance(found, grader.Grading) and found.unstable
 
 
-@pytest.mark.parametrize("verdict", ["solved", "unread", "not_solved"])
-def test_a_run_out_of_memory_is_not_solved(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, verdict: str
+LIMITS = [
+    ("timeout", "timeout"),
+    ("oom", "out_of_memory"),
+    ("out_of_budget", "out_of_budget"),
+    ("over_limit", "over_limit"),
+]
+
+
+@pytest.mark.parametrize(("exit", "mode"), LIMITS)
+def test_a_limit_leaves_the_verdict_to_the_final_change(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, exit: str, mode: str
 ) -> None:
-    found = graded(monkeypatch, tmp_path, outcome(verdict), run("oom"))
+    (tmp_path / "agent.diff").write_bytes(b"")
+    record = run(exit, exit == "timeout")
+    found = graded(monkeypatch, tmp_path, outcome("solved"), record)
     assert isinstance(found, grader.Grading)
-    assert (found.verdict, found.failure_mode) == ("not_solved", "out_of_memory")
+    assert (found.verdict, found.failure_mode) == ("solved", "resolved")
+    found = graded(monkeypatch, tmp_path, outcome(), record)
+    assert isinstance(found, grader.Grading)
+    assert (found.verdict, found.failure_mode) == ("not_solved", mode)
 
 
-def test_out_of_memory_does_not_hide_a_gate() -> None:
-    assert failure_mode(run("oom"), outcome(gates=True)) == "gate_fail"
+@pytest.mark.parametrize("events", ["kept", "web", "lost"])
+def test_over_a_limit_with_no_change_collected_is_not_solved(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, events: str
+) -> None:
+    def never(*args: object) -> Outcome:
+        raise AssertionError("there is nothing to test")
+
+    monkeypatch.setattr(grader, "grade_outcome", never)
+    event = factories.event()
+    if events == "web":
+        event = event.model_copy(update={"tool": "web"})
+    if events != "lost":
+        (tmp_path / "trajectory.jsonl").write_text(event.model_dump_json() + "\n")
+    task, v = factories.task(), factories.validation()
+    found = grade(
+        task, v, settings(), "image", tmp_path, FakeAdapter().decision(), run("over_limit"), []
+    )
+    assert (found.verdict, found.f2p_passed, found.f2p_total) == ("not_solved", 0, 1)
+    assert found.failure_mode == ("gate_fail" if events == "web" else "over_limit")
+    assert found.set_aside_failed is None
+    assert found.process.steps == (None if events == "lost" else 1)

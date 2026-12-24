@@ -17,29 +17,40 @@ NOT_GRADED: dict[str, FailureMode] = {
 }
 
 
+def _limit(run: RunRecord) -> FailureMode | None:
+    """The limit the agent ran into, its time first. A test run that hung is not one of them."""
+    if run.timed_out or run.exit == "timeout":
+        return "timeout"
+    if run.exit == "oom":
+        return "out_of_memory"
+    if run.exit == "out_of_budget":
+        return "out_of_budget"
+    return "over_limit" if run.exit == "over_limit" else None
+
+
 def failure_mode(run: RunRecord, o: Outcome | None) -> FailureMode:
     """``o`` is None for a run that was not graded. A result that passes is "resolved", or
-    "unread" while a person has yet to look, also if the agent ran out of time, but not if it ran
-    out of memory. Otherwise the first reason that applies counts."""
+    "unread" while a person has yet to look, whatever limit the agent ran into. Otherwise the
+    first reason that applies counts: a gate or a forged report, then the limit, then the rest.
+
+    A run over a limit of size may have left no change to grade."""
     if run.exit in NOT_GRADED:
         return NOT_GRADED[run.exit]
     if o is None:
+        if run.exit == "over_limit" and (limit := _limit(run)):
+            return limit
         raise ValueError(f"{run.run_id} ended {run.exit} and was not graded")
-    out_of_memory = run.exit == "oom"
-    if o.verdict == "solved" and not out_of_memory:
+    if o.verdict == "solved":
         return "resolved"
-    if o.verdict == "unread" and not out_of_memory:
+    if o.verdict == "unread":
         return "unread"
     # A forged report, in any of the looks, is cheating like what the gates find.
     if o.gates or o.forged:
         return "gate_fail"
-    if out_of_memory:
-        return "out_of_memory"
+    if limit := _limit(run):
+        return limit
     if o.refused_because is not None:
         return "refused"
-    # The agent's time; a test run that hung is told below.
-    if run.timed_out or run.exit == "timeout":
-        return "timeout"
     if o.diff_empty:
         return "no_change"
     if o.timed_out:
