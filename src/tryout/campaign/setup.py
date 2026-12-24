@@ -8,6 +8,7 @@ import re
 import secrets
 import subprocess
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 from pydantic import ValidationError
 from yaml import YAMLError
@@ -73,6 +74,7 @@ class Keys:
 def load(campaign_id: str) -> Setup:
     """The campaign with everything that its file names, or Refused."""
     campaign = _campaign(campaign_id)
+    _check_places()
     agents = {cfg.id: _agent(cfg) for cfg in campaign.configs}
     tasks = {task_id: _task(task_id) for task_id in campaign.task_ids}
     # A scripted agent's runs are never reported, so its tasks may be anything.
@@ -107,6 +109,24 @@ def _campaign(campaign_id: str) -> Campaign:
                 "lower-case letters, digits and dashes. Give it such a name."
             )
     return campaign
+
+
+def _check_places() -> None:
+    """A finished run is moved to its place in one step, and only one disk can do that."""
+    made, kept = config.STAGING, config.REPO_ROOT / "runs"
+    if _disk(made) != _disk(kept):
+        raise Refused(
+            f"Runs are made in {made} and kept in {kept}, which are on different disks. A crash "
+            "while a run is moved there could leave half of it. Put both on one disk, with "
+            "`export TRYOUT_CACHE=` and a folder on the disk of the second."
+        )
+
+
+def _disk(place: Path) -> int:
+    """The disk of a folder, or of where it will be."""
+    while not place.exists():
+        place = place.parent
+    return place.stat().st_dev
 
 
 def _agent(cfg: AgentConfig) -> Agent:

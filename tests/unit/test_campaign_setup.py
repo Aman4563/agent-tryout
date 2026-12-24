@@ -20,6 +20,7 @@ from tryout.secrets import cloudflare
 def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(config, "REPO_ROOT", tmp_path / "root")
     monkeypatch.setattr(config, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(config, "STAGING", tmp_path / "cache" / "staging")
     return tmp_path / "root"
 
 
@@ -146,6 +147,18 @@ def test_a_campaign_of_the_scripted_agent_needs_no_frozen_tasks(root: Path) -> N
     """Its runs are never reported."""
     world.build(root, frozen=False, frozen_hash="made up")
     assert load(world.CAMPAIGN).agents["scripted"].adapter.synthetic
+
+
+def test_runs_that_would_have_to_move_to_another_disk_are_refused(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Such a move is no single step, so a crash could leave half a run in its place."""
+    disks = {config.STAGING: 1, root / "runs": 2}
+    monkeypatch.setattr(setup, "_disk", disks.__getitem__)
+    said = refusal(root)
+    assert "different disks" in said and "TRYOUT_CACHE" in said
+    disks[root / "runs"] = 1
+    assert load(world.CAMPAIGN).campaign.id == world.CAMPAIGN
 
 
 def test_the_key_is_read_only_for_the_agent_that_needs_it(

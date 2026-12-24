@@ -26,6 +26,7 @@ JOURNAL = Journal(world.CAMPAIGN, print, {"hosted": "opencode"})
 @pytest.fixture
 def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Setup:
     monkeypatch.setattr(config, "REPO_ROOT", tmp_path / "root")
+    monkeypatch.setattr(config, "STAGING", tmp_path / "cache" / "staging")
     monkeypatch.setattr(config, "CACHE", tmp_path / "cache")
     monkeypatch.setattr(config, "LOGS", tmp_path / "cache" / "logs")
     world.build(tmp_path / "root", world.HOSTED_CONFIG)

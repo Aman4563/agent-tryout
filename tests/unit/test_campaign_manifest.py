@@ -24,6 +24,7 @@ ENGINE = {"processors": 8, "memory_bytes": 16_000_000_000}
 @pytest.fixture
 def ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Setup:
     monkeypatch.setattr(config, "REPO_ROOT", tmp_path / "root")
+    monkeypatch.setattr(config, "STAGING", tmp_path / "cache" / "staging")
     world.build(tmp_path / "root", world.HOSTED_CONFIG)
     monkeypatch.setattr(manifest, "engine", lambda: dict(ENGINE))
     monkeypatch.setattr(manifest, "image_for", lambda recipe, sha: world.IMAGE)
