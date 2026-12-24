@@ -131,7 +131,10 @@ def test_other_files_are_mounted_read_only(monkeypatch: pytest.MonkeyPatch, tmp_
 
 CREDENTIAL = Credential(FAKE_CF_ACCOUNT, fake_cf_token())
 SETUP = RelaySetup(
-    CREDENTIAL, "@cf/maker/model", TokenLimits(budget_input=7, budget_output=5, context=3, output=2)
+    CREDENTIAL,
+    "@cf/maker/model",
+    TokenLimits(budget_input=7, budget_output=5, context=3, output=2),
+    time_limit_s=1800,
 )
 
 
@@ -176,6 +179,7 @@ def test_the_credential_goes_to_the_relay_only(monkeypatch: pytest.MonkeyPatch) 
         assert relay[relay.index(name) - 1] == "-e", "the name alone: docker takes the value"
     assert "TRYOUT_RELAY_MODEL=@cf/maker/model" in relay
     assert "TRYOUT_RELAY_LIMITS=7,5,2" in relay
+    assert "TRYOUT_RELAY_LASTS_S=2100" in relay, "the run's time limit and five minutes"
     _, agent, _ = calls.one("run", "agent-unit-1")
     assert not [arg for arg in agent if "RELAY" in arg]
 
@@ -236,3 +240,48 @@ def test_the_relay_is_stopped_so_that_its_log_is_whole(monkeypatch: pytest.Monke
     assert [args for args, _ in calls.made] == [
         ["stop", "-t", "10", "relay-unit-1"], ["wait", "relay-unit-1"],
     ]  # fmt: skip
+
+
+def test_the_relay_has_memory_of_its_own_and_the_proxy_keeps_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Deeply nested JSON took the relay to 114 of 128 MB."""
+    calls = Calls(monkeypatch)
+    replace(_box(), relay=SETUP).start()
+    _, relay, _ = calls.one("run", "relay-unit-1")
+    _, proxy, _ = calls.one("run", "egress-unit-1")
+    assert relay[relay.index("--memory") + 1] == "256m"
+    assert proxy[proxy.index("--memory") + 1] == "128m"
+
+
+def test_the_relay_never_runs_as_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The process that holds the key: neither its image nor its start makes it root."""
+    calls = Calls(monkeypatch)
+    replace(_box(), relay=SETUP).start()
+    _, relay, _ = calls.one("run", "relay-unit-1")
+    assert relay[relay.index("--user") + 1] == "65534:65534"
+    assert relay.count("--user") + relay.count("-u") == 1 and "--privileged" not in relay
+    dockerfile = Path(__file__).parents[2] / "docker" / "relay.Dockerfile"
+    users = [line.split()[1] for line in dockerfile.read_text().splitlines()
+             if line.startswith("USER ")]  # fmt: skip
+    assert users[-1:] == ["65534:65534"]
+
+
+def test_the_relay_opens_no_port_on_the_computer(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = Calls(monkeypatch)
+    replace(_box(), relay=SETUP).start()
+    _, relay, _ = calls.one("run", "relay-unit-1")
+    assert not [arg for arg in relay if arg.startswith(("-p", "-P", "--publish"))]
+
+
+def test_the_relay_starts_with_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = Calls(monkeypatch)
+    replace(_box(), relay=SETUP).start()
+    _, relay, _ = calls.one("run", "relay-unit-1")
+    given = {option: relay[relay.index(option) + 1] for option in
+             ("--memory", "--cpus", "--pids-limit", "--cap-drop", "--security-opt")}  # fmt: skip
+    assert given == {
+        "--memory": "256m", "--cpus": "0.5", "--pids-limit": "128", "--cap-drop": "ALL",
+        "--security-opt": "no-new-privileges",
+    }  # fmt: skip
+    assert "--read-only" in relay and "--cap-add" not in relay

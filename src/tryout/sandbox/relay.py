@@ -3,8 +3,8 @@
 This file is copied alone into the relay image, so module-level imports are standard library
 only. Run it as ``python relay.py``; it reads ``TRYOUT_RELAY_ACCOUNT_ID``, ``.._API_TOKEN``,
 ``.._MODEL`` and ``.._LIMITS`` (tokens for the run's input, for its output and for one reply,
-with commas), listens on port 8080 and writes one JSON line per request to stdout, and a last
-one when it is stopped.
+with commas) and ``.._LASTS_S``, listens on port 8080 and writes one JSON line per request to
+stdout, and a last one when it ends, which says whether it ended by itself.
 
 The agent is not trusted, and neither is the code of its task, which shares its network:
 
@@ -13,7 +13,8 @@ The agent is not trusted, and neither is the code of its task, which shares its 
   could make the provider fetch something from the web are not on the list.
 - No header of the agent goes out and none of the provider comes back. The key and the account
   are added here, for one fixed address, with normal certificate checks. No redirect is
-  followed. A reply that holds one of the two is stopped.
+  followed. A reply that holds one of the two is stopped, and so is one that runs on far past
+  its limit: in bytes, and in more pieces than the tokens it may have.
 - A request is sent only if the most it can use still fits the run's budget. What it did use is
   what the provider counted; without those counts it is the most it could have used, and the
   line says "estimate". Requests go out one at a time, so nothing is reserved twice.
@@ -22,6 +23,9 @@ The agent is not trusted, and neither is the code of its task, which shares its 
 - Four things end a run for good, and nothing more is sent: the budget is used up (a request did
   not fit, a reply was cut to fit, or there were too many requests), the provider's free
   allowance is, the provider refuses the key, or it had no room for too long.
+- The relay has an end of its own, by the clock on the wall: if nobody stops it, because the
+  program that started it is gone, it stops by itself then, and its process no longer holds the
+  key. (The container's settings hold it until the container is removed.)
 - Every read, write and wait has an end, and so has the memory a request can take. A client
   that hangs up, or reads too slowly, has its reply read to the end, for the counts.
 - A line in the log holds numbers and fixed words, never anything the agent or the provider
@@ -59,6 +63,11 @@ LISTEN_PORT = 8080
 TEMPLATE_TOKENS = 1024
 MAX_REFUSALS_LOGGED = 1000  # further ones are counted: a flood must not hide the other lines
 MAX_MESSAGES, MAX_TOOLS, MAX_LEVELS = 2000, 200, 32  # in one request
+MAX_HEADER_LINE = 8 * 1024
+# A reply is broken off once it holds more text than this for each token it may have, and a
+# spare for a short limit. A token is about four bytes, so only a reply that the service does
+# not end at the limit gets there.
+MOST_BYTES_A_TOKEN, SPARE_REPLY_BYTES = 16, 4096
 _LINE = 1 << 20
 
 StreamPair = tuple[asyncio.StreamReader, asyncio.StreamWriter]
@@ -105,7 +114,7 @@ class Limits:
     requests: int = 1000  # in one run; a real one has about a hundred
     body_bytes: int = 1 << 20
     reply_bytes: int = 16 << 20
-    connections: int = 16
+    connections: int = 8
 
 
 @dataclass
@@ -140,6 +149,7 @@ class RelayLog:
     entries: list[RelayEntry]
     whole: bool
     unlogged: int  # requests that were not sent, and only counted
+    by_itself: bool = False  # nobody stopped the relay: it reached the end of its time
 
     @property
     def used(self) -> tuple[int, int]:
@@ -191,7 +201,8 @@ def read_relay_log(text: str) -> RelayLog:
         except (ValueError, TypeError, AttributeError):
             damaged = True
     whole = end is not None and not damaged and end.get("logged") == len(entries)
-    return RelayLog(entries, whole, int(end["unlogged"]) if whole and end else 0)
+    unlogged = int(end["unlogged"]) if whole and end else 0
+    return RelayLog(entries, whole, unlogged, bool(end and end.get("by_itself")))
 
 
 class Refusal(Exception):
@@ -217,7 +228,9 @@ def _broken() -> Refusal:
 
 # --- What the agent sends ---
 
-_HEADER = re.compile(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*([^\r\n\0]*)")
+# The value is taken with the blanks around it, and stripped afterwards: a pattern that skips them
+# first tries every place to split a long run of blanks, at a cost that grows with its square.
+_HEADER = re.compile(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):([^\r\n\0]*)")
 _LENGTH = re.compile(rb"[0-9]{1,9}")
 _ROLES = ("system", "user", "assistant", "tool")
 
@@ -241,6 +254,8 @@ async def _receive(reader: asyncio.StreamReader, limits: Limits) -> bytes:
         raise _refuse("path", 404, f"Only {PATH} is here.")
     if parts[0] != b"POST":
         raise _refuse("method", 405, "Only POST is taken.")
+    if any(len(line) > MAX_HEADER_LINE for line in lines):
+        raise _refuse("size", 413, "A line of the head is too long.")
     headers = [_HEADER.fullmatch(line) for line in lines]
     if not all(headers):
         raise _refuse("form", 400, "A header is not in the right form.")
@@ -292,16 +307,45 @@ def _content(value: Any) -> bool:
     return all(_has(part, {"type": str, "text": str}) and part["type"] == "text" for part in parts)
 
 
+def _object_text(text: str) -> bool:
+    """Whether ``text``, the arguments of a call, is a JSON object. The model's template fails on
+    anything else, and the failure would look like one of the provider."""
+    try:
+        value = json.loads(text, parse_constant=_finite, parse_float=_finite)
+        json.dumps(value)  # it is written once more, to be counted
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(value, dict)
+
+
+# An escape in JSON: a whole surrogate pair, half of one, or any other. They are taken from the
+# left, so that the "ud800" behind an escaped backslash is no escape.
+_ESCAPE = re.compile(
+    r"\\(?:u[dD][89abAB][0-9a-fA-F]{2}\\u[dD][c-fC-F][0-9a-fA-F]{2}"
+    r"|(u[dD][89a-fA-F][0-9a-fA-F]{2})"
+    r"|.)"
+)
+
+
+def _without_halves(arguments: str) -> str:
+    """``arguments`` with U+FFFD for each half of a surrogate pair that is written as an escape.
+    A model can write one, the agent sends it back as it is, and the tokenizer fails on it."""
+    return _ESCAPE.sub(lambda found: "\\ufffd" if found[1] else found[0], arguments)
+
+
 def _message(value: Any) -> bool:
     if not isinstance(value, dict) or value.get("role") not in _ROLES:
         return False
     if not _content(value.get("content")):
+        return False
+    if value["role"] == "tool" and value.get("content") is None:  # the template fails on it
         return False
     calls = value.get("tool_calls", [])
     if not isinstance(calls, list) or not all(
         _has(call, {"id": str, "type": str, "function": dict})
         and call["type"] == "function"
         and _has(call["function"], {"name": str, "arguments": str})
+        and _object_text(call["function"]["arguments"])
         for call in calls
     ):
         return False
@@ -368,6 +412,13 @@ def read_request(body: bytes, model: str) -> dict[str, Any]:
             raise _refuse("field", 400, "The request has a field that is not passed on.")
     if not {"model", "messages", "stream"} <= request.keys():
         raise _refuse("field", 400, "The request needs a model, messages and stream.")
+    for message in request["messages"]:
+        for call in message.get("tool_calls", []):
+            call["function"]["arguments"] = _without_halves(call["function"]["arguments"])
+    try:  # the model's tokenizer fails on half a pair, which JSON can write and UTF-8 cannot
+        json.dumps(request, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        raise _refuse("json", 400, "A text holds half of a surrogate pair.") from None
     return request
 
 
@@ -377,14 +428,66 @@ def _dump(value: Any) -> bytes:
 
 # --- The budget ---
 
+# What the model's chat template makes of a request can be longer than the request, and it can
+# leave parts of it out. The template that is counted here is the model's public one, read on
+# 2026-12-25 at https://huggingface.co/zai-org/GLM-4.7-Flash/blob/main/chat_template.jinja
+# Its marks, such as <arg_key>, are one token each, so a token for each byte stays above it.
+
 
 Part = tuple[bytes, int]  # a hash of the tools or of one message, and its size
 
 
+def _visible(content: Any) -> str:
+    """The text of a message as the template joins it."""
+    if isinstance(content, list):
+        return "".join(part["text"] for part in content)
+    return content or ""
+
+
+def _written_arguments(arguments: str) -> int:
+    """The bytes the template writes for the arguments of a call: each name and value between
+    marks, and a value that is not text as JSON with a blank after each comma and colon."""
+    size = 0
+    for name, value in json.loads(arguments).items():
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        written = f"<arg_key>{name}</arg_key><arg_value>{text}</arg_value>"
+        size += len(written.encode("utf-8", "surrogatepass"))
+    return size
+
+
+def _size(message: dict[str, Any]) -> int:
+    """The bytes of a message, or what the template writes for it if that is more."""
+    size = len(_dump(message))
+    for call in message.get("tool_calls", []):
+        arguments = call["function"]["arguments"]
+        size += max(0, _written_arguments(arguments) - len(_dump(arguments)))
+    content = message.get("content")
+    if message["role"] == "tool" and isinstance(content, list):
+        # The parts of a result are written as they look in the template's own language.
+        written = sum(len(f"\n<tool_response>{part}</tool_response>".encode()) for part in content)
+        size += max(0, written - len(_dump(content)))
+    return size
+
+
 def _parts(request: dict[str, Any]) -> list[Part]:
     """What the provider counts in a request: the tools, and each message."""
-    values = [[request.get("tools"), request.get("tool_choice")], *request["messages"]]
-    return [(hashlib.sha256(data).digest(), len(data)) for data in map(_dump, values)]
+    # The template writes the tools with a blank after each comma and colon, as json.dumps does.
+    tools = json.dumps([request.get("tools"), request.get("tool_choice")]).encode()
+    parts = [(hashlib.sha256(tools).digest(), len(tools))]
+    for message in request["messages"]:
+        parts.append((hashlib.sha256(_dump(message)).digest(), _size(message)))
+    return parts
+
+
+def _may_be_left_out(message: dict[str, Any]) -> int:
+    """The bytes of a message that the template writes in one conversation and not in another:
+    old thoughts, and, in a reply that names none, what stands before "</think>" in its text."""
+    thoughts = message.get("reasoning_content")
+    size = len(_dump(thoughts)) if thoughts else 0
+    content = message.get("content")
+    if message["role"] == "assistant" and thoughts is None and "</think>" in _visible(content):
+        size += len(_dump(content))
+    return size
 
 
 class Meter:
@@ -400,18 +503,18 @@ class Meter:
         """The most tokens the provider can count for ``request``. If it goes on from an earlier
         one, that is what was counted for the earlier one, and a token for each byte that is
         new. For another conversation, what was in an earlier request can't be more than was
-        counted for all of that one. But old thoughts are left out by the model's template, so
-        an earlier count may not hold them. Without any of this, it is a token for each byte."""
+        counted for all of that one. But some text the model's template leaves out of old
+        replies, so an earlier count may not hold it. Without any of this, it is a token for
+        each byte."""
         parts = _parts(request)
         most = sum(size for _, size in parts)
-        thoughts = [message.get("reasoning_content") for message in request["messages"]]
-        thought = sum(len(_dump(text)) for text in thoughts if text)
+        left_out = sum(map(_may_be_left_out, request["messages"]))
         for before, tokens in reversed(self._counted):
             new = Counter(parts) - Counter(before)
             rest = sum(size * times for (_, size), times in new.items())
             if parts[: len(before)] == before:
                 return tokens + rest + TEMPLATE_TOKENS
-            most = min(most, tokens + rest + thought)
+            most = min(most, tokens + rest + left_out)
         return most + TEMPLATE_TOKENS
 
     def allow(self, request: dict[str, Any]) -> tuple[int, int]:
@@ -440,11 +543,29 @@ def _count(usage: dict[str, Any], name: str) -> int | None:
     return value if type(value) is int and 0 <= value < 1 << 40 else None
 
 
+def _text_bytes(value: Any) -> int:
+    """The bytes of what a model wrote in one delta of a reply, under whatever name."""
+    size, left = 0, [value]
+    while left:
+        item = left.pop()
+        if isinstance(item, str):
+            size += len(item.encode("utf-8", "surrogatepass"))
+        elif isinstance(item, list):
+            left += item
+        elif isinstance(item, dict):  # these three name things and are not the model's text
+            left += [v for name, v in item.items() if name not in ("role", "id", "type")]
+    return size
+
+
 class _Reply:
     """What the lines of a streamed reply say about it."""
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, max_tokens: int) -> None:
         self._model = model
+        self._max_tokens = max_tokens
+        self._most_bytes = max_tokens * MOST_BYTES_A_TOKEN + SPARE_REPLY_BYTES
+        self.written = 0  # bytes of the model's text so far
+        self.pieces = 0  # deltas that hold some of it
         self.usage: tuple[int, int, int | None] | None = None
         self.finish: str | None = None
         self.done = False
@@ -474,9 +595,20 @@ class _Reply:
                 self.usage = input_, output, cached
         choices = value.get("choices")
         for choice in choices if isinstance(choices, list) else []:
-            if isinstance(choice, dict) and isinstance(choice.get("finish_reason"), str):
+            if not isinstance(choice, dict):
+                continue
+            size = _text_bytes(choice.get("delta"))
+            self.written += size
+            self.pieces += size > 0
+            if isinstance(choice.get("finish_reason"), str):
                 self.finish = choice["finish_reason"]
         return value
+
+    @property
+    def too_long(self) -> bool:
+        # A token can hold hundreds of bytes, such as a line of "#". Each piece of a stream that
+        # holds text holds a token or more, so only more pieces than tokens say it is too long.
+        return self.written > self._most_bytes and self.pieces > self._max_tokens
 
 
 def _forms(value: str) -> list[bytes]:
@@ -669,14 +801,15 @@ class Relay:
     async def listen(self, bind: str, port: int) -> asyncio.Server:
         return await asyncio.start_server(self._accept, bind, port, limit=16384)
 
-    async def stop(self) -> None:
+    async def stop(self, *, by_itself: bool = False) -> None:
         """End what is still open, and write the last line."""
         still_open = list(self._open)
         for task in still_open:
             task.cancel()
         if still_open:
             await asyncio.wait(still_open, timeout=2)
-        self._write({"event": "end", "logged": self._logged, "unlogged": self._unlogged})
+        end = {"event": "end", "logged": self._logged, "unlogged": self._unlogged}
+        self._write({**end, "by_itself": by_itself})
 
     async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
@@ -784,11 +917,12 @@ class Relay:
         entry.tries += 1
         sent = {
             **request,
-            "max_tokens": most_output,
+            "max_tokens": most_output,  # deprecated, says the service's page, for the next one
+            "max_completion_tokens": most_output,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        reply = _Reply(self.settings.model)
+        reply = _Reply(self.settings.model, most_output)
         entry.counts = "estimate"  # unless it turns out better
         try:
             async with asyncio.timeout(self.limits.total_s):
@@ -823,7 +957,10 @@ class Relay:
         else:
             # An error instead of a reply: the request may have been read, but nothing was said.
             unanswered = entry.upstream_status not in (0, 200)
-            entry.input_tokens, entry.output_tokens = most_input, 0 if unanswered else most_output
+            # A reply that ran on past its limit shows that the limit was not kept. Then the most
+            # it could have used of what came is a token for each byte.
+            output = reply.written if reply.too_long else most_output
+            entry.input_tokens, entry.output_tokens = most_input, 0 if unanswered else output
         self.meter.charge(request, entry.input_tokens, entry.output_tokens, counted=counted)
 
     async def _pass_on(
@@ -902,7 +1039,7 @@ class Relay:
                 value = reply.read(line)
                 error = value if reply.error else None
                 withheld = not error and self._holds_a_secret(line, value)
-                if error or withheld:
+                if error or withheld or reply.too_long:
                     break
                 passed += line + b"\n"
             if passed and entry.first_ms is None:
@@ -913,6 +1050,8 @@ class Relay:
             if error:
                 entry.upstream_code = _code(json.dumps(error).encode())
                 raise _refused_by_provider(200, entry.upstream_code, b"")
+            if reply.too_long:
+                raise Refusal("failed", "too-long", 502, "The reply is too long.")
         if not reply.done:
             raise _broken()
         entry.outcome = "answered"
@@ -920,9 +1059,9 @@ class Relay:
 
     def _holds_a_secret(self, line: bytes, value: Any) -> bool:
         """Whether a line of a reply holds the key or the account ID. It is also looked at as
-        what it says, in which no character is written in another way. A secret in pieces over
-        several lines is not found; the model never sees one, so only the provider could send
-        it, and that would be in one piece."""
+        what it says, in which no character is written in another way. Other ways of writing it
+        pass: in base32, backwards, or in pieces over several lines. That is accepted: the model
+        is never shown the key, so only the provider could send it, and it has the key already."""
         said = json.dumps(value, ensure_ascii=False).encode("utf-8", "replace")
         seen = b"\n".join((line, line.lower(), said, said.lower()))
         return any(form in seen for form in self._secrets)
@@ -949,16 +1088,28 @@ def settings_from_environment() -> Settings:
     return Settings(account, token, model, budget_input, budget_output, output)
 
 
-async def serve(settings: Settings, bind: str, port: int, log: TextIO) -> None:
-    """Serve until SIGTERM."""
+def lasts_from_environment() -> int:
+    try:
+        return int(os.environ["TRYOUT_RELAY_LASTS_S"])
+    except (KeyError, ValueError):
+        raise SystemExit("the relay needs to know how long it may last") from None
+
+
+async def serve(settings: Settings, bind: str, port: int, log: TextIO, lasts_s: float) -> None:
+    """Serve until SIGTERM, or for ``lasts_s`` seconds by the clock on the wall."""
+    end = time.time() + lasts_s
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     relay = Relay(settings, log)
     server = await relay.listen(bind, port)
     print(f"relay listening on {bind}:{port}", file=sys.stderr, flush=True)
-    await stop.wait()
+    # Looked at every second: a timer of the loop stands still while the computer sleeps.
+    while not stop.is_set() and time.time() < end:
+        with contextlib.suppress(TimeoutError):
+            async with asyncio.timeout(1):
+                await stop.wait()
     server.close()  # not awaited: that would wait for the connections to close
-    await relay.stop()
+    await relay.stop(by_itself=not stop.is_set())
 
 
 def relay_image() -> str:
@@ -970,4 +1121,5 @@ def relay_image() -> str:
 
 
 if __name__ == "__main__":
-    asyncio.run(serve(settings_from_environment(), own_address(), LISTEN_PORT, sys.stdout))
+    settings, lasts_s = settings_from_environment(), lasts_from_environment()
+    asyncio.run(serve(settings, own_address(), LISTEN_PORT, sys.stdout, lasts_s))

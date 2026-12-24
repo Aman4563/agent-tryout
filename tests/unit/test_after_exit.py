@@ -9,6 +9,7 @@ import os
 import subprocess
 import tarfile
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -116,6 +117,7 @@ def engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeDocker:
     (folder / "docker").chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(config, "STAGING", tmp_path / "staging")
+    monkeypatch.setattr(config, "CACHE", tmp_path / "cache")
     monkeypatch.setattr(docker, "run", engine.run)
     monkeypatch.setattr(collect, "stream_to_file", engine.stream)
     monkeypatch.setattr(container, "egress_image", lambda: "egress:x")
@@ -577,14 +579,14 @@ def test_a_credential_file_the_harness_did_not_write_may_be_absent(
 CREDENTIAL_PAIR = cloudflare.Credential(FAKE_CF_ACCOUNT, fake_cf_token())
 
 
-def _relay_log(*outcomes: str, end: bool = True) -> bytes:
+def _relay_log(*outcomes: str, end: bool = True, by_itself: bool = False) -> bytes:
     """One request for each outcome, of 1,000 input and 10 output tokens."""
     entries = [
         RelayEntry("t", outcome, input_tokens=1000, output_tokens=10, counts="provider")  # type: ignore[arg-type]
         for outcome in outcomes
     ]
     text = "".join(json.dumps(vars(entry)) + "\n" for entry in entries)
-    last = {"event": "end", "logged": len(entries), "unlogged": 0}
+    last = {"event": "end", "logged": len(entries), "unlogged": 0, "by_itself": by_itself}
     return (text + (json.dumps(last) + "\n") * end).encode()
 
 
@@ -614,6 +616,7 @@ def _left() -> int:
 def test_a_run_keeps_the_log_of_its_relay_and_says_what_it_used(relayed: FakeDocker) -> None:
     folder, meta = _run_relayed()
     assert meta["void_reason"] is None
+    assert list((config.CACHE / "runs").iterdir()) == [], "nothing to look for later"
     assert (folder / "relay.jsonl").read_bytes() == relayed.relay_log
     assert meta["relay"] == {
         "requests": 2, "unlogged": 0, "input_tokens": 2000, "output_tokens": 20, "estimated": 0,
@@ -631,6 +634,25 @@ def test_the_relay_is_stopped_after_the_agent_is_gone(relayed: FakeDocker) -> No
     places = [calls.index(call) for call in order]
     removal = next(i for i, call in enumerate(calls) if call.startswith("rm -f") and relay in call)
     assert places == sorted(places) and places[-1] < removal
+
+
+def test_a_run_whose_relay_reached_the_end_of_its_time_is_void(relayed: FakeDocker) -> None:
+    """The agent lost its model in the middle, as after a long sleep of the computer."""
+    relayed.relay_log = _relay_log("answered", by_itself=True)
+    _, meta = _run_relayed()
+    assert meta["void_reason"].startswith("relay_ended: ")
+    assert meta["relay"] is not None, "the log is whole"
+
+
+def test_a_run_that_was_removed_leaves_nothing_to_look_for(engine: FakeDocker) -> None:
+    _run()
+    assert list((config.CACHE / "runs").iterdir()) == []
+
+
+def test_what_could_not_be_removed_is_looked_for_again(engine: FakeDocker) -> None:
+    engine.remaining["ps"] = b"agent-still-here\n"
+    folder, _ = _run()
+    assert [path.name for path in (config.CACHE / "runs").iterdir()] == [f"{folder.name}.lock"]
 
 
 INCOMPLETE = (
@@ -712,3 +734,50 @@ def test_the_credential_of_the_relay_is_redacted_like_any_other(
     assert b"[REDACTED:" in (folder / "native.ndjson").read_bytes()
     for value in (CREDENTIAL_PAIR.account_id, CREDENTIAL_PAIR.api_token):
         assert value.encode() not in kept
+
+
+def test_the_relay_of_a_run_outlasts_the_agent_by_five_minutes(
+    relayed: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[int] = []
+    monkeypatch.setattr(
+        container.AgentSandbox, "start", lambda box: seen.append(box.relay.time_limit_s)
+    )
+    _run_relayed()
+    assert seen == [spike.AGENT_TIMEOUT_S]
+
+
+def test_no_other_model_is_booked_at_the_price_of_this_one(relayed: FakeDocker) -> None:
+    with pytest.raises(spike.SpikeError, match=r"only @cf/zai-org/glm-4\.7-flash"):
+        spike.run_spike(
+            "opencode", "trivial", "enforce", record=False,
+            model="@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        )  # fmt: skip
+    assert _left() == 10_000 and relayed.calls == []
+
+
+@pytest.mark.parametrize("call", [_is_kill, _is_final_tar], ids=["at once", "while collecting"])
+def test_ctrl_c_once_the_agent_has_started_keeps_the_booking(
+    relayed: FakeDocker, call: Callable[[list[str]], bool]
+) -> None:
+    """What the agent used is not known until its relay's log is read."""
+    pressed: list[list[str]] = []
+
+    def once(args: list[str]) -> bool:
+        if call(args) and not pressed:
+            pressed.append(args)
+            return True
+        return False
+
+    relayed.interrupts = once
+    with pytest.raises(KeyboardInterrupt):
+        _run_relayed()
+    assert _left() == 10_000 - 4_999
+
+
+def test_a_run_outside_the_main_thread_still_cleans_up(engine: FakeDocker) -> None:
+    """Signals can only be set in the main thread, where a campaign's runs may not be."""
+    with ThreadPoolExecutor(1) as pool:
+        meta = pool.submit(_run).result()[1]
+    assert meta["void_reason"] is None
+    assert ["rm", "-f"] in [args[:2] for args in engine.calls]

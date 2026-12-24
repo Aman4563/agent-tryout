@@ -18,16 +18,20 @@ deletes the run.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Literal
@@ -35,7 +39,7 @@ from typing import Literal
 from tryout import config
 from tryout.agents import opencode
 from tryout.agents.base import AgentAdapter, AgentDecision, SessionIdRejected, get_adapter
-from tryout.sandbox import allowance, collect, docker, toy
+from tryout.sandbox import allowance, collect, docker, leftovers, toy
 from tryout.sandbox.container import WORKSPACE, AgentSandbox, RelaySetup
 from tryout.sandbox.relay import RelayLog, read_relay_log
 from tryout.sandbox.workspace import populate
@@ -115,13 +119,16 @@ def _relay(cfg: AgentConfig, override: dict[str, str] | None) -> RelaySetup | No
     """What the run's relay needs, or None if the agent reaches its model without one."""
     if cfg.endpoint is None or cfg.limits is None:
         return None
+    if cfg.model != opencode.MODEL:
+        # A run is booked at this model's price, and the relay's budget is counted for it.
+        raise SpikeError(f"only {opencode.MODEL} is run through the relay, not another model")
     try:
         found = cloudflare.load() if override is None else cloudflare.Credential(**override)
     except KeyError:
         raise SpikeError(
             f"no key for {cfg.endpoint} is stored yet: run `uv run tryout secrets cloudflare`"
         ) from None
-    return RelaySetup(found, cfg.model, cfg.limits)
+    return RelaySetup(found, cfg.model, cfg.limits, AGENT_TIMEOUT_S)
 
 
 def _credentials(
@@ -896,6 +903,11 @@ def _collect_into(
                 "relay_log_incomplete: the relay did not stop cleanly or a line of its log is "
                 "damaged, so requests may be missing from it"
             )
+        elif got.relay.by_itself:
+            got.reasons.append(
+                "relay_ended: the relay reached the end of its time before the run did, as after "
+                "a long sleep of the computer, so the agent lost its model"
+            )
     box.stop()
     if refused is not None:
         got.reasons.append(_session_reason(refused))
@@ -938,7 +950,23 @@ def _relay_summary(log: RelayLog | None) -> dict[str, object] | None:
     }
 
 
-def _remove(box: AgentSandbox) -> None:
+@contextmanager
+def _undisturbed() -> Iterator[None]:
+    """Ignore the signals that end the program for the block. Only the main thread can set
+    them, and only there are they delivered: elsewhere the block runs as it is."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    signals = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
+    before = {each: signal.signal(each, signal.SIG_IGN) for each in signals}
+    try:
+        yield
+    finally:
+        for each, handler in before.items():
+            signal.signal(each, handler)
+
+
+def _remove(box: AgentSandbox, *, ended: bool) -> None:
     """Remove everything the run started. A failure is printed, not raised: it would hide a run
     already kept, or the error that ended it. What is still there is named: a container may hold
     the run's credentials in its environment, the workspace volume unredacted output."""
@@ -953,7 +981,13 @@ def _remove(box: AgentSandbox) -> None:
             problems.append(f"still there: {', '.join(left)}")
     except Exception as exc:
         problems.append(f"removal by label failed ({type(exc).__name__})")
-    if problems:
+    if not problems:
+        # A run that did not get to its end may have left docker still creating what it was
+        # asked for, so the next start looks once more.
+        if ended:
+            leftovers.forget(box.run_id)
+        return
+    with contextlib.suppress(OSError):  # the terminal may be closed
         print(
             f"warning: could not remove everything of {box.run_id}: {'; '.join(problems)}. "
             "A container may hold its credentials, a volume unredacted output. Find them with "
@@ -997,18 +1031,21 @@ def run_spike(
     cfg = _config(cli, model)
     setup = _relay(cfg, secret_override)
     run_id = f"spike-{cli.replace('_', '-')}-{prompt}-{secrets.token_hex(3)}"
-    if setup is None or secret_override is not None:  # a test's credential: not the day's allowance
-        staging = _run_once(
-            adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, allowance.Use()
-        )
-    else:
-        try:
-            with allowance.booked(run_id, setup.limits) as use:
-                staging = _run_once(
-                    adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, use
-                )
-        except allowance.NoRoom as exc:
-            raise SpikeError(str(exc)) from None
+    leftovers.sweep()
+    with leftovers.held(run_id):
+        if setup is None or secret_override is not None:  # a test's credential: not booked
+            staging = _run_once(
+                adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, allowance.Use()
+            )
+        else:
+            try:
+                with allowance.booked(run_id, setup.limits) as use:
+                    staging = _run_once(
+                        adapter, cfg, prompt, egress_mode, secret_override, run_id, setup, use
+                    )
+            except allowance.NoRoom as exc:
+                leftovers.forget(run_id)
+                raise SpikeError(str(exc)) from None
     if not record:
         return staging
     root = fixtures_root if fixtures_root is not None else config.REPO_ROOT / FIXTURES
@@ -1071,6 +1108,7 @@ def _run_once(
         relay=setup,
     )
     recorded = False  # an interrupted run whose void meta.json is written
+    ended = False
     try:
         docker.volume_create(volume, labels={"tryout.run": run_id})
         populate(volume, toy.TOY_REPO, toy.toy_mirror(), [], image, {})
@@ -1128,6 +1166,7 @@ def _run_once(
         finally:
             base_tar.unlink(missing_ok=True)
             (staging / "final.tar").unlink(missing_ok=True)
+        ended = True
     except SpikeError:
         shutil.rmtree(staging, ignore_errors=True)
         raise
@@ -1140,6 +1179,8 @@ def _run_once(
             shutil.rmtree(staging, ignore_errors=True)
         raise
     finally:
-        _remove(box)
+        # Another signal to end must not cut the removal short.
+        with _undisturbed():
+            _remove(box, ended=ended)
 
     return staging

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="200" viewBox="0 0 720 200" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Helvetica, Arial, sans-serif" font-size="12">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="0.0" y="16.0" text-anchor="start" fill="#191919">pass@1: how often one run solves a task (not final)</text>
+<text x="720.0" y="16.0" text-anchor="end" fill="#b3261e">Made-up data. No agent was run.</text>
+<line x1="210.0" y1="34.0" x2="210.0" y2="170.0" stroke="#191919" stroke-width="1"/>
+<text x="210.0" y="186.0" text-anchor="middle" fill="#666666">0%</text>
+<line x1="295.0" y1="34.0" x2="295.0" y2="170.0" stroke="#e4e4e4" stroke-width="1"/>
+<text x="295.0" y="186.0" text-anchor="middle" fill="#666666">25%</text>
+<line x1="380.0" y1="34.0" x2="380.0" y2="170.0" stroke="#e4e4e4" stroke-width="1"/>
+<text x="380.0" y="186.0" text-anchor="middle" fill="#666666">50%</text>
+<line x1="465.0" y1="34.0" x2="465.0" y2="170.0" stroke="#e4e4e4" stroke-width="1"/>
+<text x="465.0" y="186.0" text-anchor="middle" fill="#666666">75%</text>
+<line x1="550.0" y1="34.0" x2="550.0" y2="170.0" stroke="#e4e4e4" stroke-width="1"/>
+<text x="550.0" y="186.0" text-anchor="middle" fill="#666666">100%</text>
+<text x="202.0" y="55.0" text-anchor="end" fill="#191919">fake-a</text>
+<text x="558.0" y="55.0" text-anchor="start" fill="#666666">88% [54–98]</text>
+<g><title>fake-a: 88% [54–98]</title><path d="M210 42.0H503.5Q507.5 42.0 507.5 46.0V56.0Q507.5 60.0 503.5 60.0H210Z" fill="#257de0"/><line x1="394.5" y1="51.0" x2="542.2" y2="51.0" stroke="#191919" stroke-width="2"/><line x1="394.5" y1="46.0" x2="394.5" y2="56.0" stroke="#191919" stroke-width="2"/><line x1="542.2" y1="46.0" x2="542.2" y2="56.0" stroke="#191919" stroke-width="2"/></g>
+<text x="202.0" y="89.0" text-anchor="end" fill="#191919">fake-b</text>
+<text x="558.0" y="89.0" text-anchor="start" fill="#666666">0% [0–35]</text>
+<g><title>fake-b: 0% [0–35]</title><path d="M210 76.0H210.0Q210.0 76.0 210.0 76.0V94.0Q210.0 94.0 210.0 94.0H210Z" fill="#257de0"/><line x1="210.0" y1="85.0" x2="327.8" y2="85.0" stroke="#191919" stroke-width="2"/><line x1="210.0" y1="80.0" x2="210.0" y2="90.0" stroke="#191919" stroke-width="2"/><line x1="327.8" y1="80.0" x2="327.8" y2="90.0" stroke="#191919" stroke-width="2"/></g>
+<text x="202.0" y="123.0" text-anchor="end" fill="#191919">fake-c</text>
+<text x="558.0" y="123.0" text-anchor="start" fill="#666666">75% [43–89]</text>
+<g><title>fake-c: 75% [43–89]</title><path d="M210 110.0H461.0Q465.0 110.0 465.0 114.0V124.0Q465.0 128.0 461.0 128.0H210Z" fill="#257de0"/><line x1="357.0" y1="119.0" x2="514.1" y2="119.0" stroke="#191919" stroke-width="2"/><line x1="357.0" y1="114.0" x2="357.0" y2="124.0" stroke="#191919" stroke-width="2"/><line x1="514.1" y1="114.0" x2="514.1" y2="124.0" stroke="#191919" stroke-width="2"/></g>
+<text x="202.0" y="157.0" text-anchor="end" fill="#191919">fake-d</text>
+<text x="558.0" y="157.0" text-anchor="start" fill="#666666">50% [25–75]</text>
+<g><title>fake-d: 50% [25–75]</title><path d="M210 144.0H376.0Q380.0 144.0 380.0 148.0V158.0Q380.0 162.0 376.0 162.0H210Z" fill="#257de0"/><line x1="295.9" y1="153.0" x2="464.1" y2="153.0" stroke="#191919" stroke-width="2"/><line x1="295.9" y1="148.0" x2="295.9" y2="158.0" stroke="#191919" stroke-width="2"/><line x1="464.1" y1="148.0" x2="464.1" y2="158.0" stroke="#191919" stroke-width="2"/></g>
+</svg>

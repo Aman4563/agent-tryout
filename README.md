@@ -86,10 +86,11 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 
 ## What does not exist yet
 
-- Running agents on the mined tasks, and the report. The commands
-  `freeze`, `run`, `grade`, `report`, `status` and `doctor` are listed but only say so.
-- A run with a real model. OpenCode has only worked with a scripted one. Claude Code and Grok need a
-  paid subscription and are left out for now.
+- Running agents on the mined tasks, and so any result. The report is built and tested on made-up
+  runs only. The commands `freeze`, `run`, `grade`, `status` and `doctor` are listed but only say so.
+- A run with a real model. Adapters for three command-line agents are written and tested without an
+  account; none has been confirmed in a real run. OpenCode has only worked with a scripted model, and
+  Claude Code and Grok need a paid subscription and are left out for now.
 - A second repository.
 
 ## What is protected, and what is not

@@ -1,0 +1,7 @@
+- cache_read_per_m: 0.1
+  cache_write_per_m: 1.25
+  checked: '2026-11-01'
+  input_per_m: 1.0
+  match: made-up-model-c
+  output_per_m: 2.0
+  source: https://example.invalid/made-up-prices

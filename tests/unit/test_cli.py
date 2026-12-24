@@ -1,9 +1,10 @@
+import signal
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
-from tryout import config
+from tryout import cli, config
 from tryout.cli import app
 from tryout.env import build
 from tryout.sandbox import workspace
@@ -33,7 +34,7 @@ def test_help_lists_commands() -> None:
 
 
 def test_unimplemented_command_exits_2() -> None:
-    result = runner.invoke(app, ["report"])
+    result = runner.invoke(app, ["freeze"])
     assert result.exit_code == 2
     assert "not implemented yet" in result.output
 
@@ -84,3 +85,15 @@ def test_a_failed_build_exits_1(built: list[str], monkeypatch: pytest.MonkeyPatc
     result = runner.invoke(app, ["build", "--repo", "click", "--commit", SHA_A])
     assert result.exit_code == 1
     assert "target_not_installed: found click" in result.output
+
+
+def test_a_hang_up_that_is_ignored_stays_ignored() -> None:
+    """As under nohup: closing the window does not end the run."""
+    hup = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    term = signal.getsignal(signal.SIGTERM)
+    try:
+        with cli._ending_as_on_ctrl_c():
+            assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, hup)
+        signal.signal(signal.SIGTERM, term)

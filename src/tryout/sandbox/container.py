@@ -75,7 +75,26 @@ EGRESS_LIMITS = [
     "--cpus",
     "0.5",
 ]
+# The relay holds the key, so it says itself that it is not root, whatever its image says. Its
+# memory has room for the largest request it takes, read into objects.
+RELAY_LIMITS = [
+    "--user",
+    "65534:65534",
+    "--read-only",
+    "--cap-drop",
+    "ALL",
+    "--security-opt",
+    "no-new-privileges",
+    "--pids-limit",
+    "128",
+    "--memory",
+    "256m",
+    "--cpus",
+    "0.5",
+]
 _READY_TIMEOUT_S = 15.0
+# The relay ends by itself this long after the run's time limit, should nobody have stopped it.
+RELAY_OUTLASTS_S = 300
 _KILL_WAIT_S = 10.0
 _PUMP_CHUNK = 1 << 16
 _POLL_S = 0.2
@@ -123,6 +142,7 @@ class RelaySetup:
     credential: Credential
     model: str  # the provider's name of the one model that is allowed
     limits: TokenLimits
+    time_limit_s: int  # of the run
     # For tests, which put a scripted model in the provider's place, with its own certificate.
     uplink: str = "bridge"
     ca_file: Path | None = None
@@ -255,6 +275,7 @@ class AgentSandbox:
         limits = setup.limits
         budget = f"{limits.budget_input},{limits.budget_output},{limits.output}"
         options = ["-e", f"TRYOUT_RELAY_MODEL={setup.model}", "-e", f"TRYOUT_RELAY_LIMITS={budget}"]
+        options += ["-e", f"TRYOUT_RELAY_LASTS_S={setup.time_limit_s + RELAY_OUTLASTS_S}"]
         for name in secret:
             options += ["-e", name]  # the value travels in the docker CLI's environment
         if setup.ca_file is not None:
@@ -267,7 +288,7 @@ class AgentSandbox:
                 "--name",
                 self.relay_name,
                 *self._label,
-                *EGRESS_LIMITS,
+                *RELAY_LIMITS,
                 *NO_IPV6,
                 "--network",
                 self.network,
@@ -376,20 +397,25 @@ class AgentSandbox:
             feeder.start()
         timed_out = False
         deadline = started + timeout_s
-        while proc.poll() is None:
-            if over_cap.is_set():
-                # Killing the docker client would leave the agent running in the container.
-                self._signal_all("KILL")
-                self._reap(proc, _KILL_WAIT_S)
-                break
-            if time.monotonic() >= deadline:
-                timed_out = True
-                self._signal_all("TERM")
-                if not self._reap(proc, grace_s):
+        try:
+            while proc.poll() is None:
+                if over_cap.is_set():
+                    # Killing the docker client would leave the agent running in the container.
                     self._signal_all("KILL")
                     self._reap(proc, _KILL_WAIT_S)
-                break
-            time.sleep(_POLL_S)
+                    break
+                if time.monotonic() >= deadline:
+                    timed_out = True
+                    self._signal_all("TERM")
+                    if not self._reap(proc, grace_s):
+                        self._signal_all("KILL")
+                        self._reap(proc, _KILL_WAIT_S)
+                    break
+                time.sleep(_POLL_S)
+        except BaseException:  # the run is stopped: the docker client goes with it
+            proc.kill()
+            proc.wait()
+            raise
         if proc.poll() is None:
             proc.kill()
             proc.wait()

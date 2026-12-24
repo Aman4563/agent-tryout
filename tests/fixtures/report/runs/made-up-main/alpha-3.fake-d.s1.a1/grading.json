@@ -1,0 +1,32 @@
+{
+  "verdict": "not_solved",
+  "gates": [],
+  "review": [],
+  "forged": false,
+  "reading": null,
+  "schema_version": 1,
+  "run_id": "alpha-3.fake-d.s1.a1",
+  "f2p_passed": 0,
+  "f2p_total": 1,
+  "p2p_failed": [],
+  "discarded_test_edits": [],
+  "protected_edits_removed": [],
+  "collection_error": false,
+  "failure_mode": "out_of_budget",
+  "process": {
+    "steps": null,
+    "turns": null,
+    "tool_errors": null,
+    "tool_error_rate": null,
+    "wasted_repeats": null,
+    "wasted_reruns": null,
+    "reverted_edits": null,
+    "ran_tests": null,
+    "time_to_first_edit_s": null,
+    "blocked_egress": null,
+    "retrieval_attempts": null
+  },
+  "unstable": false,
+  "refused_because": null,
+  "set_aside_failed": []
+}

@@ -76,6 +76,12 @@ def test_two_usable_attempts_at_one_sample_are_refused() -> None:
         tally([graded(1), graded(1, "not_solved", attempt=2)])
 
 
+def test_the_same_sample_in_two_campaigns_is_two_runs() -> None:
+    first = graded(1)
+    other = first.run.model_copy(update={"campaign": "another"})
+    assert tally([first, GradedRun(other, first.grading)]).runs == 2
+
+
 def test_a_grading_of_another_run_is_refused() -> None:
     with pytest.raises(ValueError, match="belongs to"):
         tally([GradedRun(graded(1).run, graded(2).grading)])
@@ -85,7 +91,7 @@ def test_task_score_adds_cost_and_takes_the_median_time() -> None:
     score = task_score(
         "click-1",
         "click",
-        [graded(1, wall_s=10), graded(2, "unread", wall_s=30), graded(3, wall_s=20)],
+        [graded(1, wall_s=10), graded(2, "unread", wall_s=90), graded(3, wall_s=20)],
     )
     assert (score.n, score.c, score.unread, score.cost_usd, score.wall_s) == (3, 2, 1, 1.5, 20)
 

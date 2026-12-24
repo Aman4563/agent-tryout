@@ -1,5 +1,5 @@
 # Run artifacts (published only as a scanned Release asset)
-runs/
+/runs/
 staging/
 dist/
 # Queue databases

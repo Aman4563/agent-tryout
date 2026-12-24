@@ -12,12 +12,18 @@ import contextlib
 import io
 import json
 import logging
+import os
+import signal
 import socket
+import ssl
 import struct
+import subprocess
+import time
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -197,7 +203,8 @@ async def test_a_request_is_passed_on_with_the_key_and_the_reply_is_streamed(w: 
     assert asked["line"] == f"POST /client/v4/accounts/{ACCOUNT}/ai/v1/chat/completions HTTP/1.1"
     assert asked["headers"]["authorization"] == f"Bearer {TOKEN}"
     assert asked["headers"]["host"] == "api.cloudflare.com"
-    assert asked["body"] == ask(tools=tools, tool_choice="auto", temperature=0.2)
+    sent = ask(tools=tools, tool_choice="auto", temperature=0.2)
+    assert asked["body"] == {**sent, "max_completion_tokens": 8192}
 
 
 @scenario({"text": "x" * 400, "pause_s": 0.05})
@@ -564,7 +571,8 @@ async def test_the_providers_counts_use_up_the_budget_and_nothing_goes_past_it(w
           settings=SMALL)  # fmt: skip
 async def test_the_output_asked_for_never_passes_what_is_left(w: World) -> None:
     assert [(await w.say())[0] for _ in range(3)] == [200, 200, 402]
-    assert [body["max_tokens"] for body in w.bodies] == [1_000, 400]
+    for name in ("max_tokens", "max_completion_tokens"):
+        assert [body[name] for body in w.bodies] == [1_000, 400]
 
 
 @scenario({"text": "ok", "usage": {"prompt_tokens": 10, "completion_tokens": 1_000},
@@ -1045,7 +1053,7 @@ def test_a_client_that_does_not_keep_up_is_dropped_and_still_pays(pause_s: float
             await asyncio.sleep(pause_s or 0.01)
         writer.close()
 
-    (entry,) = run(talk, [{"text": "x" * 400_000}], limits=replace(QUICK, total_s=10)).lines()
+    (entry,) = run(talk, [{"text": "x" * 120_000}], limits=replace(QUICK, total_s=10)).lines()
     assert (entry.outcome, entry.reason) == ("answered", "agent-gone")
     assert entry.counts == "provider"
 
@@ -1177,8 +1185,6 @@ def test_the_settings_come_from_the_environment(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_the_connection_to_the_provider_checks_its_certificate() -> None:
-    import ssl
-
     context = relay.tls()
     assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
     assert context.minimum_version == ssl.TLSVersion.TLSv1_3
@@ -1197,3 +1203,471 @@ def test_asyncio_does_not_log_a_connection_that_broke(caplog: pytest.LogCaptureF
     run(talk, [{"text": "x" * 200, "pause_s": 0.01}])
     holds_nothing(caplog.text)
     assert "exception was never retrieved" not in caplog.text
+
+
+# --- What one client can cost the others ---
+
+
+def test_a_header_of_spaces_costs_hardly_any_time() -> None:
+    """Sixteen such lines at once once kept the relay from everything else for many seconds."""
+    line = b"X:" + b" " * 40_000 + b"\0"
+    began = time.process_time()
+    assert relay._HEADER.fullmatch(line) is None
+    assert time.process_time() - began < 0.5
+
+
+@pytest.mark.parametrize(("size", "status"), [(8 * 1024, 200), (8 * 1024 + 1, 413)])
+def test_one_line_of_a_header_has_a_length(size: int, status: int) -> None:
+    async def talk(w: World) -> None:
+        answer = await w.send(post(ask(), "X: " + "a" * (size - 3)))
+        assert split(answer)[0] == status
+
+    (entry,) = run(talk).lines()
+    assert (entry.outcome, entry.reason) == (("answered", "") if status == 200 else
+                                             ("refused", "size"))  # fmt: skip
+
+
+def test_eight_connections_at_once_and_the_ninth_is_told_so() -> None:
+    async def talk(w: World) -> None:
+        idle = [await asyncio.open_connection("127.0.0.1", w.port) for _ in range(8)]
+        await until(lambda: len(w.relay._open) == 8)
+        status, body = split(await w.send(b""))
+        assert status == 503 and b"Too many connections" in body
+        for _, writer in idle:
+            writer.close()
+
+    run(talk)
+
+
+# --- What the model's template can make of a request ---
+
+
+def templated_calls(arguments: str) -> str:
+    """The arguments of a call as the model's template writes them."""
+    return "".join(
+        f"<arg_key>{key}</arg_key><arg_value>"
+        f"{value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}</arg_value>"
+        for key, value in json.loads(arguments).items()
+    )
+
+
+def calling(arguments: str) -> dict[str, Any]:
+    call = {"id": "1", "type": "function", "function": {"name": "f", "arguments": arguments}}
+    return {"role": "assistant", "content": "", "tool_calls": [call]}
+
+
+LIST_TOOL = {"type": "function", "function": {"name": "f", "parameters": {"enum": [1] * 5_000}}}
+MANY_KEYS = json.dumps({f"k{n}": [1, 1, 1] for n in range(500)}, separators=(",", ":"))
+SHORT_PARTS = [{"type": "text", "text": ""}] * 1_000
+TEMPLATED = {
+    "tools": (ask(tools=[LIST_TOOL]), json.dumps(LIST_TOOL, ensure_ascii=False)),
+    "arguments": (ask([*HELLO, calling(MANY_KEYS)]), templated_calls(MANY_KEYS)),
+    "a result in parts": (
+        ask([*HELLO, {"role": "tool", "content": SHORT_PARTS}]),
+        "".join(f"<tool_response>{part}</tool_response>" for part in SHORT_PARTS),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", TEMPLATED)
+def test_the_estimate_is_never_below_what_the_template_writes(name: str) -> None:
+    request, written = TEMPLATED[name]
+    assert relay.Meter(SETTINGS).most_input(request) >= len(written.encode())
+
+
+THOUGHT = "hm " * 9_000
+
+
+@pytest.mark.parametrize(
+    "old",
+    [
+        {"role": "assistant", "content": THOUGHT + "</think>fine"},
+        {"role": "assistant", "content": [{"type": "text", "text": THOUGHT + "</thi"},
+                                          {"type": "text", "text": "nk>fine"}]},
+    ],
+    ids=["in the content", "across two parts"],
+)  # fmt: skip
+def test_text_that_the_template_may_leave_out_is_not_taken_for_counted(
+    old: dict[str, Any],
+) -> None:
+    """The model's template drops what stands before "</think>" in an old reply, so what was
+    counted for an earlier request need not hold it."""
+    meter = relay.Meter(SETTINGS)
+    meter.charge(ask([HELLO[0], old, *HELLO]), 1_000, 10, counted=True)
+    assert meter.most_input(ask([old, HELLO[0]])) >= len(THOUGHT) + 1_000
+
+
+def test_content_beside_thoughts_of_its_own_is_kept_by_the_template() -> None:
+    meter = relay.Meter(SETTINGS)
+    old = {"role": "assistant", "content": THOUGHT + "</think>fine", "reasoning_content": "hm"}
+    meter.charge(ask([HELLO[0], old, *HELLO]), 1_000, 10, counted=True)
+    assert meter.most_input(ask([old, HELLO[0]])) < len(THOUGHT)
+
+
+# --- What the model's tokenizer and template fail on ---
+
+LONE = "half a pair: \ud83d"
+SCHEMA = {"type": "object", "properties": {LONE: {"type": "string"}}}
+UNWRITABLE = {
+    "content": ask([{"role": "user", "content": LONE}]),
+    "a part": ask([{"role": "user", "content": [{"type": "text", "text": "\udc00"}]}]),
+    "thoughts": ask([*HELLO, {"role": "assistant", "content": "", "reasoning_content": LONE}]),
+    "a name in a tool": ask(tools=[{"type": "function",
+                                    "function": {"name": "f", "parameters": SCHEMA}}]),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("name", UNWRITABLE)
+def test_half_of_a_surrogate_pair_is_refused_unsent(name: str) -> None:
+    async def talk(w: World) -> None:
+        assert split(await w.send(post(UNWRITABLE[name])))[0] == 400
+
+    world = run(talk)
+    (entry,) = world.lines()
+    assert (entry.outcome, entry.reason) == ("refused", "json")
+    assert world.connects == []
+
+
+def test_a_whole_surrogate_pair_is_a_character_like_any_other() -> None:
+    async def talk(w: World) -> None:
+        assert (await w.say([{"role": "user", "content": "\U0001f600"}]))[0] == 200
+
+    run(talk)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    ["", "{", "[1]", '"text"', "5", "null", "true", '{"a": NaN}', '{"a": 1e999}',
+     '{"a":' * 100_000 + "1" + "}" * 100_000],
+    ids=["nothing", "broken", "a list", "a string", "a number", "null", "true", "nan", "infinity",
+         "too deep"],
+)  # fmt: skip
+def test_the_arguments_of_a_call_must_be_an_object(arguments: str) -> None:
+    async def talk(w: World) -> None:
+        status, _ = await w.say([*HELLO, calling(arguments)])
+        assert status == 400
+
+    world = run(talk)
+    (entry,) = world.lines()
+    assert (entry.outcome, entry.reason) == ("refused", "field")
+    assert world.connects == []
+
+
+def test_half_a_pair_that_a_model_wrote_into_its_arguments_is_sent_as_another_character() -> None:
+    """OpenCode sends back what the model wrote there, and repairs it nowhere."""
+
+    async def talk(w: World) -> None:
+        assert (await w.say([*HELLO, calling('{"a": "\\ud83d", "\\ud83d": 1}')]))[0] == 200
+        sent = w.bodies[0]["messages"][1]["tool_calls"][0]["function"]["arguments"]
+        assert sent == '{"a": "\\ufffd", "\\ufffd": 1}'
+
+    run(talk)
+
+
+@pytest.mark.parametrize(
+    ("written", "sent"),
+    [
+        (r"\ud800", r"\ufffd"),
+        (r"\uDFFF", r"\ufffd"),
+        (r"\ud83d\ud83d\ude00", r"\ufffd\ud83d\ude00"),
+        (r"\ude00\ud83d", r"\ufffd\ufffd"),
+        (r"\\\ud800", r"\\\ufffd"),
+        (r"\ud83d\ude00", r"\ud83d\ude00"),
+        (r"\\ud800", r"\\ud800"),
+        (r"\u005cud800", r"\u005cud800"),
+        (r"\n\u00e9 é \"", r"\n\u00e9 é \""),
+    ],
+)
+def test_only_half_a_pair_is_changed_in_the_arguments_of_a_call(written: str, sent: str) -> None:
+    arguments = f'{{"a":  "{written}", "n": 1.50}}'
+    body = json.dumps(ask([*HELLO, calling(arguments)])).encode()
+    call = relay.read_request(body, MODEL)["messages"][1]["tool_calls"][0]
+    assert call["function"]["arguments"] == f'{{"a":  "{sent}", "n": 1.50}}'
+    assert len(call["function"]["arguments"]) == len(arguments)
+
+
+@pytest.mark.parametrize("content", [{}, {"content": None}], ids=["left out", "null"])
+def test_a_result_of_a_tool_without_content_is_refused(content: dict[str, Any]) -> None:
+    """The model's template fails on it."""
+    result = {"role": "tool", "tool_call_id": "1", **content}
+
+    async def talk(w: World) -> None:
+        assert (await w.say([*HELLO, calling("{}"), result]))[0] == 400
+
+    world = run(talk)
+    (entry,) = world.lines()
+    assert (entry.outcome, entry.reason) == ("refused", "field")
+    assert world.connects == []
+
+
+# --- A token can be long ---
+
+
+def in_pieces(pieces: list[str], tokens: int) -> Step:
+    """A reply with one piece in each line, that the provider counts as ``tokens``."""
+    chunks: list[dict[str, Any]] = [
+        {"choices": [{"index": 0, "delta": {"content": piece}}]} for piece in pieces
+    ]
+    chunks.append({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+    chunks.append({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": tokens}})
+    lines = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+    return {"raw": lines + "data: [DONE]\n\n"}
+
+
+RULE = "#" * 80 + "\n"  # one token of this model
+
+
+@pytest.mark.parametrize(("lines", "outcome"), [(200, "answered"), (201, "failed")])
+def test_a_reply_is_too_long_only_with_more_pieces_than_tokens_asked_for(
+    lines: int, outcome: str
+) -> None:
+    """Each piece holds a token or more, and a token can hold hundreds of bytes."""
+
+    async def talk(w: World) -> None:
+        await w.say(max_tokens=200)
+
+    empty = [""] * 500  # these hold no token
+    (entry,) = run(talk, [in_pieces([*empty, *[RULE] * lines], 200)]).lines()
+    assert entry.outcome == outcome
+    if outcome == "answered":
+        assert (entry.output_tokens, entry.counts) == (200, "provider")
+    else:
+        assert entry.reason == "too-long"
+
+
+def test_a_server_with_a_certificate_of_its_own_gets_no_connection(tmp_path: Path) -> None:
+    key, certificate = tmp_path / "key.pem", tmp_path / "certificate.pem"
+    subprocess.run(
+        ["openssl", "req", "-x509", "-nodes", "-days", "2", "-newkey", "rsa:2048",
+         "-subj", "/CN=localhost", "-keyout", str(key), "-out", str(certificate)],
+        check=True, capture_output=True,
+    )  # fmt: skip
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate, key)
+
+    async def main() -> None:
+        async def serve(_: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            writer.close()
+
+        server = await asyncio.start_server(serve, "127.0.0.1", 0, ssl=context)
+        async with server:
+            with pytest.raises(ssl.SSLCertVerificationError):
+                await relay._open("127.0.0.1", server.sockets[0].getsockname()[1])
+
+    asyncio.run(main())
+
+
+# --- Who ended it ---
+
+
+def test_the_last_line_says_when_the_relay_ended_by_itself() -> None:
+    assert read_relay_log(serve_until_its_end(0.5)).by_itself
+    assert not read_relay_log('{"event": "end", "logged": 0, "unlogged": 0}').by_itself
+
+
+def test_a_relay_that_is_told_to_stop_did_not_end_by_itself() -> None:
+    log = io.StringIO()
+    port = free_port()
+
+    async def main() -> None:
+        running = asyncio.create_task(relay.serve(SETTINGS, "127.0.0.1", port, log, 3_600))
+        for _ in range(200):
+            with contextlib.suppress(OSError):
+                _, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.close()
+                break
+            await asyncio.sleep(0.01)
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.wait_for(running, 5)
+
+    asyncio.run(main())
+    read = read_relay_log(log.getvalue())
+    assert read.whole and not read.by_itself
+
+
+# --- How long a reply may be ---
+
+
+@scenario({"text": "ok"}, settings=replace(SETTINGS, output=700))
+async def test_the_length_of_a_reply_is_asked_for_under_both_names(w: World) -> None:
+    """The service's page names max_completion_tokens, and calls max_tokens deprecated."""
+    assert (await w.say())[0] == 200
+    assert (w.bodies[0]["max_tokens"], w.bodies[0]["max_completion_tokens"]) == (700, 700)
+
+
+FAR = "word " * 20_000  # 100,000 bytes, for a limit of 100 tokens
+TOO_LONG = {
+    "text": {"text": FAR},
+    "thoughts": {"reasoning": FAR},
+    "arguments of a call": {"tools": [{"name": "write", "arguments": {"content": FAR}}]},
+}
+
+
+@pytest.mark.parametrize("name", TOO_LONG)
+def test_a_reply_clearly_longer_than_asked_is_broken_off_and_paid_for(name: str) -> None:
+    told: list[tuple[int, bytes]] = []
+
+    async def talk(w: World) -> None:
+        told.append(await w.say(max_tokens=100))
+
+    world = run(talk, [TOO_LONG[name]])
+    (entry,) = world.lines()
+    assert (entry.outcome, entry.reason, entry.counts) == ("failed", "too-long", "estimate")
+    body = told[0][1]
+    got = sum(relay._text_bytes(c["delta"]) for o in objects(body) for c in o["choices"])
+    assert b"[DONE]" not in body and got <= 16 * 100 + 4096, "no more than that is passed on"
+    # What had come by then was more than asked for, so it is charged as that.
+    assert entry.output_tokens > 16 * 100 + 4096, "a token for each byte that came"
+    assert world.relay.meter.output_left == SETTINGS.budget_output - entry.output_tokens
+
+
+@pytest.mark.parametrize(("limit", "size"), [(1, 4_000), (500, 12_000), (8192, 100_000)])
+def test_a_reply_that_may_be_as_long_as_asked_is_passed_on(limit: int, size: int) -> None:
+    """A token is often several letters, and now and then a long run of them."""
+
+    async def talk(w: World) -> None:
+        status, body = await w.say(max_tokens=limit)
+        assert status == 200 and len(text_of(body)) == size
+
+    (entry,) = run(talk, [{"text": "x" * size}]).lines()
+    assert (entry.outcome, entry.counts) == ("answered", "provider")
+
+
+# --- Its own end ---
+
+
+def free_port() -> int:
+    with socket.socket() as found:
+        found.bind(("127.0.0.1", 0))
+        return int(found.getsockname()[1])
+
+
+def serve_until_its_end(lasts_s: float, *, sleeps: Callable[[], None] | None = None) -> str:
+    """The log of a relay that nobody stops, with one request still coming in at its end.
+    ``sleeps`` is called once the request is open."""
+    log = io.StringIO()
+    port = free_port()
+
+    async def main() -> None:
+        running = asyncio.create_task(relay.serve(SETTINGS, "127.0.0.1", port, log, lasts_s))
+        for _ in range(200):
+            with contextlib.suppress(OSError):
+                _, writer = await asyncio.open_connection("127.0.0.1", port)
+                break
+            await asyncio.sleep(0.01)
+        writer.write(b"POST /v1/chat/completions HTTP/1.1\r\n")
+        await asyncio.sleep(0.1)
+        assert not running.done(), "not before its time"
+        if sleeps:
+            sleeps()
+        await asyncio.wait_for(running, 5)
+        with pytest.raises(OSError):
+            await asyncio.open_connection("127.0.0.1", port)
+        writer.close()
+
+    asyncio.run(main())
+    return log.getvalue()
+
+
+def test_the_relay_ends_by_itself_and_its_log_is_whole() -> None:
+    log = read_relay_log(serve_until_its_end(0.5))
+    assert log.whole and [entry.outcome for entry in log.entries] == ["stopped"]
+
+
+def test_it_ends_by_the_clock_on_the_wall(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A computer that slept for an hour has not run for an hour, but the hour is over."""
+    later: list[float] = []
+    real = time.time
+    monkeypatch.setattr(relay.time, "time", lambda: real() + sum(later))
+    log = serve_until_its_end(3_600, sleeps=lambda: later.append(3_601.0))
+    assert read_relay_log(log).whole
+
+
+def test_how_long_it_lasts_comes_from_the_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TRYOUT_RELAY_LASTS_S", "2100")
+    assert relay.lasts_from_environment() == 2100
+    for wrong in ("", "soon"):
+        monkeypatch.setenv("TRYOUT_RELAY_LASTS_S", wrong)
+        with pytest.raises(SystemExit):
+            relay.lasts_from_environment()
+    monkeypatch.delenv("TRYOUT_RELAY_LASTS_S")
+    with pytest.raises(SystemExit):
+        relay.lasts_from_environment()
+
+
+# --- Rules that no other test holds ---
+
+
+def stopped_by_the_relay(line: str) -> None:
+    """A reply of one line that is stopped, and of which the agent sees nothing."""
+    answers: list[bytes] = []
+
+    async def talk(w: World) -> None:
+        answers.append(await w.send(post(ask())))
+
+    world = run(talk, [{"raw": f'data: {{"choices": []}}\n\n{line}\n\ndata: [DONE]\n\n'}])
+    assert world.lines()[0].outcome == "withheld", line
+    holds_nothing(answers[0])
+    assert line.encode() not in answers[0]
+
+
+@pytest.mark.parametrize(
+    "line", [": {}", "data: not JSON {}", "event: {}", 'data: {{"cut": "{}'],
+    ids=["a comment", "text", "another field", "broken JSON"],
+)  # fmt: skip
+@pytest.mark.parametrize("secret", [TOKEN, ACCOUNT], ids=["key", "account"])
+def test_the_key_is_looked_for_in_lines_that_are_not_json(line: str, secret: str) -> None:
+    stopped_by_the_relay(line.format(secret))
+
+
+@pytest.mark.parametrize("encode", [base64.b64encode, base64.urlsafe_b64encode])
+@pytest.mark.parametrize("before", [0, 1, 2])
+@pytest.mark.parametrize("secret", [TOKEN, ACCOUNT], ids=["key", "account"])
+def test_the_key_is_found_in_base64_wherever_it_begins(
+    secret: str, before: int, encode: Callable[[bytes], bytes]
+) -> None:
+    text = encode(b"." * before + secret.encode() + b" and more").decode()
+    chunk = {"choices": [{"index": 0, "delta": {"content": text}}]}
+    stopped_by_the_relay(f"data: {json.dumps(chunk)}")
+
+
+READ = {"name": "read", "description": "Reads."}
+CALL = {"id": "1", "type": "function", "function": {"name": "read", "arguments": "{}"}}
+ONE_MORE = {"url": "http://elsewhere.test/a.png"}
+
+
+def said(call: dict[str, Any]) -> dict[str, Any]:
+    return ask([*HELLO, {"role": "assistant", "content": "", "tool_calls": [call]}])
+
+
+EXTRA = {
+    "in a tool": ask(tools=[{"type": "function", "function": READ, **ONE_MORE}]),
+    "in a tool's function": ask(tools=[{"type": "function", "function": {**READ, **ONE_MORE}}]),
+    "in a call": said({**CALL, **ONE_MORE}),
+    "in a call's function": said({**CALL, "function": {**CALL["function"], **ONE_MORE}}),
+}
+
+
+@pytest.mark.parametrize("name", EXTRA)
+def test_a_field_that_is_not_listed_is_not_passed_on_from_inside(name: str) -> None:
+    async def talk(w: World) -> None:
+        assert split(await w.send(post(EXTRA[name])))[0] == 400
+
+    world = run(talk)
+    (entry,) = world.lines()
+    assert (entry.outcome, entry.reason) == ("refused", "field")
+    assert world.connects == []
+
+
+def test_every_wait_and_size_of_the_relay_has_a_limit() -> None:
+    given = relay.Relay(SETTINGS, io.StringIO()).limits
+    most = {
+        "head_s": 10, "body_s": 30, "connect_s": 15, "first_s": 180, "idle_s": 120, "write_s": 30,
+        "total_s": 900, "pause_s": 2, "hold_s": 300, "requests": 1000, "body_bytes": 1 << 20,
+        "reply_bytes": 16 << 20, "connections": 8,
+    }  # fmt: skip
+    got = asdict(given)
+    assert got.pop("gap_s") == 1.0, "the provider allows 300 a minute"
+    assert got.keys() == most.keys()
+    for name, value in got.items():
+        assert 0 < value <= most[name], name
