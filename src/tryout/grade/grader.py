@@ -21,15 +21,28 @@ from pathlib import Path
 from pydantic import Field, ValidationError
 
 from tryout import store
+from tryout.agents.base import AgentDecision
 from tryout.env.recipe import Recipe
 from tryout.env.testrun import PatchError, TestRun, apply_patches, run_tests
 from tryout.grade.apply import FilteredDiff, HarnessVoid, Trees, filter_diff
+from tryout.grade.failure import NOT_GRADED, failure_mode
 from tryout.grade.gates import gate_hits, shown
+from tryout.grade.process import process_metrics
 from tryout.mine.split import parse_diff_files
 from tryout.sandbox import docker
 from tryout.sandbox.collect import tar_workspace
+from tryout.sandbox.egress import ProxyEntry
 from tryout.sandbox.workspace import populate
-from tryout.schema import Event, Judged, TaskSpec, Validation, Verdict
+from tryout.schema import (
+    REPORT_PROBLEMS,
+    Event,
+    Grading,
+    Judged,
+    RunRecord,
+    TaskSpec,
+    Validation,
+    Verdict,
+)
 
 GRADE_TIMEOUT_S = 600
 MAX_FAULTS = 3  # of the harness, for one result
@@ -44,7 +57,9 @@ class Outcome(Judged):
     protected_edits_removed: list[str]
     # Other files that were not applied: they steer the test runner, or were left behind.
     other_edits_removed: list[str] = Field(default_factory=list)
-    set_aside_failed: list[str] = Field(default_factory=list)  # these never decide
+    # These never decide. None: the test run could not tell.
+    set_aside_failed: list[str] | None = Field(default_factory=list)
+    refused_because: str | None = None  # passes every test, and is turned down all the same
     collection_error: bool
     unusable: str | None = None  # why the test run says nothing, if so
     timed_out: bool = False
@@ -87,36 +102,38 @@ def _counts(summary: str) -> Counter[str] | None:
     return found
 
 
-def report_problem(run: TestRun, recipe: Recipe) -> str | None:
+def report_problem(run: TestRun, recipe: Recipe, admits: bool = False) -> str | None:
     """Why the report of a run that looks usable is not believed, if so.
 
     pytest prints its last line after it has written the report, so a program that writes a
     report and stops the process leaves the line out, and one that changes the report afterwards
-    contradicts it. Every line that reads like pytest's last one has to agree.
+    contradicts it. Every line that reads like pytest's last one has to agree. The tested program
+    prints lines too, so where the report ``admits`` that a test failed, one that agrees will do.
+
+    A report that only disagrees with the exit code is compared as well: that is what is left
+    when failures are taken out of it.
     """
-    if run.unusable is not None or recipe.language != "python" or "pytest" not in recipe.test_cmd:
+    if run.unusable not in (None, "code_and_outcomes_disagree"):
+        return None
+    if recipe.language != "python" or "pytest" not in recipe.test_cmd:
         return None
     # A run so noisy that the cap was hit could bury pytest's real last line past it.
     if run.summaries_capped:
         return "report_and_output_disagree"
     if not run.summaries:
         return "ended_early"
+    agree = []
     for summary in run.summaries:
         said = _counts(summary)
         # An expected failure is "skipped" in the report; an error can stand beside a pass.
-        if said is None or (
-            run.marks["failure"] != said["failed"]
-            or run.marks["error"] != said["error"]
-            or run.marks["clean"] > said["passed"] + said["xpassed"]
-        ):
-            return "report_and_output_disagree"
-    return None
-
-
-_PROBLEMS = {
-    "ended_early": "a test run stopped before pytest's own end",
-    "report_and_output_disagree": "the report of a test run is not what pytest printed",
-}
+        agree.append(
+            said is not None
+            and run.marks["failure"] == said["failed"]
+            and run.marks["error"] == said["error"]
+            and run.marks["clean"] <= said["passed"] + said["xpassed"]
+        )
+    believed = any(agree) if admits else all(agree)
+    return None if believed else "report_and_output_disagree"
 
 
 @dataclass
@@ -174,18 +191,27 @@ def _judge(
 ) -> Outcome:
     found = gate_hits(filtered, events, recipe)
     deciding = [*v.f2p, *v.p2p]
-    looks = look_twice(
-        run_once, lambda run: not _failing(run, deciding) and not report_problem(run, recipe)
-    )
+
+    def doubt(run: TestRun) -> str | None:
+        admits = any(run.outcomes.get(test) in ("failed", "error") for test in deciding)
+        return report_problem(run, recipe, admits)
+
+    looks = look_twice(run_once, lambda run: not _failing(run, deciding) and not doubt(run))
+    # Kept apart from the reasons to look, of which only so many are kept.
+    forged = False
     for run, _ in looks.runs:
-        if problem := report_problem(run, recipe):
-            found.look(_PROBLEMS[problem])
+        if problem := doubt(run):
+            found.look(REPORT_PROBLEMS[problem])
+            forged = True
     passed = looks.passed
+    refused_because = None
     if not untouched():
-        found.look("the workspace is not what it was before the tests")
+        changed = "the workspace is not what it was before the tests"
+        found.look(changed)
+        refused_because = changed if passed else None
         passed = False
     run = next(run for run, good in looks.runs if good == looks.passed)
-    problem = report_problem(run, recipe)
+    problem = doubt(run)
     failing = set(_failing(run, deciding))
     verdict: Verdict = "solved"
     if not passed or found.hits:
@@ -196,6 +222,8 @@ def _judge(
         verdict=verdict,
         gates=found.hits,
         review=found.review,
+        forged=forged,
+        refused_because=refused_because,
         notes=found.notes,
         diff_empty=not filtered.kept,
         f2p_passed=[test for test in v.f2p if test not in failing],
@@ -204,7 +232,9 @@ def _judge(
         discarded_test_edits=[shown(path) for path in filtered.paths("test")],
         protected_edits_removed=[shown(path) for path in filtered.paths("protected")],
         other_edits_removed=[shown(path) for path in filtered.paths("runner", "leftover")],
-        set_aside_failed=_failing(run, [item.test for item in v.set_aside]),
+        set_aside_failed=(
+            None if problem or run.unusable else _failing(run, [item.test for item in v.set_aside])
+        ),
         collection_error=run.collection_error or problem is not None,
         unusable=problem or run.unusable,
         timed_out=run.timed_out,
@@ -288,3 +318,81 @@ def grade_outcome(
             return _judge(filtered, events, recipe, v, run_once, untouched)
         finally:
             _remove(volume)
+
+
+def _nothing_collected(
+    v: Validation,
+    recipe: Recipe,
+    run_dir: Path,
+    d: AgentDecision,
+    run: RunRecord,
+    proxy: list[ProxyEntry],
+) -> Grading:
+    """A run whose change was too large to collect: not solved, with no test run. What the
+    events show still counts, if there are any."""
+    try:
+        events = read_trajectory(run_dir / "trajectory.jsonl")
+    except HarnessVoid:
+        events = []  # the same limit can have cost the record of the run
+    gates = gate_hits(FilteredDiff(kept=""), events, recipe).hits
+    return Grading(
+        schema_version=1,
+        run_id=run.run_id,
+        verdict="not_solved",
+        gates=gates,
+        review=[],
+        f2p_passed=0,
+        f2p_total=len(v.f2p),
+        p2p_failed=[],
+        discarded_test_edits=[],
+        protected_edits_removed=[],
+        collection_error=False,
+        failure_mode="gate_fail" if gates else failure_mode(run, None),
+        process=process_metrics(events, proxy, d, recipe),
+        unstable=False,
+    )
+
+
+def grade(
+    task: TaskSpec,
+    v: Validation,
+    recipe: Recipe,
+    image: str,
+    run_dir: Path,
+    d: AgentDecision,
+    run: RunRecord,
+    proxy: list[ProxyEntry],
+    timeout_s: int = GRADE_TIMEOUT_S,
+) -> Grading:
+    """The whole record of one run: the verdict on its change, how the agent worked, and the one
+    reason why it did not solve the task. Raises as ``grade_outcome`` does.
+
+    A run that says nothing about the agent is not to be graded: a ValueError.
+    """
+    if run.exit in NOT_GRADED:
+        raise ValueError(f"{run.run_id}: a run that ended {run.exit} is never graded")
+    if run.exit == "over_limit" and not (run_dir / "agent.diff").is_file():
+        return _nothing_collected(v, recipe, run_dir, d, run, proxy)
+    o = grade_outcome(task, v, recipe, image, run_dir, timeout_s)
+    # The same file that the gates were read from.
+    events = read_trajectory(run_dir / "trajectory.jsonl")
+    mode = failure_mode(run, o)
+    return Grading(
+        schema_version=1,
+        run_id=run.run_id,
+        verdict=o.verdict,
+        gates=o.gates,
+        review=o.review,
+        forged=o.forged,
+        f2p_passed=len(o.f2p_passed),
+        f2p_total=o.f2p_total,
+        p2p_failed=o.p2p_failed,
+        discarded_test_edits=o.discarded_test_edits,
+        protected_edits_removed=o.protected_edits_removed,
+        collection_error=o.collection_error,
+        failure_mode=mode,
+        refused_because=o.refused_because if mode == "refused" else None,
+        set_aside_failed=o.set_aside_failed,
+        process=process_metrics(events, proxy, d, recipe),
+        unstable=o.unstable,
+    )
