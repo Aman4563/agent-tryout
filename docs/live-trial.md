@@ -58,10 +58,35 @@ tokens × 0.0055 + output tokens × 0.0364.
 | `budget`, `cut` | The run used up its tokens | Nothing: this is a result of the agent |
 | `rejected` | The service takes the request for a wrong one | Keep the folder: the relay or the settings need a change |
 | `refused` | The relay did not pass a request on; `reason` says why | With `field`, `model` or `path`, the same |
-| `failed` | No connection, or an error of the service | Try again. If it stays, look at `reason` |
+| `failed` | No connection, or an error of the service; with `too-long`, a reply that ran on far past its limit | Try again. If it stays, look at `reason` |
+| `stopped` | The relay was stopped while the request was open | Nothing, if you stopped the run. Otherwise the run took longer than its time limit and five minutes |
 | `withheld` | A reply held the key or the account ID | Make a new token, then find out how it got there |
 
 A run whose `void_reason` is not null counts for nothing, whatever the rest says.
+
+## If you stop a run
+
+Ctrl-C, closing the terminal window and `kill` with the command's process number all remove the run's
+containers, network and volume. The 4,999 neurons stay booked until the end of the next day (00:00
+UTC), because nothing can tell how many of them were used.
+
+A crash, `kill -9` or a power cut removes nothing. The relay then stops by itself five minutes after
+the run's time limit, so no later than 35 minutes after it started, by the clock on the wall. Its
+container still holds the key in its settings until it is removed. The next
+`uv run tryout spike ...` removes what such a run left behind, its unfinished output included, and
+says what that was.
+
+To look for leftovers yourself (they all carry the label `tryout.run`):
+
+```sh
+docker ps -a --filter label=tryout.run
+docker network ls --filter label=tryout.run
+docker volume ls --filter label=tryout.run
+```
+
+What is listed there for a run that is no longer going on can be removed with `docker rm -f`,
+`docker network rm` and `docker volume rm`. Its unfinished output, not yet cleared of secrets, is in
+a folder with its name under `~/.cache/agent-tryout/staging`; delete it.
 
 ## After it
 

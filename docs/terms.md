@@ -63,8 +63,20 @@ aimed at this project's own relay, with a scripted model behind it, and never at
 
 Replies are kept to measure the agent and to show what happened, and for nothing else.
 
-**What happens to what is sent.** Workers AI states that it keeps neither requests nor replies and
-does not train on them ([data usage](https://developers.cloudflare.com/workers-ai/platform/data-usage/)).
+**What happens to what is sent.**
+[Data usage](https://developers.cloudflare.com/workers-ai/platform/data-usage/), read on 25 December
+2026:
+
+> For standard inference requests that do not invoke a stateful feature, Cloudflare does not retain
+> inputs or outputs after they are no longer needed to process the request and deliver the response,
+> subject to the limited exceptions below.
+
+The exceptions are content that Cloudflare must analyze or keep to meet legal obligations and its
+commitments; it says that such content is not used to train models. It may also keep data about a
+request without its content, such as times, sizes and token counts. And it states:
+
+> Cloudflare does not use Customer Content processed by Workers AI to train AI models.
+
 What is sent is the code of public repositories, their issues and the agent's own messages.
 
 A new version of the general agreement applies from 15 January 2027. The three passages quoted from it
