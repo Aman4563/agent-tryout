@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "campaign": "made-up-main",
+  "tool_sha": "0000000000000000000000000000000000000000000000000000000000000000",
+  "cli": {},
+  "images": {},
+  "configs": [
+    {
+      "id": "fake-a",
+      "agent": "fake",
+      "model": "made-up-model-a",
+      "effort": null,
+      "max_budget_usd": null,
+      "max_turns": null,
+      "extra_args": [],
+      "limits": {
+        "budget_input": 2000000,
+        "budget_output": 200000,
+        "context": 128000,
+        "output": 16000
+      },
+      "endpoint": "Made-up Host"
+    },
+    {
+      "id": "fake-b",
+      "agent": "fake",
+      "model": "made-up-model-b",
+      "effort": null,
+      "max_budget_usd": null,
+      "max_turns": null,
+      "extra_args": [],
+      "limits": {
+        "budget_input": 2000000,
+        "budget_output": 200000,
+        "context": 128000,
+        "output": 16000
+      },
+      "endpoint": "Made-up Host"
+    },
+    {
+      "id": "fake-c",
+      "agent": "fake",
+      "model": "made-up-model-c",
+      "effort": null,
+      "max_budget_usd": null,
+      "max_turns": null,
+      "extra_args": [],
+      "limits": null,
+      "endpoint": null
+    },
+    {
+      "id": "fake-d",
+      "agent": "fake",
+      "model": "made-up-model-d",
+      "effort": null,
+      "max_budget_usd": null,
+      "max_turns": null,
+      "extra_args": [],
+      "limits": null,
+      "endpoint": null
+    }
+  ],
+  "frozen_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+  "bootstrap_seed": 4563,
+  "amendments": [
+    {
+      "night": "2026-11-02",
+      "reason": "made-up amendment"
+    }
+  ]
+}
