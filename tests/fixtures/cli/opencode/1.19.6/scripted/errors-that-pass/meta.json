@@ -1,0 +1,32 @@
+{
+  "argv_without_prompt": [
+    "/opt/cli/opencode",
+    "run",
+    "--format",
+    "json",
+    "-m",
+    "relay/@cf/zai-org/glm-4.7-flash",
+    "--auto",
+    "--dir",
+    "/workspace"
+  ],
+  "exit": 0,
+  "wall_s": 20.42381289299999,
+  "timed_out": false,
+  "oom": false,
+  "capped": null,
+  "proxy_log_capped": false,
+  "exports_skipped": null,
+  "model": "@cf/zai-org/glm-4.7-flash",
+  "relay": {
+    "requests": 7,
+    "unlogged": 0,
+    "input_tokens": 57865,
+    "output_tokens": 16456,
+    "estimated": 3,
+    "held_ms": 0,
+    "ended_by": null
+  },
+  "account_ids": 1,
+  "void_reason": null
+}

@@ -1,0 +1,3 @@
+{"ts":"2026-12-24T17:41:00.587031+00:00","outcome":"answered","reason":"","status":200,"upstream_status":200,"upstream_code":0,"request_bytes":29696,"reply_bytes":2805,"first_ms":21,"ms":22,"held_ms":0,"retry_after_s":null,"input_tokens":7424,"output_tokens":16,"cached_tokens":0,"counts":"provider","model":"as-asked","tries":1}
+{"ts":"2026-12-24T17:41:00.676420+00:00","outcome":"cut","reason":"","status":200,"upstream_status":200,"upstream_code":0,"request_bytes":30343,"reply_bytes":1572,"first_ms":927,"ms":929,"held_ms":0,"retry_after_s":null,"input_tokens":7586,"output_tokens":200,"cached_tokens":0,"counts":"provider","model":"as-asked","tries":1}
+{"event":"end","logged":2,"unlogged":0}

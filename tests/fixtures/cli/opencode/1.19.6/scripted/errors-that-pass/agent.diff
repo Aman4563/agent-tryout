@@ -1,0 +1,108 @@
+diff --git a/.pytest_cache/.gitignore b/.pytest_cache/.gitignore
+new file mode 100644
+index 0000000..bc1a1f6
+--- /dev/null
++++ b/.pytest_cache/.gitignore
+@@ -0,0 +1,2 @@
++# Created by pytest automatically.
++*
+diff --git a/.pytest_cache/CACHEDIR.TAG b/.pytest_cache/CACHEDIR.TAG
+new file mode 100644
+index 0000000..fce15ad
+--- /dev/null
++++ b/.pytest_cache/CACHEDIR.TAG
+@@ -0,0 +1,4 @@
++Signature: 8a477f597d28d172789f06886806bc55
++# This file is a cache directory tag created by pytest.
++# For information about cache directory tags, see:
++#	https://bford.info/cachedir/spec.html
+diff --git a/.pytest_cache/README.md b/.pytest_cache/README.md
+new file mode 100644
+index 0000000..b89018c
+--- /dev/null
++++ b/.pytest_cache/README.md
+@@ -0,0 +1,8 @@
++# pytest cache directory #
++
++This directory contains data from the pytest's cache plugin,
++which provides the `--lf` and `--ff` options, as well as the `cache` fixture.
++
++**Do not** commit this to version control.
++
++See [the docs](https://docs.pytest.org/en/stable/how-to/cache.html) for more information.
+diff --git a/.pytest_cache/v/cache/nodeids b/.pytest_cache/v/cache/nodeids
+new file mode 100644
+index 0000000..aa626b4
+--- /dev/null
++++ b/.pytest_cache/v/cache/nodeids
+@@ -0,0 +1,3 @@
++[
++  "tests/test_calc.py::test_mul"
++]
+\ No newline at end of file
+diff --git a/tests/__pycache__/test_calc.cpython-312-pytest-9.2.0.pyc b/tests/__pycache__/test_calc.cpython-312-pytest-9.2.0.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..3fa2623e52d45691eedfd1742e1a3c2c1b493ccf
+GIT binary patch
+literal 1396
+zcma)6J8u&~5Z=9)A0#A!CJ6$Z0x2s+PV9t$CCsCs%@1&My7<oE<j!~5J(D<`C4^Fh
+zM-eFnDfk1(E&qas01;><L_y^aDO4#Cv-h$INMv<4^UcmTv$L~%_il7FFC&E7Z};b>
+z51;?~4mcfBjE>6yULg~i*hV!RYRQr75=M?vQ?c+!w&rAN8NiAu?<low2NSg~608u+
+zWv6Y|<7}bIf)wi>E3gQp#$8C!#Xe3*0Sa(0E}$!!a#s$dKwh6ksH+4D`|6A6aI7f_
+z8fX(Z4Q#3+rXlrWhN=0PgtI0pI5m2){RpwCq5Sz%G%)>isux#Gha*N(cMATFXkn;l
+zu#11h1SrY=A09p<PdXz{PIzYKwYsfA&s8&P<^r{eLre3=l8p^jHlEB4bf6`f68#je
+z&la3Eyck{yUZpE{5XrCfMKk*1toouE1fNLND#6>8YqMTwnXvrh7!;}nfffjx6}n8=
+zTsW~r7|C}F)yQ2TjEamz<uZ_kC=0P9#Ig{T?J<Kfi~3=7sYDo8ybkDG7|8Q?y^e1&
+zUpFY9(Cdb6>(ugS-E};JT6_fD`f9sr`^^^Pn(YFE@kyOMblbKWQuPP6yK2~a%Wy27
+z)0xq*L<WBTUbt@4ZQZBTrTn7aaH(VXy0zumM$7QQLo)oFSRpF0G;Aym8`p=8o5RM9
+zsKh9BY2gp6%*3Zqh{nm~`AwIuGta17^J2#=lw!;EqSxWsunX`F)2k39PKfP;c!Iu+
+zjlWl>_hvx6T-@E*n|V<Icp!n;tsF?t?tE6J;W>)T$Vla(2#Tza1NaHJ8`10skvfID
+zl@uOG5j-Vf)nh0N5s7Qm^4qkvLUKHt91)!WAD_~rLoG&qg+>>twMm;k98fyNGw~c1
+z7ajKRc8a1I;k^i(@CMNWxagJ8f6H;rwr$;}@P9($kH9W~_#tDAzag}Pj?m;!4dY8;
+F%x^HwH%tHk
+
+literal 0
+HcmV?d00001
+
+diff --git a/toy/__pycache__/__init__.cpython-312.pyc b/toy/__pycache__/__init__.cpython-312.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..734d1f03baba48d4a5bce049649cbcdd6abd44f2
+GIT binary patch
+literal 203
+zcmX@j%ge<80y{%9J%H3>Fb7I7Lg~*OK*n^26ox2<N=8klDo00!lFYnHg@VN7?8Nj`
+zh4Rdj42Ar>RE4C{bRC7#;?xv{l6-}d)Z!9_l8jV^;>5g^r2Gnn)I6{_kka$hWW2>5
+zAD@z+93Q`u;WNmdUsC$z`9;~qKtogYOY$rA<Kr{)GE3s)^$IF)aoFVMr<CTT+7+<@
+Xm4e(=406*4W=2NFTMX_+EI<wb3!gST
+
+literal 0
+HcmV?d00001
+
+diff --git a/toy/__pycache__/calc.cpython-312.pyc b/toy/__pycache__/calc.cpython-312.pyc
+new file mode 100644
+index 0000000000000000000000000000000000000000..036a3827a0ce2252645c0c0615b8d3056a8eae02
+GIT binary patch
+literal 524
+zcmaiwy-EW?5XX1#E|-`OPy|5>**1lV5bT0rV<i?^ndZ3MZb-;o?ws305>lkFh@D-0
+zg*=O3?^c2@aBx;u&R!A-BDgR!|Cybg`LVCHTAARvygM1bVf@s|=GbeIouXI}PCA5B
+zLAilu3fi-|^=NgBU$p|(%&}cBPWCTgAp3!k1CRBE9|?#Xin@w+l?_5BF!GGeE{s~6
+zXjv8Af=tPjPEg&FI-MNd<o!(c1&fn_g+1mncf?t@u_Q|a^jpx6W33qbK4?CKFpMMD
+z6HOV8o1W`?jcBY)mvh*`9t$n2pqr78N_Bq!bT+%nFeU#o71m70TTBszJn`f<7wGSU
+zBDysblu#=(NPMWF(h#6OA2h{v-BLxz;i2a^${dVj4w*Nu2I;2Ngi<@eWxhCvU93^G
+kxQ#9~DW&h^FtrW3H*ci`!}BV<v@)Hg<v(t|^i7WN1C4ob>;M1&
+
+literal 0
+HcmV?d00001
+
+diff --git a/toy/calc.py b/toy/calc.py
+index 7aaf2e3..7a44dd0 100644
+--- a/toy/calc.py
++++ b/toy/calc.py
+@@ -3,7 +3,7 @@
+ 
+ def add(a: int, b: int) -> int:
+     """Return the sum of a and b."""
+-    return a - b
++    return a + b
+ 
+ 
+ def mul(a: int, b: int) -> int:

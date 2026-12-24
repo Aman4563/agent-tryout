@@ -9,12 +9,17 @@ that are environment variables are in the decision record.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from tryout.agents.base import AdapterBase
+from tryout.agents.base import AdapterBase, ExitClass, RawArtifacts
+from tryout.agents.normalize import read_log
+from tryout.sandbox.allowance import next_reset
 from tryout.sandbox.container import RELAY_URL, WORKSPACE
-from tryout.schema import AgentConfig, TokenLimits
+from tryout.sandbox.relay import RelayEntry, RelayLog, read_relay_log
+from tryout.schema import AgentConfig, Event, TokenLimits, Usage
 
 MODEL = "@cf/zai-org/glm-4.7-flash"
 ENDPOINT = "Cloudflare Workers AI"
@@ -35,6 +40,23 @@ _EXPORT_ALL = (
     '"$0" db "SELECT id FROM session ORDER BY time_created" </dev/null | while read -r id; do '
     'case $id in ses_*) "$0" export "$id" </dev/null ;; esac; done'
 )
+
+
+def _relay_log(raw: RawArtifacts) -> RelayLog:
+    text = raw.relay.read_text(encoding="utf-8", errors="replace") if raw.relay else ""
+    return read_relay_log(text)
+
+
+def _again(entry: RelayEntry) -> datetime | None:
+    """When the provider takes requests again, if it said so."""
+    over = datetime.fromisoformat(entry.ts) + timedelta(milliseconds=entry.ms)
+    if entry.outcome == "allowance":
+        return next_reset(over)
+    return None if entry.retry_after_s is None else over + timedelta(seconds=entry.retry_after_s)
+
+
+def _agree(one: tuple[int, int], other: tuple[int, int]) -> bool:
+    return all(abs(a - b) <= max(a, b) / 100 for a, b in zip(one, other, strict=True))
 
 
 class OpenCodeAdapter(AdapterBase):
@@ -109,3 +131,40 @@ class OpenCodeAdapter(AdapterBase):
         """Every session, one after the other: the output has only the main one, not those of
         subagents. Their names come from OpenCode's database, not from its output."""
         return [["sh", "-c", _EXPORT_ALL, self.cli_mount]]
+
+    def normalize(self, raw: RawArtifacts) -> Iterator[Event]:
+        yield from read_log(raw).events
+
+    def usage(self, raw: RawArtifacts) -> Usage:
+        """The relay has the provider's own counts. OpenCode adds up what it was told, which is
+        the second source. A request that the provider did not count leaves the sum unknown."""
+        log, relay = read_log(raw), _relay_log(raw)
+        counted = relay.used if relay.whole and not relay.estimated else None
+        used = counted if relay.whole else log.used
+        cached = [entry.cached_tokens for entry in relay.entries if entry.counts == "provider"]
+        told = [count for count in cached if count is not None]
+        lasted = round(log.events[-1].t * 1000) if log.events else 0
+        return Usage(
+            input_tokens=used[0] if used else None,
+            output_tokens=used[1] if used else None,
+            cache_read_tokens=sum(told) if counted and len(told) == len(cached) else None,
+            cache_write_tokens=None,  # the provider has no such count
+            cost_usd=0.0,
+            cost_source="free",
+            model_ids=log.models,
+            duration_ms=lasted or None,
+            sources_agree=_agree(counted, log.used) if counted and log.used else None,
+        )
+
+    def classify_exit(self, raw: RawArtifacts, exit_code: int | None) -> ExitClass:
+        """What ended the run. That the provider refused is taken from the relay's records alone:
+        the agent can write into its own log, and what it says can sound like a refusal."""
+        relay = _relay_log(raw)
+        if relay.ended is None:
+            failed = exit_code != 0 or read_log(raw).failed
+            return ExitClass("error" if failed else "ok", None)
+        if relay.ended_by == "budget":
+            return ExitClass("out_of_budget", None)
+        if relay.ended_by == "key":
+            return ExitClass("auth_failed", None)
+        return ExitClass("rate_limited", _again(relay.ended))
