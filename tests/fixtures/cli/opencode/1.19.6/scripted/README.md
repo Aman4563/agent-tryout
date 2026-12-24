@@ -2,7 +2,7 @@
 
 OpenCode 1.19.6 wrote these logs while it worked in the sandbox on a small sample project. **No model took part.** Its replies were written by hand (`tests/e2e/scenarios.py`) to make OpenCode show everything its log can hold: each of its tools, calls that go wrong, and the ways a run can end. The token counts are made up by the script too. So nothing here says how well a model works.
 
-What is real is the program, its tools, the relay and what they wrote down.
+What is real is the program, its tools, the relay and what they wrote down. The logs hold text of OpenCode's own; its license is in [NOTICE](NOTICE).
 
 | Recording | What happens in it |
 |---|---|

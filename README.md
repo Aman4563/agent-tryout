@@ -68,8 +68,12 @@ The first repository is [pallets/click](https://github.com/pallets/click).
   [Why the service's terms allow this](docs/terms.md), [the first real run, step by
   step](docs/live-trial.md)
 - **The agent's log.** What OpenCode writes down becomes a list of what it did: every call, edit,
-  error and reply, the tokens it used, and how the run ended. What the log cannot tell is "not
-  measured". How a run ended is taken from the relay's records, which the agent cannot write. This was
+  error and reply. What the log cannot tell is "not measured", and a run whose log cannot be read
+  to its end waits for a person. Solved or not is decided by our own graders on the final change,
+  in a container that the agent never touched. Steps, tools, model names and what the agent did,
+  use of the web included, are read from its own log and could be forged by a hostile agent. Tokens
+  and refusals come from the relay, which the agent cannot write to; if the relay neither ended the
+  run nor saw a failure, the exit code and the agent's log tell how it ended. This was
   built on [18 logs of the real OpenCode, with replies from a
   script](tests/fixtures/cli/opencode/1.19.6/scripted/README.md).
 - **Statistics.** Solve rates, cost per solved run and task-by-task comparisons, with intervals. In a

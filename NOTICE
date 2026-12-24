@@ -7,6 +7,10 @@ agent-tryout runs third-party command-line tools and builds tasks from third-par
 open-source repositories. It does not include or redistribute those tools. Code and tests
 taken from a mined repository keep that repository's own license and copyright notices.
 
+Recordings: the files under `tests/fixtures/cli/opencode/1.19.6/` are logs that OpenCode wrote,
+and hold text of its own tools and prompts. OpenCode is MIT licensed, Copyright (c) 2025
+opencode (https://github.com/anomalyco/opencode). The license text is beside the recordings.
+
 Test fixtures: `tests/fixtures/github/click-search-p1.json` and
 `tests/fixtures/github/click-search-p2.json` are trimmed records of public pull requests and
 issues of pallets/click (https://github.com/pallets/click), which is licensed BSD-3-Clause,
