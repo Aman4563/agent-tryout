@@ -108,12 +108,41 @@ class RawArtifacts:
     stderr: Path
     session_tar: Path | None
     exports: dict[str, Path]
+    relay: Path | None = None  # the log of the run's relay, which the agent cannot write to
+    wall_s: float | None = None  # how long the run took, by the harness's own clock
+
+    @classmethod
+    def of(cls, run: Path) -> RawArtifacts:
+        """What ``run_spike`` keeps in a run's folder."""
+        exports = {path.stem: path for path in sorted((run / "exports").glob("*.out"))}
+        relay = run / "relay.jsonl"
+        kept = relay if relay.is_file() else None
+        wall = _wall_s(run / "meta.json")
+        return cls(run / "native.ndjson", run / "stderr.log", None, exports, kept, wall)
+
+
+def _wall_s(meta: Path) -> float | None:
+    try:
+        wall = json.loads(meta.read_text(encoding="utf-8"))["wall_s"]
+    except (OSError, ValueError, LookupError, TypeError, RecursionError):
+        return None
+    return float(wall) if type(wall) in (int, float) and 0 <= wall < 1e9 else None
 
 
 @dataclass(frozen=True)
 class ExitClass:
-    kind: Literal["ok", "rate_limited", "auth_failed", "error"]
+    kind: Literal[
+        "ok",
+        "rate_limited",
+        "auth_failed",
+        "out_of_budget",
+        "provider_failed",  # the provider did not answer, and the agent got no further
+        "relay_failed",  # our own fault
+        "request_rejected",  # the provider took the last request for a wrong one; see ``reason``
+        "error",
+    ]
     reset_at: datetime | None
+    reason: str = ""
 
 
 class AgentAdapter(Protocol):
@@ -193,15 +222,15 @@ class AdapterBase:
 _MAX_EVENT_BYTES = 1 << 20
 
 
-def _events(native: Path) -> Iterator[bytes]:
-    """The lines of ``native`` of at most ``_MAX_EVENT_BYTES``, read one at a time."""
+def log_lines(native: Path, longest: int = _MAX_EVENT_BYTES) -> Iterator[bytes]:
+    """The lines of ``native`` of at most ``longest`` bytes, read one at a time."""
     with open(native, "rb") as source:
-        while line := source.readline(_MAX_EVENT_BYTES + 1):
-            if len(line) <= _MAX_EVENT_BYTES:
+        while line := source.readline(longest + 1):
+            if len(line) <= longest:
                 yield line
                 continue
             while line and not line.endswith(b"\n"):
-                line = source.readline(_MAX_EVENT_BYTES)
+                line = source.readline(longest)
 
 
 # A session id goes into an export command's argv as an argument: at most 128 characters of
@@ -224,7 +253,7 @@ def session_id(native: Path, keys: tuple[str, ...] = ("session_id", "sessionId")
     is not used)."""
     if not native.is_file():
         return None
-    for line in _events(native):
+    for line in log_lines(native):
         try:
             event = json.loads(line.decode("utf-8", "replace"))
         except (ValueError, RecursionError):

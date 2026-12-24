@@ -258,3 +258,21 @@ def test_tests_that_were_not_run_never_count_as_passed(verdict: str) -> None:
     Grading.model_validate(record)
     with pytest.raises(ValueError, match="not run"):
         Grading.model_validate(record | {"p2p_failed": None})
+
+
+@pytest.mark.parametrize("cut", [False, True])
+@pytest.mark.parametrize("collected", [False, True])
+def test_the_grading_records_whether_the_log_was_read_to_its_end(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cut: bool, collected: bool
+) -> None:
+    told = [factories.event()]
+    if cut:
+        told.append(factories.event().model_copy(update={"kind": "log_incomplete"}))
+    monkeypatch.setattr(grader, "grade_outcome", lambda *args: outcome())
+    (tmp_path / "trajectory.jsonl").write_text("".join(e.model_dump_json() + "\n" for e in told))
+    if collected:
+        (tmp_path / "agent.diff").write_bytes(b"")
+    task, v = factories.task(), factories.validation()
+    decision, record = FakeAdapter().decision(), run("over_limit")
+    found = grade(task, v, settings(), "image", tmp_path, decision, record, [])
+    assert found.log_complete is not cut

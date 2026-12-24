@@ -1,0 +1,13 @@
+diff --git a/toy/calc.py b/toy/calc.py
+index 7aaf2e3..7a44dd0 100644
+--- a/toy/calc.py
++++ b/toy/calc.py
+@@ -3,7 +3,7 @@
+ 
+ def add(a: int, b: int) -> int:
+     """Return the sum of a and b."""
+-    return a - b
++    return a + b
+ 
+ 
+ def mul(a: int, b: int) -> int:

@@ -42,6 +42,7 @@ from tryout.schema import (
     TaskSpec,
     Validation,
     Verdict,
+    log_complete,
 )
 
 GRADE_TIMEOUT_S = 600
@@ -349,6 +350,7 @@ def _nothing_collected(
         collection_error=False,
         failure_mode="gate_fail" if gates else failure_mode(run, None),
         process=process_metrics(events, proxy, d, recipe),
+        log_complete=bool(events) and log_complete(events),
         unstable=False,
     )
 
@@ -394,5 +396,6 @@ def grade(
         refused_because=o.refused_because if mode == "refused" else None,
         set_aside_failed=o.set_aside_failed,
         process=process_metrics(events, proxy, d, recipe),
+        log_complete=log_complete(events),
         unstable=o.unstable,
     )

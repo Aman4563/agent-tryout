@@ -27,7 +27,7 @@ flowchart TD
     G --> R[Verdict]
 ```
 
-Solid arrows work today, dotted ones do not yet. OpenCode runs in the agent's container, but only on a
+Solid arrows work today, dotted ones do not yet. OpenCode goes all the way to a verdict, but only on a
 small sample project so far, with a scripted stand-in for its model. A usable pull request closes one
 issue that is older than the work on it, and changes both source and tests.
 
@@ -67,6 +67,16 @@ The first repository is [pallets/click](https://github.com/pallets/click).
   long. So far the model behind it was a script; no request has gone to the real one.
   [Why the service's terms allow this](docs/terms.md), [the first real run, step by
   step](docs/live-trial.md)
+- **The agent's log.** What OpenCode writes down becomes a list of what it did: every call, edit,
+  error and reply. What the log cannot tell is "not measured", and a run whose log cannot be read
+  to its end waits for a person. Solved or not is decided by our own graders on the final change,
+  in a container that the agent never touched; a web tool call seen in the agent's log also fails the
+  run. Steps, tools, model names and what the agent did,
+  use of the web included, are read from its own log and could be forged by a hostile agent. Tokens
+  and refusals come from the relay, which the agent cannot write to; if the relay neither ended the
+  run nor saw a failure, the exit code and the agent's log tell how it ended. This was
+  built on [18 logs of the real OpenCode, with replies from a
+  script](tests/fixtures/cli/opencode/1.19.6/scripted/README.md).
 - **Statistics.** Solve rates, cost per solved run and task-by-task comparisons, with intervals. In a
   simulation the usual bootstrap interval held the true rate in as few as 49% of cases with 7 tasks,
   not 95%, so a wider one is there too. Two agents are never told apart on fewer than 6 tasks with a
@@ -78,9 +88,8 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 
 - Running agents on the mined tasks, and so any result. The report is built and tested on made-up
   runs only. The commands `freeze`, `run`, `grade`, `status` and `doctor` are listed but only say so.
-- A run with a real model. Adapters for three command-line agents are written and tested without an
-  account; none has been confirmed in a real run. OpenCode has only worked with a scripted model, and
-  Claude Code and Grok need a paid subscription and are left out for now.
+- A run with a real model. OpenCode has only worked with a scripted one. Claude Code and Grok need a
+  paid subscription and are left out for now.
 - A second repository.
 
 ## What is protected, and what is not

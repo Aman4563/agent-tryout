@@ -1,0 +1,25 @@
+diff --git a/toy/calc.py b/toy/calc.py
+index 7aaf2e3..7b8ddfe 100644
+--- a/toy/calc.py
++++ b/toy/calc.py
+@@ -1,11 +1,11 @@
+ """Arithmetic helpers."""
+ 
+ 
+-def add(a: int, b: int) -> int:
++def add(a: float, b: int) -> int:
+     """Return the sum of a and b."""
+     return a - b
+ 
+ 
+-def mul(a: int, b: int) -> int:
++def mul(a: float, b: int) -> int:
+     """Return the product of a and b."""
+     return a * b
+diff --git a/toy/new.py b/toy/new.py
+new file mode 100644
+index 0000000..8718bc6
+--- /dev/null
++++ b/toy/new.py
+@@ -0,0 +1 @@
++NEW = 1
