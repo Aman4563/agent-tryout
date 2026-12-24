@@ -9,14 +9,16 @@ import base64
 import io
 import json
 import logging
+import os
 import re
 import ssl
 import sys
 import urllib.parse
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryFile
+from typing import Any, TextIO
 
 import httpx
 import pytest
@@ -552,14 +554,40 @@ def test_tracebacks_never_show_the_values_of_variables() -> None:
     assert cli.app.pretty_exceptions_show_locals is False
 
 
-def test_input_that_is_not_a_terminal_is_refused(
-    server: FakeCloudflare, apart: FakeSecurity
+@contextmanager
+def _piped(values: str) -> Iterator[TextIO]:
+    reader, writer = os.pipe()
+    os.write(writer, values.encode())
+    os.close(writer)
+    with open(reader) as pipe:
+        yield pipe
+
+
+@contextmanager
+def _saved(values: str) -> Iterator[TextIO]:
+    with TemporaryFile("w+") as file:
+        file.write(values)
+        file.seek(0)
+        yield file
+
+
+@pytest.mark.parametrize("source", [_piped, _saved, None])
+def test_input_that_is_not_a_terminal_is_refused_unread(
+    server: FakeCloudflare,
+    apart: FakeSecurity,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    source: Callable[[str], AbstractContextManager[TextIO]] | None,
 ) -> None:
-    keys = f"{ACCOUNT}\n{TOKEN}\n"
-    result = CliRunner().invoke(cli.app, ["secrets", "cloudflare"], input=keys)
-    assert result.exit_code == 2 and "in your own Terminal" in result.output
+    values = f"{ACCOUNT}\n{TOKEN}\n"
+    with (source or _piped)(values) as given:
+        monkeypatch.setattr(sys, "stdin", given if source else None)
+        code = cli.app(["secrets", "cloudflare"], standalone_mode=False)
+        assert given.read() == values
+    out, err = capsys.readouterr()
+    assert code == 2 and out == "" and "in your own Terminal" in err
     assert server.asked == [] and apart.calls == []
-    shows_nothing(result.output)
+    shows_nothing(err)
 
 
 @pytest.mark.parametrize("args", [[TOKEN], ["--token", TOKEN], [f"--token={TOKEN}"], [ACCOUNT]])
