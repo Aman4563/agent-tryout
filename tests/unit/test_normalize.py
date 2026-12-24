@@ -470,12 +470,22 @@ def test_a_flood_of_entries_is_only_read_so_far(tmp_path: Path) -> None:
     assert len(read_log(only(native)).events) == 60_000
 
 
-def test_an_export_too_long_for_any_run_is_not_read(tmp_path: Path) -> None:
+def test_a_log_too_long_for_any_run_is_only_read_so_far(tmp_path: Path) -> None:
+    native = tmp_path / "native"
+    long = [line(number, output="x" * (3 << 20)) for number in range(1, 7)]
+    native.write_bytes(b"\n".join([line(0), *long, line(7)]))
+    assert len(read_log(only(native)).events) == 3 * 6, "16 MiB hold the first and five long ones"
+
+
+@pytest.mark.parametrize("how", ["long", "many"])
+def test_an_export_too_long_for_any_run_is_not_read(tmp_path: Path, how: str) -> None:
+    """Small JSON takes up to forty times its size once it is read."""
     whole = raw("fix")
     export = tmp_path / "0.out"
-    shutil.copy(whole.exports["0"], export)
-    with open(export, "a") as out:
-        out.truncate(65 << 20)
+    export.write_text("{}" * 1000 * (how == "many") + whole.exports["0"].read_text())
+    if how == "long":
+        with open(export, "a") as out:
+            out.truncate((16 << 20) + 1)
     told = read_log(RawArtifacts(whole.native, whole.stderr, None, {"0": export}))
     assert [event.kind for event in told.events] == [event.kind for event in alone("fix")]
 

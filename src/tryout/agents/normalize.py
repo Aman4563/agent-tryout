@@ -15,6 +15,7 @@ import json
 import posixpath
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import Any, Literal
 
@@ -43,10 +44,11 @@ _TOOLS = CANONICAL_TOOLS["opencode"]
 _UNREAD = "invalid"  # what OpenCode calls instead of a tool it does not have or cannot read
 _ORDER = ("system", "thinking", "assistant", "tool_call", "tool_result", "error")  # at one time
 
-# Far above any real run, whose relay takes 1,000 requests. The rest of such a log is not read.
-_MOST_PARTS = 20_000
-_LONGEST_LINE = 16 << 20
-_LONGEST_EXPORT = 64 << 20
+# Far above any real run: its relay takes 1,000 requests, and all it may say to the model is about
+# 3 MB. The rest of a longer log is not read, and nothing of a longer export. Once read, small JSON
+# can take forty times the memory.
+_MOST_PARTS, _MOST_SESSIONS = 20_000, 1_000
+_LONGEST_LOG, _LONGEST_LINE = 16 << 20, 4 << 20
 
 Json = dict[str, Any]
 
@@ -275,7 +277,7 @@ class _Reader:
 def _sessions(raw: RawArtifacts) -> Iterator[Json]:
     """The exported sessions: in each file one JSON document after the other."""
     for path in raw.exports.values():
-        if path.stat().st_size > _LONGEST_EXPORT:
+        if path.stat().st_size > _LONGEST_LOG:
             continue
         text = path.read_text("utf-8", "replace")
         at = 0
@@ -288,7 +290,11 @@ def _sessions(raw: RawArtifacts) -> Iterator[Json]:
 
 
 def _lines(native: Path) -> Iterator[Json]:
+    left = _LONGEST_LOG
     for line in log_lines(native, _LONGEST_LINE):
+        left -= len(line)
+        if left < 0:
+            return
         try:
             yield _object(json.loads(line.decode("utf-8", "replace")))
         except (ValueError, RecursionError):
@@ -296,7 +302,7 @@ def _lines(native: Path) -> Iterator[Json]:
 
 
 def read_log(raw: RawArtifacts) -> Log:
-    sessions = list(_sessions(raw))
+    sessions = list(islice(_sessions(raw), _MOST_SESSIONS))
     reader = _Reader({str(_object(session.get("info")).get("id")) for session in sessions})
     for line in _lines(raw.native):
         reader.line(line)
