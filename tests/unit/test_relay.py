@@ -198,7 +198,8 @@ async def test_a_request_is_passed_on_with_the_key_and_the_reply_is_streamed(w: 
     assert asked["line"] == f"POST /client/v4/accounts/{ACCOUNT}/ai/v1/chat/completions HTTP/1.1"
     assert asked["headers"]["authorization"] == f"Bearer {TOKEN}"
     assert asked["headers"]["host"] == "api.cloudflare.com"
-    assert asked["body"] == ask(tools=tools, tool_choice="auto", temperature=0.2)
+    sent = ask(tools=tools, tool_choice="auto", temperature=0.2)
+    assert asked["body"] == {**sent, "max_completion_tokens": 8192}
 
 
 @scenario({"text": "x" * 400, "pause_s": 0.05})
@@ -1046,7 +1047,7 @@ def test_a_client_that_does_not_keep_up_is_dropped_and_still_pays(pause_s: float
             await asyncio.sleep(pause_s or 0.01)
         writer.close()
 
-    (entry,) = run(talk, [{"text": "x" * 400_000}], limits=replace(QUICK, total_s=10)).lines()
+    (entry,) = run(talk, [{"text": "x" * 120_000}], limits=replace(QUICK, total_s=10)).lines()
     assert (entry.outcome, entry.reason) == ("answered", "agent-gone")
     assert entry.counts == "provider"
 
@@ -1355,3 +1356,51 @@ def test_half_a_pair_that_a_model_wrote_into_its_arguments_does_not_end_the_run(
         assert (await w.say([*HELLO, calling('{"a": "\\ud83d", "\\ud83d": 1}')]))[0] == 200
 
     run(talk)
+
+
+# --- How long a reply may be ---
+
+
+@scenario({"text": "ok"}, settings=replace(SETTINGS, output=700))
+async def test_the_length_of_a_reply_is_asked_for_under_both_names(w: World) -> None:
+    """The service's page names max_completion_tokens, and calls max_tokens deprecated."""
+    assert (await w.say())[0] == 200
+    assert (w.bodies[0]["max_tokens"], w.bodies[0]["max_completion_tokens"]) == (700, 700)
+
+
+FAR = "word " * 20_000  # 100,000 bytes, for a limit of 100 tokens
+TOO_LONG = {
+    "text": {"text": FAR},
+    "thoughts": {"reasoning": FAR},
+    "arguments of a call": {"tools": [{"name": "write", "arguments": {"content": FAR}}]},
+}
+
+
+@pytest.mark.parametrize("name", TOO_LONG)
+def test_a_reply_clearly_longer_than_asked_is_broken_off_and_paid_for(name: str) -> None:
+    told: list[tuple[int, bytes]] = []
+
+    async def talk(w: World) -> None:
+        told.append(await w.say(max_tokens=100))
+
+    world = run(talk, [TOO_LONG[name]])
+    (entry,) = world.lines()
+    assert (entry.outcome, entry.reason, entry.counts) == ("failed", "too-long", "estimate")
+    body = told[0][1]
+    got = sum(relay._text_bytes(c["delta"]) for o in objects(body) for c in o["choices"])
+    assert b"[DONE]" not in body and got <= 16 * 100 + 4096, "no more than that is passed on"
+    # What had come by then was more than asked for, so it is charged as that.
+    assert 16 * 100 < 4 * entry.output_tokens and entry.output_tokens >= 100
+    assert world.relay.meter.output_left == SETTINGS.budget_output - entry.output_tokens
+
+
+@pytest.mark.parametrize(("limit", "size"), [(1, 4_000), (500, 12_000), (8192, 100_000)])
+def test_a_reply_that_may_be_as_long_as_asked_is_passed_on(limit: int, size: int) -> None:
+    """A token is often several letters, and now and then a long run of them."""
+
+    async def talk(w: World) -> None:
+        status, body = await w.say(max_tokens=limit)
+        assert status == 200 and len(text_of(body)) == size
+
+    (entry,) = run(talk, [{"text": "x" * size}]).lines()
+    assert (entry.outcome, entry.counts) == ("answered", "provider")

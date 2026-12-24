@@ -13,7 +13,8 @@ The agent is not trusted, and neither is the code of its task, which shares its 
   could make the provider fetch something from the web are not on the list.
 - No header of the agent goes out and none of the provider comes back. The key and the account
   are added here, for one fixed address, with normal certificate checks. No redirect is
-  followed. A reply that holds one of the two is stopped.
+  followed. A reply that holds one of the two is stopped, and so is one that runs on far past
+  its limit.
 - A request is sent only if the most it can use still fits the run's budget. What it did use is
   what the provider counted; without those counts it is the most it could have used, and the
   line says "estimate". Requests go out one at a time, so nothing is reserved twice.
@@ -60,6 +61,10 @@ TEMPLATE_TOKENS = 1024
 MAX_REFUSALS_LOGGED = 1000  # further ones are counted: a flood must not hide the other lines
 MAX_MESSAGES, MAX_TOOLS, MAX_LEVELS = 2000, 200, 32  # in one request
 MAX_HEADER_LINE = 8 * 1024
+# A reply is broken off once it holds more text than this for each token it may have, and a
+# spare for a short limit. A token is about four bytes, so only a reply that the service does
+# not end at the limit gets there.
+MOST_BYTES_A_TOKEN, SPARE_REPLY_BYTES = 16, 4096
 _LINE = 1 << 20
 
 StreamPair = tuple[asyncio.StreamReader, asyncio.StreamWriter]
@@ -513,11 +518,27 @@ def _count(usage: dict[str, Any], name: str) -> int | None:
     return value if type(value) is int and 0 <= value < 1 << 40 else None
 
 
+def _text_bytes(value: Any) -> int:
+    """The bytes of what a model wrote in one delta of a reply, under whatever name."""
+    size, left = 0, [value]
+    while left:
+        item = left.pop()
+        if isinstance(item, str):
+            size += len(item.encode("utf-8", "surrogatepass"))
+        elif isinstance(item, list):
+            left += item
+        elif isinstance(item, dict):  # these three name things and are not the model's text
+            left += [v for name, v in item.items() if name not in ("role", "id", "type")]
+    return size
+
+
 class _Reply:
     """What the lines of a streamed reply say about it."""
 
-    def __init__(self, model: str) -> None:
+    def __init__(self, model: str, max_tokens: int) -> None:
         self._model = model
+        self._most_bytes = max_tokens * MOST_BYTES_A_TOKEN + SPARE_REPLY_BYTES
+        self.written = 0  # bytes of the model's text so far
         self.usage: tuple[int, int, int | None] | None = None
         self.finish: str | None = None
         self.done = False
@@ -547,9 +568,16 @@ class _Reply:
                 self.usage = input_, output, cached
         choices = value.get("choices")
         for choice in choices if isinstance(choices, list) else []:
-            if isinstance(choice, dict) and isinstance(choice.get("finish_reason"), str):
+            if not isinstance(choice, dict):
+                continue
+            self.written += _text_bytes(choice.get("delta"))
+            if isinstance(choice.get("finish_reason"), str):
                 self.finish = choice["finish_reason"]
         return value
+
+    @property
+    def too_long(self) -> bool:
+        return self.written > self._most_bytes
 
 
 def _forms(value: str) -> list[bytes]:
@@ -857,11 +885,12 @@ class Relay:
         entry.tries += 1
         sent = {
             **request,
-            "max_tokens": most_output,
+            "max_tokens": most_output,  # deprecated, says the service's page, for the next one
+            "max_completion_tokens": most_output,
             "stream": True,
             "stream_options": {"include_usage": True},
         }
-        reply = _Reply(self.settings.model)
+        reply = _Reply(self.settings.model, most_output)
         entry.counts = "estimate"  # unless it turns out better
         try:
             async with asyncio.timeout(self.limits.total_s):
@@ -896,7 +925,9 @@ class Relay:
         else:
             # An error instead of a reply: the request may have been read, but nothing was said.
             unanswered = entry.upstream_status not in (0, 200)
-            entry.input_tokens, entry.output_tokens = most_input, 0 if unanswered else most_output
+            # A reply that ran on past its limit has used more than that: four bytes a token.
+            output = max(most_output, reply.written // 4)
+            entry.input_tokens, entry.output_tokens = most_input, 0 if unanswered else output
         self.meter.charge(request, entry.input_tokens, entry.output_tokens, counted=counted)
 
     async def _pass_on(
@@ -975,7 +1006,7 @@ class Relay:
                 value = reply.read(line)
                 error = value if reply.error else None
                 withheld = not error and self._holds_a_secret(line, value)
-                if error or withheld:
+                if error or withheld or reply.too_long:
                     break
                 passed += line + b"\n"
             if passed and entry.first_ms is None:
@@ -986,6 +1017,8 @@ class Relay:
             if error:
                 entry.upstream_code = _code(json.dumps(error).encode())
                 raise _refused_by_provider(200, entry.upstream_code, b"")
+            if reply.too_long:
+                raise Refusal("failed", "too-long", 502, "The reply is too long.")
         if not reply.done:
             raise _broken()
         entry.outcome = "answered"
