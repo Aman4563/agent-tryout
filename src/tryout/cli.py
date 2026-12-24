@@ -7,8 +7,10 @@ import signal
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from types import FrameType
@@ -46,14 +48,7 @@ def _stub(name: str, summary: str) -> None:
     app.command(name, context_settings=_PASSTHROUGH)(command)
 
 
-for _name, _summary in (
-    ("freeze", "Freeze a repo's validated tasks and record their hashes."),
-    ("run", "Run a campaign's queued jobs in sandboxed containers."),
-    ("grade", "Grade finished runs against the hidden tests."),
-    ("status", "Show lanes, progress and ETA for a campaign."),
-    ("doctor", "Check the machine and setup before a campaign night."),
-):
-    _stub(_name, _summary)
+_stub("freeze", "Freeze a repo's validated tasks and record their hashes.")
 
 
 @app.command("mine")
@@ -428,6 +423,125 @@ def _ending_as_on_ctrl_c() -> Iterator[None]:
     finally:
         for each in signals:
             signal.signal(each, before[each])
+
+
+CampaignName = Annotated[str, typer.Argument(help="Its name, as in campaigns/NAME.yaml.")]
+
+
+@contextmanager
+def _in_plain_words(command: str, campaign: str) -> Iterator[None]:
+    """Whatever goes wrong is told in a sentence. The exit code is 2 for something that is
+    refused, 130 after Ctrl-C and 1 for the rest."""
+    from tryout.campaign.journal import Journal
+    from tryout.campaign.setup import Refused
+    from tryout.sandbox.allowance import LedgerError
+
+    try:
+        with _ending_as_on_ctrl_c():
+            yield
+    except typer.Exit:
+        raise
+    except (Refused, LedgerError) as error:
+        typer.echo(f"tryout {command}: {error}", err=True)
+        raise typer.Exit(2 if isinstance(error, Refused) else 1) from None
+    except KeyboardInterrupt:  # what that means was said where it happened
+        raise typer.Exit(130) from None
+    except Exception as error:
+        journal = Journal(campaign, _now_and, {})
+        journal.step("crashed", traceback.format_exc())
+        typer.echo(
+            f"tryout {command}: it stopped by a mistake of its own, {type(error).__name__}: "
+            f"{error}. Every finished run is kept. Start it again with the same command; if it "
+            f"stops here once more, the last line of {journal.path} has the details.",
+            err=True,
+        )
+        raise typer.Exit(1) from None
+
+
+def _now_and(text: str) -> None:
+    typer.echo(f"{datetime.now():%-d %b %H:%M}  {text}")
+
+
+def _next_time(text: str) -> datetime:
+    """The next time that the clock here shows ``text``."""
+    try:
+        at = datetime.strptime(text, "%H:%M")
+    except ValueError:
+        raise typer.BadParameter("give a time like 07:30") from None
+    now = datetime.now().astimezone()
+    then = now.replace(hour=at.hour, minute=at.minute, second=0, microsecond=0)
+    return then if then > now else then + timedelta(days=1)
+
+
+@app.command("run")
+def run_command(
+    campaign: CampaignName,
+    until: Annotated[
+        str | None,
+        typer.Option("--until", metavar="HH:MM", help="Begin no run that might not end by then."),
+    ] = None,
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Go on after the campaign stopped and asked for you.")
+    ] = False,
+    enqueue_only: Annotated[
+        bool, typer.Option("--enqueue-only", help="Only put the jobs in the queue, and end.")
+    ] = False,
+    amend_manifest: Annotated[
+        bool,
+        typer.Option("--amend-manifest", help="Accept that something changed since the first run."),
+    ] = False,
+    reason: Annotated[
+        str | None, typer.Option("--reason", help="Why it changed. The report shows it.")
+    ] = None,
+) -> None:
+    """Run a campaign until it is finished, for days if it has to. Stop it with Ctrl-C at any
+    time: the same command goes on where it was."""
+    from tryout.campaign.loop import run_campaign
+
+    if amend_manifest != bool(reason and reason.strip()):
+        raise typer.BadParameter("--amend-manifest and --reason go together")
+    ends = _next_time(until) if until else None
+    with _in_plain_words("run", campaign):
+        end = run_campaign(campaign, ends, enqueue_only, resume=resume, amend=reason, say=_now_and)
+        if end == "stopped":
+            raise typer.Exit(1)
+
+
+@app.command("grade")
+def grade_command(campaign: CampaignName) -> None:
+    """Grade the runs that have no result yet, and begin none. `run` does this by itself."""
+    from tryout.campaign.loop import grade_campaign
+
+    with _in_plain_words("grade", campaign):
+        if left := grade_campaign(campaign, say=_now_and):
+            typer.echo(f"Not graded: {', '.join(left)}. The log says why.")
+            raise typer.Exit(1)
+        typer.echo("Every run that is to have a result has one.")
+
+
+@app.command("status")
+def status_command(campaign: CampaignName) -> None:
+    """Show how far a campaign is, and what it waits for."""
+    from tryout.campaign.status import status
+
+    with _in_plain_words("status", campaign):
+        typer.echo(status(campaign))
+
+
+@app.command("doctor")
+def doctor_command(campaign: CampaignName) -> None:
+    """Check that everything a campaign needs is there, before it is started for days."""
+    from tryout.campaign.doctor import doctor
+
+    with _in_plain_words("doctor", campaign):
+        found = doctor(campaign)
+        width = max(len(check.name) for check in found)
+        for check in found:
+            typer.echo(f"{check.mark:<7}  {check.name:<{width}}  {check.said}")
+        if any(check.mark == "wrong" for check in found):
+            typer.echo('\nNot ready. Put right what is marked "wrong", then look again.')
+            raise typer.Exit(1)
+        typer.echo(f"\nReady. Start it with `uv run tryout run {campaign}`.")
 
 
 class SpikePrompt(StrEnum):
