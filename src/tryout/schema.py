@@ -110,7 +110,7 @@ class Validation(Strict):
 
 
 class TokenLimits(Strict):
-    """What a run was allowed, in tokens."""
+    """What one run may use in all, and the sizes the agent is told the model has."""
 
     budget_input: int
     budget_output: int
@@ -127,8 +127,8 @@ class AgentConfig(Strict):
     max_turns: int | None
     extra_args: list[str]
     limits: TokenLimits | None = None
-    # Who served the model, by the service's plain name: no dot, slash or colon, so no address.
-    endpoint: str | None = Field(default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9 ()_-]*$")
+    # The plain name of the service that runs the model, never an address: that holds an account.
+    endpoint: str | None = None
 
 
 class Campaign(Strict):

@@ -55,6 +55,7 @@ __all__ = ["ReportError", "api_equivalent_usd", "build_report", "render_report"]
 START, END = "<!-- tryout:results:start -->", "<!-- tryout:results:end -->"
 # Ids become file names and link targets.
 _SAFE_ID = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
+_PLAIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ()_-]*")  # no dot, slash or colon
 _MODE_OF = {"solved": "resolved", "unread": "unread"}  # no other failure mode goes with these
 
 
@@ -168,6 +169,9 @@ def _load(campaign_ids: list[str], runs_root: Path, allow_synthetic: bool) -> So
                 raise ReportError(f"config {cfg.id} differs between campaigns")
     for campaign in campaigns:
         for cfg in campaign.configs:
+            # The value is not repeated: an address can hold an account.
+            if cfg.endpoint is not None and not _PLAIN_NAME.fullmatch(cfg.endpoint):
+                raise ReportError(f"{cfg.id} in {campaign.id}: the endpoint must be a plain name")
             unrecorded = cfg.limits is None or cfg.endpoint is None
             if campaign.headline and cfg.agent != "fake" and unrecorded:
                 raise ReportError(

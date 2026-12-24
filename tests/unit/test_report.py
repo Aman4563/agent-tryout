@@ -16,7 +16,6 @@ import pytest
 import yaml
 from defusedxml import ElementTree
 from markdown_it import MarkdownIt
-from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from tryout import config
@@ -33,7 +32,7 @@ from tryout.report.build import (
 )
 from tryout.report.check import check_report
 from tryout.report.data import Price, ReportData
-from tryout.schema import AgentConfig, Event, FailureMode, ProcessMetrics, Usage
+from tryout.schema import Event, FailureMode, ProcessMetrics, Usage
 from tryout.secrets.redact import scan_tree
 from tryout.stats.bootstrap import Paired
 from tryout.stats.passk import Interval, TaskScore
@@ -716,17 +715,15 @@ def test_a_headline_campaign_with_a_hosted_model_needs_limits_and_endpoint(
 
 
 @pytest.mark.parametrize("address", ["https://api.example.invalid", "api.example.invalid", "a/b"])
-def test_an_endpoint_is_a_name_and_never_an_address(address: str) -> None:
-    plain = AgentConfig(
-        id="x", agent="opencode", model="m", effort=None, max_budget_usd=None,
-        max_turns=None, extra_args=[], endpoint="Made-up Host",
-    )  # fmt: skip
-    assert plain.endpoint == "Made-up Host"
-    with pytest.raises(ValidationError):
-        AgentConfig(
-            id="x", agent="opencode", model="m", effort=None, max_budget_usd=None,
-            max_turns=None, extra_args=[], endpoint=address,
-        )  # fmt: skip
+def test_an_endpoint_that_is_an_address_stops_the_report(repo: Path, address: str) -> None:
+    """A service's address can hold an account. Nothing that looks like one is published."""
+    path = repo / "campaigns" / "made-up-main.yaml"
+    doc = yaml.safe_load(path.read_text())
+    doc["configs"][0]["endpoint"] = address
+    path.write_text(yaml.safe_dump(doc))
+    with pytest.raises(ReportError, match=r"endpoint must be a plain name") as error:
+        build(repo, campaigns=["made-up-main"])
+    assert address not in str(error.value)
 
 
 def test_too_few_tasks_to_tell(built: tuple[Path, ReportData]) -> None:
