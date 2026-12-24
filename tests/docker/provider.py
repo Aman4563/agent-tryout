@@ -99,5 +99,7 @@ def provider(folder: Path, steps: list[Step], *, name: str = relay.HOST) -> Iter
             assert time.monotonic() < deadline, docker.run(["logs", made.container]).stderr
             time.sleep(0.1)
         yield made
+        said = docker.run(["logs", made.container]).stderr
+        assert b"Traceback" not in said, said.decode("utf-8", "replace")[-2000:]
     finally:
         docker.rm_by_label(tag)
