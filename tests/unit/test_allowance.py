@@ -119,3 +119,25 @@ def test_a_damaged_ledger_starts_no_run(cache: Path, damage: str) -> None:
     with pytest.raises(allowance.LedgerError, match=r"allowance\.json"):
         book("b", SMALL, NOON)
     assert (cache / "allowance.json").read_text() == damage, "and it is left for a person to see"
+
+
+def test_the_day_is_the_one_in_which_the_ledger_is_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A booking that waits for the ledger over midnight belongs to the new day. With the day
+    before, it would take the bookings made since for old ones, and erase them."""
+    clock = [LATE]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            return clock[0]
+
+    def lock(file: object, how: int) -> None:
+        clock[0] = NEXT  # another run had the ledger until after midnight
+        real(file, how)
+
+    real = allowance.fcntl.flock
+    book("first", SMALL, NEXT)
+    monkeypatch.setattr(allowance, "datetime", Clock)
+    monkeypatch.setattr(allowance.fcntl, "flock", lock)
+    book("second", SMALL)
+    assert left(NEXT) == pytest.approx(10_000 - 2 * 4_998.6)

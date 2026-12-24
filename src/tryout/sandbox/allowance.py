@@ -95,10 +95,11 @@ def left(now: datetime | None = None) -> float:
 
 def book(run_id: str, limits: TokenLimits, now: datetime | None = None) -> None:
     """Take the cost of a run's whole budget from the day, or raise NoRoom."""
-    now = now or datetime.now(UTC)
-    day = _day(now)
     cost = neurons(limits.budget_input, limits.budget_output)
     with _bookings() as found:
+        # Read once the ledger is held: the day may have turned while waiting for it.
+        now = now or datetime.now(UTC)
+        day = _day(now)
         if run_id in found:
             raise ValueError(f"{run_id} is booked already")
         if cost > _left(found, day):
