@@ -626,14 +626,29 @@ def test_a_run_keeps_the_log_of_its_relay_and_says_what_it_used(relayed: FakeDoc
     assert _left() == round(10_000 - 11 - 0.728)
 
 
-def test_the_relay_is_stopped_after_the_agent_is_gone(relayed: FakeDocker) -> None:
+def test_the_relay_is_stopped_as_soon_as_the_agent_has_exited(relayed: FakeDocker) -> None:
     folder, _ = _run_relayed()
-    calls = [" ".join(args) for args in relayed.calls]
     relay = f"relay-{folder.name}"
-    order = [f"rm -f agent-{folder.name}", f"stop -t 10 {relay}", f"logs {relay}"]
-    places = [calls.index(call) for call in order]
-    removal = next(i for i, call in enumerate(calls) if call.startswith("rm -f") and relay in call)
-    assert places == sorted(places) and places[-1] < removal
+    after = relayed.calls[next(i for i, args in enumerate(relayed.calls) if _is_kill(args)) + 1 :]
+    assert after[:3] == [["stop", "-t", "10", relay], ["wait", relay], ["logs", relay]]
+    assert any(args[0] == "exec" for args in after), "the agent's files are read only then"
+    assert any(args[:2] == ["rm", "-f"] and relay in args for args in after)
+
+
+def test_an_agent_that_is_slow_to_collect_does_not_look_like_a_fault_of_the_relay(
+    relayed: FakeDocker,
+) -> None:
+    """The relay ends by itself soon after the run's time is over. An agent that used all of it
+    and made its files slow to read would else get a run that does not count."""
+
+    def the_relay_ends_meanwhile(args: list[str]) -> bool:
+        if args[0] == "exec":
+            relayed.relay_log = _relay_log("answered", by_itself=True)
+        return False
+
+    relayed.stalls = the_relay_ends_meanwhile
+    _, meta = _run_relayed()
+    assert meta["void_reason"] is None and meta["relay"]["requests"] == 2
 
 
 def test_a_run_whose_relay_reached_the_end_of_its_time_is_void(relayed: FakeDocker) -> None:

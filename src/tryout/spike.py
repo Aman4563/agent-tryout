@@ -879,6 +879,10 @@ def _collect_into(
     staging: Path,
     credential_written: bool,
 ) -> None:
+    # Before all else. The relay ends by itself soon after the run's time is over, and that is a
+    # fault of ours: an agent must not get there by making its files slow to collect.
+    if box.relay is not None:
+        got.relay = _relay_log(box, staging / RELAY)
     exports = staging / "exports"
     exports.mkdir()
     got.exports_skipped = _exports(box, plan.adapter, staging / "native.ndjson", exports)
@@ -919,18 +923,16 @@ def _collect_into(
         if capped is not None:
             got.proxy_log_capped = capped.stream == "stdout"
             got.reasons.append(_proxy_capped_reason(capped))
-    if box.relay is not None:
-        got.relay = _relay_log(box, staging / RELAY)
-        if got.relay is None:
-            got.reasons.append(
-                "relay_log_incomplete: the relay did not stop cleanly or a line of its log is "
-                "damaged, so requests may be missing from it"
-            )
-        elif got.relay.by_itself:
-            got.reasons.append(
-                "relay_ended: the relay reached the end of its time before the run did, as after "
-                "a long sleep of the computer, so the agent lost its model"
-            )
+    if got.relay is not None and got.relay.by_itself:
+        got.reasons.append(
+            "relay_ended: the relay reached the end of its time before the run did, as after "
+            "a long sleep of the computer, so the agent lost its model"
+        )
+    elif box.relay is not None and got.relay is None:
+        got.reasons.append(
+            "relay_log_incomplete: the relay did not stop cleanly or a line of its log is "
+            "damaged, so requests may be missing from it"
+        )
     box.stop()
     if refused is not None:
         got.reasons.append(_session_reason(refused))
