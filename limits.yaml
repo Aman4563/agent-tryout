@@ -1,0 +1,6 @@
+# Limits of a batch of runs. They fit a free plan and a 16 GB machine; none assumes a paid plan.
+max_containers: 3
+disk_floor_gb: 20
+default_pause_minutes: 30  # after a rate limit that tells no time of its end
+max_harness_errors: 3  # in a row on one lane, then the lane halts
+max_attempts: 3  # of one job, then it is dropped and written down

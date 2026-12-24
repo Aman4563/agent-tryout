@@ -1,0 +1,278 @@
+"""The job queue, in SQLite: one job for each task, config and sample of a campaign.
+
+A job is claimed and finished in one write transaction each, so a runner that dies leaves it
+"running", and ``requeue_stale`` picks it up again. Jobs of one lane, which share a provider and
+with it a quota, wait together.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import json
+import sqlite3
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from tryout import config, store
+from tryout.grade.gates import shown
+from tryout.queue.governor import Limits
+from tryout.sandbox import docker
+from tryout.schema import Campaign, Strict
+
+State = Literal["queued", "running", "done", "retry", "dropped"]
+LaneState = Literal["open", "paused", "halted"]
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS jobs (
+    job_id TEXT PRIMARY KEY,
+    campaign TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    config_id TEXT NOT NULL,
+    sample INTEGER NOT NULL,
+    lane TEXT NOT NULL,
+    "order" INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    runs INTEGER NOT NULL DEFAULT 0,
+    run_id TEXT,
+    error TEXT
+);
+CREATE TABLE IF NOT EXISTS lanes (
+    lane TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    until TEXT,
+    reason TEXT NOT NULL
+);
+"""
+
+
+class Job(Strict):
+    job_id: str
+    campaign: str
+    task_id: str
+    config_id: str
+    sample: int
+    lane: str
+    order: int
+    state: State
+    attempts: int  # those that count towards the limit
+    runs: int  # all that were started; the number in ``run_id``
+    run_id: str | None
+
+
+class LaneStatus(Strict):
+    lane: str
+    state: LaneState
+    until: datetime | None
+    done: int
+    total: int
+    retry: int
+    dropped: int
+
+
+def init_db(path: Path) -> sqlite3.Connection:
+    """Open the queue, one connection for each thread that uses it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=30, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(_SCHEMA)
+    return conn
+
+
+@contextlib.contextmanager
+def _writing(conn: sqlite3.Connection) -> Iterator[None]:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def _utc(moment: datetime) -> datetime:
+    if moment.tzinfo is None:
+        raise ValueError("a time needs its time zone")
+    return moment.astimezone(UTC)
+
+
+def _job(conn: sqlite3.Connection, job_id: str) -> Job:
+    row = conn.execute("SELECT * FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+    return Job.model_validate({key: row[key] for key in Job.model_fields})
+
+
+def enqueue(conn: sqlite3.Connection, campaign: Campaign, lanes: dict[str, str]) -> int:
+    """Add the campaign's jobs that are not there yet, and say how many. ``lanes`` names the
+    lane of each config id."""
+    jobs = [
+        (task_id, cfg.id, sample, lanes[cfg.id], t * len(campaign.configs) + c)
+        for sample in range(1, campaign.samples + 1)
+        for t, task_id in enumerate(campaign.task_ids)
+        for c, cfg in enumerate(campaign.configs)
+    ]
+    added = 0
+    with _writing(conn):
+        for task_id, config_id, sample, lane, order in jobs:
+            key = f"{campaign.id}|{task_id}|{config_id}|{sample}"
+            added += conn.execute(
+                "INSERT OR IGNORE INTO jobs (job_id, campaign, task_id, config_id, sample, lane,"
+                ' "order") VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (hashlib.sha256(key.encode()).hexdigest()[:16], campaign.id, task_id, config_id,
+                 sample, lane, order),
+            ).rowcount  # fmt: skip
+    return added
+
+
+def claim_next(conn: sqlite3.Connection, lane: str, now: datetime) -> Job | None:
+    """Take the lane's next job, every first sample before any second one. None if there is
+    none, or the lane is halted or still paused."""
+    now = _utc(now)
+    with _writing(conn):
+        held = conn.execute("SELECT * FROM lanes WHERE lane = ?", (lane,)).fetchone()
+        if held is not None:
+            if held["state"] == "halted" or datetime.fromisoformat(held["until"]) > now:
+                return None
+            conn.execute("DELETE FROM lanes WHERE lane = ?", (lane,))
+        row = conn.execute(
+            "SELECT * FROM jobs WHERE lane = ? AND state IN ('queued', 'retry')"
+            ' ORDER BY sample, "order" LIMIT 1',
+            (lane,),
+        ).fetchone()
+        if row is None:
+            return None
+        # A run's name is never used twice, also after an attempt was given back.
+        run_id = store.run_id(row["task_id"], row["config_id"], row["sample"], row["runs"] + 1)
+        conn.execute(
+            "UPDATE jobs SET state = 'running', attempts = attempts + 1, runs = runs + 1,"
+            " run_id = ? WHERE job_id = ?",
+            (run_id, row["job_id"]),
+        )
+        return _job(conn, row["job_id"])
+
+
+def _record_drop(job: Job, attempts: int, reason: str, at: datetime) -> None:
+    """One line for each dropped job, also if the commit after it fails and it comes again."""
+    path = config.REPO_ROOT / "campaigns" / job.campaign / "drops.jsonl"
+    old = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if any(json.loads(line)["job_id"] == job.job_id for line in old.splitlines()):
+        return
+    record = {"job_id": job.job_id, "task_id": job.task_id, "config_id": job.config_id,
+              "reason": shown(reason), "attempts": attempts, "at": at.isoformat()}  # fmt: skip
+    store.write_bytes_atomic(path, (old + json.dumps(record) + "\n").encode())
+
+
+def _settle(
+    conn: sqlite3.Connection,
+    job: Job,
+    outcome: Literal["done", "retry", "dropped"],
+    error: str | None,
+    count_attempt: bool,
+    now: datetime,
+    limits: Limits,
+) -> Job:
+    """Inside a write transaction."""
+    current = _job(conn, job.job_id)
+    if current.state != "running" or current.run_id != job.run_id:
+        raise ValueError(f"{job.run_id} is not running")
+    attempts = current.attempts - (0 if count_attempt else 1)
+    state: State = outcome
+    if outcome == "retry" and attempts >= limits.max_attempts:
+        state = "dropped"
+    if state == "dropped":
+        _record_drop(current, attempts, error or "unknown", now)
+    conn.execute(
+        "UPDATE jobs SET state = ?, attempts = ?, error = ? WHERE job_id = ?",
+        (state, attempts, error, job.job_id),
+    )
+    return _job(conn, job.job_id)
+
+
+def finish(
+    conn: sqlite3.Connection,
+    job: Job,
+    outcome: Literal["done", "retry", "dropped"],
+    error: str | None,
+    count_attempt: bool = True,
+    *,
+    now: datetime,
+    limits: Limits | None = None,
+) -> None:
+    """Settle a claimed job. ``count_attempt=False`` gives the attempt back, as after a rate
+    limit. A retry with no attempt left is a drop, and every drop is written to the campaign's
+    ``drops.jsonl``. ValueError if ``job`` is no longer the run that holds it."""
+    with _writing(conn):
+        _settle(conn, job, outcome, error, count_attempt, _utc(now), limits or Limits())
+
+
+def requeue_stale(
+    conn: sqlite3.Connection,
+    live_run_ids: set[str],
+    *,
+    now: datetime,
+    remove: Callable[[str], list[str]] = docker.rm_by_label,
+    limits: Limits | None = None,
+) -> list[Job]:
+    """Take back the jobs of runs that are gone: remove what they left in Docker, then queue
+    them again, or drop them if that was the last attempt. A job whose leftovers could not be
+    removed stays "running", for the next call. Returns the jobs that were taken back."""
+    now = _utc(now)
+    rows = conn.execute("SELECT job_id FROM jobs WHERE state = 'running'").fetchall()
+    taken = []
+    for row in rows:
+        job = _job(conn, row["job_id"])
+        if job.run_id is None or job.run_id in live_run_ids or remove(job.run_id):
+            continue
+        with _writing(conn):
+            taken.append(_settle(conn, job, "retry", "interrupted", True, now, limits or Limits()))
+    return taken
+
+
+def pause_lane(conn: sqlite3.Connection, lane: str, until: datetime, reason: str) -> None:
+    """Claim nothing on ``lane`` before ``until``. A later end or a halt stays as it is."""
+    with _writing(conn):
+        conn.execute(
+            "INSERT INTO lanes VALUES (?, 'paused', ?, ?) ON CONFLICT (lane) DO UPDATE SET"
+            " until = excluded.until, reason = excluded.reason"
+            " WHERE state = 'paused' AND excluded.until > until",
+            (lane, _utc(until).isoformat(timespec="microseconds"), reason),
+        )
+
+
+def halt_lane(conn: sqlite3.Connection, lane: str, reason: str) -> None:
+    """Claim nothing on ``lane`` until somebody calls ``resume_lane``."""
+    with _writing(conn):
+        conn.execute("REPLACE INTO lanes VALUES (?, 'halted', NULL, ?)", (lane, reason))
+
+
+def resume_lane(conn: sqlite3.Connection, lane: str) -> None:
+    with _writing(conn):
+        conn.execute("DELETE FROM lanes WHERE lane = ?", (lane,))
+
+
+def lane_status(conn: sqlite3.Connection) -> list[LaneStatus]:
+    """Every lane that has jobs, by name. A pause that has run out shows until the next claim."""
+    held = {row["lane"]: row for row in conn.execute("SELECT * FROM lanes")}
+    found = []
+    for row in conn.execute(
+        "SELECT lane, COUNT(*) AS total, SUM(state = 'done') AS done,"
+        " SUM(state = 'retry') AS retry, SUM(state = 'dropped') AS dropped"
+        " FROM jobs GROUP BY lane ORDER BY lane"
+    ):
+        lane = held.get(row["lane"])
+        until = lane["until"] if lane is not None else None
+        found.append(
+            LaneStatus(
+                lane=row["lane"],
+                state=lane["state"] if lane is not None else "open",
+                until=datetime.fromisoformat(until) if until else None,
+                done=row["done"],
+                total=row["total"],
+                retry=row["retry"],
+                dropped=row["dropped"],
+            )
+        )
+    return found
