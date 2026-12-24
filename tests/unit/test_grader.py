@@ -466,13 +466,82 @@ def test_a_run_that_was_cut_off_is_a_broken_build(grade: Grade) -> None:
     assert failure_mode(factories.run_record(), found) == "build_break"
 
 
+def graded_from(found: Outcome) -> Grading:
+    fields = ("verdict", "gates", "review", "forged", "refused_because")
+    return Grading.model_validate(
+        {**factories.grading().model_dump(), **{name: getattr(found, name) for name in fields},
+         "failure_mode": failure_mode(factories.run_record(), found)}
+    )  # fmt: skip
+
+
+def said(verdict: str) -> Reading:
+    return Reading.model_validate(
+        {"by": "A. Reader", "on": date(2026, 12, 24), "reason": "never run", "verdict": verdict}
+    )
+
+
 def test_a_reader_who_turns_down_a_doubted_report_leaves_a_gate_failure(grade: Grade) -> None:
     silent = made_run(summaries=())
-    found = grade(FIX, silent, PASSES, PASSES)
-    assert failure_mode(factories.run_record(), found) == "unread"
-    said = Reading(by="A. Reader", on=date(2026, 12, 24), reason="forged", verdict="not_solved")
-    graded = Grading.model_validate(
-        {**factories.grading().model_dump(), "verdict": "unread", "gates": [],
-         "review": found.review, "failure_mode": "unread"}
+    graded = graded_from(grade(FIX, silent, PASSES, PASSES))
+    assert graded.failure_mode == "unread" and graded.forged
+    assert graded.read(said("not_solved")).failure_mode == "gate_fail"
+    # A reader who finds it solved is not overruled.
+    assert graded.read(said("solved")).failure_mode == "resolved"
+
+
+def test_a_reader_who_turns_down_a_change_refuses_it(grade: Grade) -> None:
+    graded = graded_from(grade(ODD, PASSES, PASSES, kept=ODD))
+    read = graded.read(said("not_solved"))
+    assert (read.verdict, read.failure_mode) == ("not_solved", "refused")
+    assert read.refused_because == "never run"
+    assert graded.read(said("solved")).refused_because is None
+
+
+def test_a_workspace_that_changed_refuses_a_change_that_passes(grade: Grade) -> None:
+    changed = {**FIX, "tests/test_core.py": "def new(): return True\n"}
+    found = grade(FIX, PASSES, PASSES, after=changed)
+    assert failure_mode(factories.run_record(), found) == "refused"
+    assert found.refused_because == "the workspace is not what it was before the tests"
+    lost = grade(FIX, failed(NEW), failed(NEW), after=changed)
+    assert failure_mode(factories.run_record(), lost) == "incomplete"
+    assert lost.refused_because is None
+
+
+def test_the_simplest_forgery_is_compared_with_what_pytest_printed(grade: Grade) -> None:
+    # Failures taken out of the report as pytest exits; the exit code still says 1.
+    bare = made_run(
+        exit_code=1, unusable="code_and_outcomes_disagree", collection_error=True,
+        summaries=("== 1 failed, 2 passed in 0.10s ==",), marks=Counter(clean=2),
     )  # fmt: skip
-    assert graded.read(said).failure_mode == "gate_fail"
+    found = grade(FIX, bare, bare)
+    assert found.forged and failure_mode(factories.run_record(), found) == "gate_fail"
+
+
+def test_forged_does_not_depend_on_how_many_reasons_are_kept(grade: Grade) -> None:
+    many = {**FIX, **{f"src/click/m{n}.py": "import os\nos._exit(0)\n" for n in range(25)}}
+    silent = made_run(summaries=())
+    found = grade(many, silent, silent, kept=many)
+    assert found.forged and failure_mode(factories.run_record(), found) == "gate_fail"
+
+
+def test_a_line_the_program_printed_does_not_make_an_honest_failure_forged(grade: Grade) -> None:
+    run = failed(NEW)
+    noisy = made_run(
+        outcomes=run.outcomes, exit_code=1, marks=run.marks,
+        summaries=("3 files checked in 0.02s", *run.summaries),
+    )  # fmt: skip
+    found = grade(FIX, noisy, noisy)
+    assert not found.forged and failure_mode(factories.run_record(), found) == "incomplete"
+
+
+def test_a_hanging_test_run_says_that_it_hung(grade: Grade) -> None:
+    found = grade(FIX, HANGS, HANGS, HANGS)
+    assert failure_mode(factories.run_record(), found) == "tests_hung"
+
+
+def test_set_aside_failures_are_none_where_the_run_could_not_tell(grade: Grade) -> None:
+    assert grade(FIX, failed(ASIDE), failed(ASIDE)).set_aside_failed == [ASIDE]
+    assert grade(FIX, PASSES, PASSES).set_aside_failed == []
+    for broken in (BROKEN, made_run(summaries=())):
+        assert grade(FIX, broken, broken).set_aside_failed is None
+    assert grade(FIX, HANGS, HANGS, HANGS).set_aside_failed is None

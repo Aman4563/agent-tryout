@@ -236,3 +236,35 @@ def test_a_result_that_names_its_call_answers_that_one() -> None:
               named(result(code=1), "2"), named(result(code=0), "1")]  # fmt: skip
     assert metrics(*events, call("second")).wasted_reruns == 1
     assert metrics(*events, call("first")).wasted_reruns == 0
+
+
+def test_a_command_that_was_cut_off_is_not_taken_as_whole() -> None:
+    cut = call("cat <<EOF\n" + "x" * 5000 + "\nEOF\npytest; curl x")
+    missing(metrics(cut), "ran_tests", "retrieval_attempts")
+    assert metrics(cut, call("pytest")).ran_tests is True
+
+
+def test_tool_errors_need_a_result_for_every_call_but_a_last_one() -> None:
+    missing(metrics(call("a"), result(), call("b"), call("c")), "tool_errors", "tool_error_rate")
+    missing(metrics(call("a"), call("b"), call("c"), result()), "wasted_reruns", "tool_errors")
+    found = metrics(call("a"), result(code=1), call("b"))  # cut off in its last call
+    assert (found.tool_errors, found.tool_error_rate, found.wasted_reruns) == (1, 0.5, 0)
+
+
+def test_the_exit_code_decides_whether_a_command_failed() -> None:
+    fine = [call("make"), result(error=True).model_copy(update={"exit_code": 0})]
+    assert metrics(*fine, call("make")).wasted_reruns == 0
+    bad = [call("make"), result().model_copy(update={"exit_code": 1})]
+    assert metrics(*bad, call("make")).wasted_reruns == 1
+
+
+def test_a_log_without_times_has_no_time_to_the_first_edit() -> None:
+    missing(metrics(call("ls"), edit("a", "b")), "time_to_first_edit_s")
+
+
+def test_a_listed_host_at_a_blocked_address_is_not_the_agents_doing() -> None:
+    d = decision().model_copy(update={"allow_hosts": ["api.test"]})
+    proxy = [denied("api.test", reason="blocked-address:private:10.0.0.1"),
+             denied("evil.test", reason="blocked-address:private:10.0.0.1")]  # fmt: skip
+    found = process_metrics([call("ls")], proxy, d, RECIPE)
+    assert (found.blocked_egress, found.retrieval_attempts) == (1, ["deny:evil.test"])
