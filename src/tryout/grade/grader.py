@@ -34,6 +34,7 @@ from tryout.sandbox.collect import tar_workspace
 from tryout.sandbox.egress import ProxyEntry
 from tryout.sandbox.workspace import populate
 from tryout.schema import (
+    REPORT_PROBLEMS,
     Event,
     Grading,
     Judged,
@@ -125,12 +126,6 @@ def report_problem(run: TestRun, recipe: Recipe) -> str | None:
     return None
 
 
-_PROBLEMS = {
-    "ended_early": "a test run stopped before pytest's own end",
-    "report_and_output_disagree": "the report of a test run is not what pytest printed",
-}
-
-
 @dataclass
 class Looks:
     """Test runs of one change. ``runs`` holds those that count, each with its verdict."""
@@ -191,7 +186,7 @@ def _judge(
     )
     for run, _ in looks.runs:
         if problem := report_problem(run, recipe):
-            found.look(_PROBLEMS[problem])
+            found.look(REPORT_PROBLEMS[problem])
     passed = looks.passed
     if not untouched():
         found.look("the workspace is not what it was before the tests")

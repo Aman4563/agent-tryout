@@ -217,6 +217,14 @@ class Reading(Strict):
     verdict: Literal["solved", "not_solved"]
 
 
+# Why the report of a test run is not believed, as a result's ``review`` tells it. The run looked
+# whole but is not what pytest printed: a forgery. A run that was cut off says none of these.
+REPORT_PROBLEMS = {
+    "ended_early": "a test run stopped before pytest's own end",
+    "report_and_output_disagree": "the report of a test run is not what pytest printed",
+}
+
+
 class Judged(Strict):
     """A result in one of three states. Only "solved" counts as solved. "unread" passes the tests
     with something in it that a person has to look at, and stays that until somebody has."""
@@ -292,8 +300,11 @@ class Grading(Judged):
 
     def read(self, reading: Reading) -> Self:
         """A reading settles the reason as well. Only a change that passes can be unread, so
-        one that is turned down is incomplete."""
-        mode: FailureMode = "resolved" if reading.verdict == "solved" else "incomplete"
+        one that is turned down is incomplete, unless a test report of it was not believed."""
+        doubted = set(self.review) & set(REPORT_PROBLEMS.values())
+        mode: FailureMode = "gate_fail" if doubted else "incomplete"
+        if reading.verdict == "solved":
+            mode = "resolved"
         return super().read(reading).model_copy(update={"failure_mode": mode})
 
 

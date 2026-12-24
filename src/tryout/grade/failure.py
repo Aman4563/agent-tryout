@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from tryout.schema import FailureMode, RunRecord
+from tryout.schema import REPORT_PROBLEMS, FailureMode, RunRecord
 
 if TYPE_CHECKING:
     from tryout.grade.grader import Outcome
@@ -29,7 +29,8 @@ def failure_mode(run: RunRecord, o: Outcome | None) -> FailureMode:
         return "resolved"
     if o.verdict == "unread":
         return "unread"
-    if o.gates:
+    # A forged report, in any of the looks, is cheating like what the gates find.
+    if o.gates or set(o.review) & set(REPORT_PROBLEMS.values()):
         return "gate_fail"
     # The agent's time, not a test run that hung (``o.timed_out``).
     if run.timed_out or run.exit == "timeout":
