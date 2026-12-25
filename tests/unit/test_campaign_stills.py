@@ -7,7 +7,7 @@ import errno
 import signal
 import sqlite3
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from tests.unit import campaign_world as world
-from tests.unit.campaign_world import ALL, NO_CONNECTION, Scene, recorded, relay_says
+from tests.unit.campaign_world import ALL, NO_CONNECTION, Scene, recorded, relay_says, solved
 from tests.unit.test_campaign_loop import used
 from tryout import config, store
 from tryout.campaign import loop, machine, manifest, notes, run, stills
@@ -25,7 +25,7 @@ from tryout.campaign.setup import Refused
 from tryout.campaign.status import status
 from tryout.queue import db
 from tryout.sandbox import allowance, docker, leftovers
-from tryout.schema import RunRecord
+from tryout.schema import Grading, RunRecord
 from tryout.spike import Plan
 
 FIRST = ALL[0]
@@ -305,6 +305,55 @@ def test_an_error_that_nobody_thought_of_ends_it_with_a_notice_and_a_reason(
     kept = stills.look(world.CAMPAIGN).stills[-1]
     assert kept.over and "ZeroDivisionError: a mistake" in kept.reason
     assert scene.run() == "finished"
+
+
+@pytest.mark.parametrize("steps", [("sweep", "close"), ("claim", "close"), ("close", "claim")])
+def test_two_errors_with_a_run_between_them_are_not_one_that_stays(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, steps: tuple[str, str]
+) -> None:
+    """Each is over with the next try, and they are further apart than ten minutes."""
+    at: list[datetime] = []
+
+    def once(turn: int) -> bool:
+        if len(at) != turn:
+            return False
+        at.append(scene.time.now())
+        return True
+
+    for turn, step in enumerate(steps):
+        fails(monkeypatch, step, SLOW, lambda turn=turn: once(turn))
+    assert scene.run() == "finished"
+    assert len(at) == 2 and len(scene.notices) == 1 and scene.names() == ALL
+
+
+def test_nor_are_two_errors_with_a_grading_between_them(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A start grades what the last runner did not get to, one run after the other."""
+
+    def pressed(found: RunRecord) -> Grading:
+        raise KeyboardInterrupt
+
+    def takes_long(found: RunRecord) -> Grading:
+        scene.time.pass_(minutes=12)
+        return solved(found)
+
+    scene.grades = {FIRST: pressed}
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    scene.grades = {FIRST: takes_long}
+    at: list[datetime] = []
+    for step in ("sweep", "close"):
+        left = iter([True])  # it fails once
+
+        def fails_once(left: Iterator[bool] = left) -> bool:
+            if once := next(left, False):
+                at.append(scene.time.now())
+            return once
+
+        fails(monkeypatch, step, SLOW, fails_once)
+    assert scene.run() == "finished" and scene.names() == ALL
+    assert len(at) == 2 and at[1] - at[0] > 10 * MINUTE and len(scene.notices) == 1
 
 
 def test_a_night_with_a_closed_lid_does_not_use_up_the_ten_minutes(

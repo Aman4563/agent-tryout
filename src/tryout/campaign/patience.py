@@ -230,7 +230,10 @@ class Patience:
             self.stills.end()
 
     def works(self) -> None:
-        """What was tried has worked. On a disk that was full that may be a small file, and the
-        next run still has no room."""
-        if (self._failing is not None or self._missing is not None) and not self._too_full():
+        """What was tried has worked, so an error from now on is a new one: after a round, and also
+        after a run or a grading, which may take longer than ten minutes. On a disk that was full
+        it may be only a small file that found room, and the next run still has none."""
+        if self._too_full():
+            self._failing = None
+        elif self._failing is not None or self._missing is not None:
             self._go_on("It works again. The campaign goes on.")

@@ -207,7 +207,7 @@ class Stills:
             self._save()
 
     def progress(self) -> None:
-        """A run was made, so whatever comes now is new."""
+        """A run was made or graded, so whatever comes now is new."""
         self._idle = None
         if self._kept.told:
             self._kept.told = []

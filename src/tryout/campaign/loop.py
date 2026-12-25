@@ -383,6 +383,7 @@ class Runner:
             if with_room(lambda: _never_booked(str(job.run_id))):
                 with_room(lambda: db.unclaim(self.conn, job))
             raise
+        self.patience.works()
         if ending.found_no_room(run):
             self.patience.lost_a_run(run.started_at)
         else:
@@ -449,6 +450,8 @@ class Runner:
             except Trouble as trouble:
                 self.journal.step("grading failed", str(trouble), run)
                 continue
+            self.patience.works()
+            self.stills.progress()
             if not_graded(graded):
                 self.say(f"Our own grader could not judge {run.run_id}, so it counts for nothing.")
             return graded
