@@ -363,6 +363,11 @@ def _pair(a: str, b: str, scores: dict[str, dict[str, TaskScore]], rows: dict[st
     )
 
 
+def _set_aside(item: Item) -> bool:
+    """Is it a run that got no grade, as its task was dropped?"""
+    return (item.run.harness_reason or "").startswith(f"{TASK_DROPPED}: ")
+
+
 def _with_runs(reason: str, items: list[Item]) -> str:
     """Why something is left out, with what the reader does not get to see because of it."""
     if not items:
@@ -370,7 +375,7 @@ def _with_runs(reason: str, items: list[Item]) -> str:
     counts = tally([i.graded for i in items if _countable(i)])
     text = f"{reason}; runs left out: {len(items)}, solved: {counts.solved}"
     text += f", waiting for a person: {counts.unread}" if counts.unread else ""
-    aside = sum((i.run.harness_reason or "").startswith(f"{TASK_DROPPED}: ") for i in items)
+    aside = sum(map(_set_aside, items))
     text += f", set aside, as its task was dropped: {aside}" if aside else ""
     ungraded = sum(not _countable(i) for i in items)
     return text + (f", never graded: {ungraded}" if ungraded else "")
@@ -500,6 +505,7 @@ def _data(source: Source) -> ReportData:
             and i.run.campaign in ids
             and i.run.task_id in dropped
             and _countable(i)
+            and not _set_aside(i)
         ]
         for c in configs
     }

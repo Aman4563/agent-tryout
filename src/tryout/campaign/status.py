@@ -75,8 +75,6 @@ def status(campaign_id: str) -> str:
         lines += [f"{job.run_id} was cut off, and is looked at first." for job in at_work]
     if lanes:
         lines += ["", *_table(setup, lanes, mine, waits), ""]
-    if out := sorted(freeze.dropped() & set(setup.campaign.task_ids)):
-        lines += [words.left_out(out), ""]
     floor = load_limits().disk_floor_gb
     if waits and still is not None:
         lines.append(words.stands_still(still.reason, still.todo, still.since))
@@ -93,7 +91,10 @@ def status(campaign_id: str) -> str:
             lines.append(f"{lane.lane} goes on at {words.when(lane.until)}: {lane.reason}.")
         elif not waits and (silence := ending.silence(_runs_of(setup, lane.lane))):
             lines.append(words.silence(silence))
-    for said in _waiting(campaign_id, unfinished, mine):
+    after = _waiting(campaign_id, unfinished, mine)
+    if out := sorted(freeze.dropped() & set(setup.campaign.task_ids)):
+        after.append(words.left_out(out))
+    for said in after:
         lines += [said] if lines[-1] == "" else ["", said]
     return "\n".join(lines).rstrip()
 

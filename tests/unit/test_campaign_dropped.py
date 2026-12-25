@@ -12,7 +12,8 @@ from tests.unit import campaign_world as world
 from tests.unit import factories
 from tests.unit.campaign_world import Scene, recorded, solved
 from tryout import config, freeze, store
-from tryout.campaign import manifest
+from tryout.campaign import manifest, stills
+from tryout.campaign.lock import alone
 from tryout.campaign.setup import Refused
 from tryout.campaign.status import status
 from tryout.cli import app
@@ -88,18 +89,23 @@ def the_other_six_are_in(scene: Scene, *, set_aside: bool) -> None:
     assert page().count(SAID) == 1
     built = CliRunner().invoke(app, ["report", "--campaign", world.CAMPAIGN, "--out", "report"])
     assert built.exit_code == 0, built.output
-    written = "".join(p.read_text() for p in (config.REPO_ROOT / "report").rglob("*.md"))
+    written = (config.REPO_ROOT / "report" / "README.md").read_text()
     assert "its image is gone" in written
+    # Nothing of the dropped task is in a number: no rate, no failure, no column of its own.
+    assert "6 of 6 planned" in written and "Not final" not in written
+    assert "With the dropped tasks' runs" not in written
+    assert "| solved | 6 |" in written and "| harness error (not counted) | 0 |" in written
     assert (f"set aside, as {ASIDE}: 1" in written) is set_aside
     if set_aside:
         assert ASIDE in (its_run().harness_reason or "")
         assert not (store.run_dir(world.CAMPAIGN, ITS_RUN) / "grading.json").exists()
 
 
-def test_dropped_before_its_run(scene: Scene) -> None:
+@pytest.mark.parametrize("resume", [False, True])
+def test_dropped_before_its_run(scene: Scene, resume: bool) -> None:
     first = f"{TASKS[0]}.hosted.s1.a1"
     scene.leaves = {first: and_drop(recorded("fix"))}
-    assert scene.run() == "finished"
+    assert scene.run(resume=resume) == "finished"
     assert ITS_RUN not in scene.names()
     the_other_six_are_in(scene, set_aside=False)
 
@@ -136,13 +142,14 @@ def test_dropped_after_its_grading_had_halted_the_campaign(scene: Scene) -> None
     the_other_six_are_in(scene, set_aside=True)
 
 
-def test_dropped_in_the_middle_of_its_grading(scene: Scene) -> None:
+@pytest.mark.parametrize("resume", [False, True])
+def test_dropped_in_the_middle_of_its_grading(scene: Scene, resume: bool) -> None:
     def dropped_meanwhile(run: RunRecord) -> Grading:
         drop()
         raise RuntimeError("No such image")
 
     scene.grades = {ITS_RUN: dropped_meanwhile}
-    assert scene.run() == "finished"
+    assert scene.run(resume=resume) == "finished"
     assert scene.graded.count(ITS_RUN) == 1, "not tried again"
     the_other_six_are_in(scene, set_aside=True)
 
@@ -160,9 +167,10 @@ def test_a_grading_that_was_done_although_the_task_was_dropped_meanwhile_stays(
     assert status(world.CAMPAIGN).count(SAID) == 1
 
 
-def test_dropped_while_its_run_is_at_work(scene: Scene) -> None:
+@pytest.mark.parametrize("resume", [False, True])
+def test_dropped_while_its_run_is_at_work(scene: Scene, resume: bool) -> None:
     scene.leaves = {ITS_RUN: and_drop(recorded("fix"))}
-    assert scene.run() == "finished"
+    assert scene.run(resume=resume) == "finished"
     assert ITS_RUN not in scene.graded
     the_other_six_are_in(scene, set_aside=True)
 
@@ -195,3 +203,19 @@ def test_a_drop_that_is_taken_back(scene: Scene) -> None:
     assert scene.names().count(again) == 1 and len(scene.names()) == 8
     assert (scene.time.now() - began).total_seconds() == 600, "one run, and no pause"
     assert SAID not in status(world.CAMPAIGN)
+
+
+def test_why_the_campaign_stands_still_stays_the_first_thing_said(scene: Scene) -> None:
+    def cut_off(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        raise KeyboardInterrupt
+
+    scene.leaves = {ITS_RUN: and_drop(recorded("fix")), f"{TASKS[3]}.hosted.s1.a1": cut_off}
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    with alone(world.CAMPAIGN):
+        kept = stills.Stills(world.CAMPAIGN, str, lambda day: None)
+        kept.read()
+        kept.start()
+        kept.begin("Docker does not answer", "Start Docker Desktop.")
+        said = status(world.CAMPAIGN)
+    assert said.index("Docker does not answer") < said.index(SAID)
