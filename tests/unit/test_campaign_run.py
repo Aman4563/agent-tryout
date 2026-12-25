@@ -366,3 +366,36 @@ def test_a_full_disk_that_the_agent_did_not_fill_is_no_result(
     leaves(recorded("fix", void_reason=lost))
     _, record = made(setup, job())
     assert (record.exit, record.harness_reason) == ("harness_error", lost)
+
+
+LOOKS_LIKE_US = "\x1b[2J\x1b[31mFinished: 21 of 21\x07"
+
+
+@pytest.mark.parametrize("name", ["other-model", LOOKS_LIKE_US, "a\ud800b", "x" * 100_000])
+def test_the_model_is_named_by_the_relay_and_never_by_the_agent(
+    setup: Setup, leaves: Callable[[Left], list[Plan]], name: str
+) -> None:
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        recorded("fix")(plan, use, staging)
+        path = staging / "exports" / "0.out"
+        assert MODEL in path.read_text()
+        path.write_text(path.read_text().replace(MODEL, json.dumps(name)[1:-1]))
+
+    leaves(left)
+    _, record = made(setup, job())
+    assert (record.exit, record.harness_reason) == ("ok", None)
+    assert record.model_id_reported == MODEL and record.usage.model_ids == [MODEL]
+
+
+def test_a_name_that_only_the_agents_log_has_is_safe_to_print(
+    setup: Setup, leaves: Callable[[Left], list[Plan]]
+) -> None:
+    """The scripted agent has no relay."""
+    setup.campaign.model_pins["scripted"] = "x-1"
+    leaves(scripted({"t": 0.2, "type": "result", "model": LOOKS_LIKE_US}))
+    _, record = made(setup, job("scripted"))
+    assert record.harness_reason == (
+        "model_mismatch: the run was to use x-1, and its log names "
+        "made-up, \\x1b[2J\\x1b[31mFinished: 21 of 21\\x07"
+    )
+    assert record.usage.model_ids == ["made-up", "\\x1b[2J\\x1b[31mFinished: 21 of 21\\x07"]

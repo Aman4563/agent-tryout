@@ -365,3 +365,17 @@ def test_the_scripted_agent_ends_well_or_badly(tmp_path: Path) -> None:
         usage = adapter.usage(raw)
         assert (usage.input_tokens, usage.output_tokens, usage.cost_source) == (100, 20, "free")
         assert usage.duration_ms == round(kept["wall_s"] * 1000)
+
+
+def test_with_a_relay_the_agents_log_has_no_say_in_which_model_answered(tmp_path: Path) -> None:
+    """The agent can write any name there, and another one would have voided the run."""
+    folder = copied("fix", tmp_path)
+    path = folder / "exports" / "0.out"
+    assert MODEL in path.read_text()
+    path.write_text(path.read_text().replace(MODEL, "other-model"))
+    assert read(folder) == Ending("ok")
+    assert ending.models(ending.RawArtifacts.of(folder), OpenCodeAdapter(), CFG) == [MODEL]
+    # A run in which the service never got as far as a reply names none.
+    relayed(tmp_path / "early", WRONG)
+    early = ending.RawArtifacts.of(tmp_path / "early" / "fix")
+    assert ending.models(early, OpenCodeAdapter(), CFG) == []

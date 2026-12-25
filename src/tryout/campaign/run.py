@@ -201,6 +201,9 @@ def _read(staging: Path, new: Path, job: Job, agent: Agent, setup: Setup) -> dic
         lines = [event.model_dump_json().encode() + b"\n" for event in events]
         (new / "trajectory.jsonl").write_bytes(b"".join(lines))
     usage = agent.adapter.usage(raw) if whole else _usage(meta)
+    if whole:  # the names in the agent's own log are its text
+        named = ending.models(raw, agent.adapter, agent.cfg)
+        usage = usage.model_copy(update={"model_ids": named})
     ended = ending.read(
         staging, agent.adapter, agent.cfg, events,
         pin=setup.campaign.model_pins.get(job.config_id), retried=_given_back(job),

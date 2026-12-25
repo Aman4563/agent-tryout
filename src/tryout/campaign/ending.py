@@ -28,7 +28,7 @@ from typing import Literal
 
 from tryout.agents.base import AgentAdapter, ExitClass, RawArtifacts
 from tryout.grade.apply import HarnessVoid
-from tryout.grade.gates import check_egress
+from tryout.grade.gates import check_egress, shown
 from tryout.sandbox.egress import ProxyEntry, read_proxy_log
 from tryout.sandbox.relay import TEMPLATE_TOKENS, RelayLog, read_relay_log
 from tryout.schema import AgentConfig, Event, RunExit, TokenLimits, log_complete
@@ -161,6 +161,16 @@ def proxy_log(folder: Path) -> list[ProxyEntry] | None:
     return read_proxy_log(path.read_text("utf-8", "replace")) if path.is_file() else None
 
 
+def models(raw: RawArtifacts, adapter: AgentAdapter, cfg: AgentConfig) -> list[str]:
+    """The models that answered in a run. With a relay its log alone tells, which knows no name but
+    the one that was asked for. Without one there is only the agent's own log, and the agent can
+    write anything into that."""
+    log = _relay_log(raw)
+    if log is None:
+        return [shown(name) for name in adapter.usage(raw).model_ids]
+    return [cfg.model] if any(entry.model == "as-asked" for entry in log.entries) else []
+
+
 def is_relay_fault(fault: str | None) -> bool:
     return fault is not None and fault.startswith(_RELAY_FAULT)
 
@@ -183,7 +193,7 @@ def read(
     # Only the facts are kept of some runs. Then nothing but those can tell.
     seen = adapter.classify_exit(raw, meta["exit"]) if raw.native.is_file() else None
 
-    fault = _fault(folder, adapter, reasons, seen, log, pin, raw)
+    fault = _fault(folder, adapter, cfg, reasons, seen, log, pin, raw)
     if fault is not None:
         return Ending("harness_error", fault=fault)
     if seen is not None and seen.kind in ("rate_limited", "auth_failed"):
@@ -215,6 +225,7 @@ def _relay_log(raw: RawArtifacts) -> RelayLog | None:
 def _fault(
     folder: Path,
     adapter: AgentAdapter,
+    cfg: AgentConfig,
     reasons: list[str],
     seen: ExitClass | None,
     log: RelayLog | None,
@@ -235,7 +246,7 @@ def _fault(
         return f"egress_open: a connection was let through that is not on the list ({open_})"
     if seen is not None and log is not None and any(e.model == "other" for e in log.entries):
         return "model_mismatch: the provider answered with another model than was asked for"
-    named = adapter.usage(raw).model_ids if seen is not None else []
+    named = models(raw, adapter, cfg) if seen is not None else []
     if pin is not None and named and pin not in named:
         return f"model_mismatch: the run was to use {pin}, and its log names {', '.join(named)}"
     return None
