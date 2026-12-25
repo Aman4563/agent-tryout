@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import subprocess
+import time
 from pathlib import Path
 from typing import NamedTuple
 
@@ -282,6 +283,9 @@ def test_an_honest_run_stays_far_below_the_caps_of_a_workspace(
             assert done.exit_code == 0, (tmp_path / "out").read_text()[-2000:]
             watch = disk.Watch(volume, image, box._label)
             watch._look()
+            began = time.monotonic()
+            assert all(watch._ask() for _ in range(20))
+            took = (time.monotonic() - began) / 20
             watch._close()
             assert watch.held is not None
             held.append(watch.held)
@@ -291,7 +295,8 @@ def test_an_honest_run_stays_far_below_the_caps_of_a_workspace(
     assert (tmp_path / "out").read_text().count(" passed") == 2
     (bytes_before, files_before), (bytes_after, files_after) = held
     print(f"\nworkspace of {task_id}: {bytes_before / 1e6:.1f} MB in {files_before} files before"
-          f" the run, {bytes_after / 1e6:.1f} MB in {files_after} after it")  # fmt: skip
+          f" the run, {bytes_after / 1e6:.1f} MB in {files_after} after it; one look at the disk"
+          f" takes {took * 1000:.1f} ms")  # fmt: skip
     assert bytes_after * 20 < config.MAX_WORKSPACE_BYTES
     assert files_after * 20 < config.MAX_WORKSPACE_ENTRIES
 
