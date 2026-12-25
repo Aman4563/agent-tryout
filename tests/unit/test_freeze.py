@@ -11,6 +11,8 @@ from typer.testing import CliRunner
 
 from tests.unit import factories
 from tryout import config, freeze, store
+from tryout.agents import opencode
+from tryout.campaign import setup
 from tryout.cli import app
 
 runner = CliRunner()
@@ -211,3 +213,19 @@ def test_the_command_refuses_half_an_order(root: Path, args: list[str]) -> None:
     put(1)
     assert runner.invoke(app, ["freeze", *args]).exit_code == 2
     assert not (root / "tasks" / "frozen.json").exists()
+
+
+def test_the_first_campaign_loads_once_the_agent_has_passed_its_trial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All that `run` checks before it needs Docker or the key, on the committed files."""
+    monkeypatch.setattr(config, "REPO_ROOT", Path(__file__).resolve().parents[2])
+    monkeypatch.setattr(config, "CACHE", tmp_path / "cache")
+    monkeypatch.setattr(config, "STAGING", tmp_path / "cache" / "staging")
+    monkeypatch.setattr(setup, "_check_places", lambda: None)
+    monkeypatch.setattr(setup, "runnable", lambda decision: True)
+    found = setup.load("click-1")
+    [agent] = found.agents.values()
+    assert agent.cfg.limits == opencode.LIMITS["small"] and found.campaign.samples == 3
+    [repo] = document(config.REPO_ROOT)["repos"]  # type: ignore[misc]
+    assert sorted(found.tasks) == sorted(repo["task_ids"])

@@ -77,6 +77,10 @@ The first repository is [pallets/click](https://github.com/pallets/click).
   run nor saw a failure, the exit code and the agent's log tell how it ended. This was
   built on [18 logs of the real OpenCode, with replies from a
   script](tests/fixtures/cli/opencode/1.19.6/scripted/README.md).
+- **The task list is fixed before the first run.** `tryout freeze` writes the hash of every task to
+  [`tasks/frozen.json`](tasks/frozen.json), so that tasks cannot be chosen after seeing results. The 7
+  click tasks are frozen, 8 short of the 15 wanted. The first campaign is
+  [`campaigns/click-1.yaml`](campaigns/click-1.yaml): three passes over them.
 - **Campaigns.** `tryout run` gives every task to the agent several times and grades each run. It works
   alone, for days if the model's free allowance is used up, and can be stopped at any moment: tests
   kill it in every state it can be in, start it again, and find each job with one result and nothing
@@ -91,9 +95,8 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 
 ## What does not exist yet
 
-- Any result: no agent has run on the mined tasks. They have to be frozen first, so that nobody can
-  change them once results rest on them, and `tryout run` refuses tasks that are not. The command
-  `freeze` is listed but only says so. The report is built and tested on made-up runs only.
+- Any result: no agent has run on the mined tasks. The report is built and tested on made-up runs
+  only.
 - A run with a real model. OpenCode has only worked with a scripted one. Claude Code and Grok need a
   paid subscription and are left out for now.
 - A second repository.
