@@ -72,6 +72,7 @@ DOCKER = "Docker does not answer"
 START_DOCKER = "Start Docker Desktop: the campaign goes on by itself as soon as it does."
 NETWORK = "the model's service cannot be reached"
 WHEN_IT_IS_BACK = "The campaign goes on by itself as soon as the network is back."
+FULL = "the disk is full"
 MAKE_ROOM = "Make some room within ten minutes, and the campaign goes on by itself."
 FAILS = "a step fails on this computer"
 TRIED_AGAIN = "It is tried again for ten minutes."
@@ -196,7 +197,7 @@ def failure(error: BaseException) -> str:
         return f"`{_command(error.cmd)}` failed, {why}"
     if isinstance(error, OSError):
         if error.errno in (errno.ENOSPC, errno.EDQUOT):
-            return "the disk is full"
+            return FULL
         where = f", {error.filename}" if error.filename else ""
         return shown(f"{error.strerror or error}{where}")
     if isinstance(error, sqlite3.Error):

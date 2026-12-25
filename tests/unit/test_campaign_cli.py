@@ -140,12 +140,14 @@ def test_the_doctor_ends_with_an_error_only_if_something_is_wrong(
 
 
 WAITS = """
+import signal
 import sys
 from pathlib import Path
 from tests.unit.campaign_world import Scene
 from tryout import cli
 from tryout.campaign import clock
 import time
+signal.alarm(60)  # it would wait for ever if its test were killed
 scene = Scene(Path(sys.argv[1]), Path(sys.argv[2]))
 scene.docker = False
 clock.sleep = lambda seconds: time.sleep(seconds)
@@ -190,7 +192,9 @@ def test_a_closed_window_ends_it_and_is_no_mistake(scene: Scene, tmp_path: Path)
     try:
         said = b""
         while b"Docker does not answer" not in said:
-            said += os.read(ours, 4096)
+            part = os.read(ours, 4096)
+            assert part, said  # it has ended by itself
+            said += part
         os.close(ours)
         process.wait(timeout=20)
         log = config.LOGS / "small.jsonl"
