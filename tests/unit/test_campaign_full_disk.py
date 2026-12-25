@@ -32,7 +32,7 @@ from tests.unit.campaign_world import (
 )
 from tests.unit.test_campaign_sleep import not_made, not_read, nth
 from tryout import config, store
-from tryout.campaign import loop, machine, run
+from tryout.campaign import loop, machine, run, stills
 from tryout.campaign.status import status
 from tryout.grade.apply import HarnessVoid
 from tryout.queue import db
@@ -298,11 +298,13 @@ def queue_full() -> sqlite3.OperationalError:
     ("module", "name", "error"),
     [
         (db, "claim_next", queue_full()),
+        # The job is taken already, and would lose a run if all began anew.
+        (loop, "_never_booked", no_room(errno.EDQUOT)),
         # After others that work, which is no sign of room.
         (allowance, "book", no_room(errno.EDQUOT)),
         (allowance, "book", no_room(errno.ENOSPC)),
     ],
-    ids=["queue", "quota", "file"],
+    ids=["queue", "a job is taken", "quota", "file"],
 )
 def test_a_quota_is_waited_out_too_though_the_disk_shows_a_lot_of_room(
     scene: Scene, monkeypatch: pytest.MonkeyPatch, module: Any, name: str, error: Exception
@@ -460,6 +462,28 @@ def test_a_grading_on_a_full_disk_counts_for_nothing_and_comes_again(
     assert len(tries) == 6 and tries[1] - tries[0] == 50 * MINUTE
 
 
+def test_docker_that_removes_nothing_on_a_full_disk_stops_no_lane(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its last job can't be made again before that. With room on the disk this waits for a person,
+    as it doesn't pass by itself."""
+    scene.leaves = {ALL[-1]: lambda *_: pressed()}
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    asked: list[str] = []
+
+    def remove(run_id: str) -> list[str]:
+        asked.append(run_id)
+        if len(asked) == 2:  # the runner has just seen that there is room for a run
+            full(scene, hours=1)
+        return ["volume"] if len(asked) == 1 or scene.disk < 1 else []
+
+    monkeypatch.setattr(docker, "rm_by_label", remove)
+    scene.leaves = {}
+    assert scene.run() == "finished" and len(asked) > 2
+    assert scene.names() == [*ALL, f"{ALL[-1][:-1]}2"]
+
+
 # --- Until there is room ---
 
 
@@ -537,6 +561,20 @@ def pressed() -> NoReturn:
     raise KeyboardInterrupt
 
 
+def test_a_standstill_that_could_not_be_saved_is_saved_as_soon_as_it_can_be(
+    scene: Scene, disk: FullDisk
+) -> None:
+    """The disk is still too full for a run then, and it goes on standing still."""
+    kept = stills.Stills(world.CAMPAIGN, str, lambda day: None)
+    kept.read()
+    scene.disk = 0.0
+    kept.begin(FULL)
+    assert stills.look(world.CAMPAIGN).stills == []
+    scene.disk = 5.0
+    kept.tick()
+    assert [still.reason for still in stills.look(world.CAMPAIGN).stills] == [FULL]
+
+
 def test_what_could_not_be_logged_is_logged_later(scene: Scene, disk: FullDisk) -> None:
     began = scene.time.now()
     disk.fills = lambda write: "transaction" in write and "click-1" in "".join(scene.said)
@@ -578,8 +616,8 @@ def test_a_disk_that_was_full_for_a_moment_is_noticed(monkeypatch: pytest.Monkey
         time.sleep(0.1)
         assert not machine.disk_was_full(before)
         free[0] = 0.2
-        time.sleep(0.1)
+        while machine._last_full < before and time.monotonic() < before + 30:
+            time.sleep(0.01)
         free[0] = 50.0
-        time.sleep(0.05)
     after = time.monotonic()
     assert machine.disk_was_full(before) and not machine.disk_was_full(after)
