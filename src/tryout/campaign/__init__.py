@@ -19,10 +19,11 @@ the runner in each of the states below and starts it again.
 5. Closed: ``done``, or ``dropped`` with a line in ``drops.jsonl``, or back to 1.
 
 A run that says nothing about the agent goes from 3 to 5 and is never graded: a fault of ours, a key
-that is refused, no allowance left, a model that answered nothing, or the provider's one fault that
-is forgiven. Its folder stays, and the report counts it apart. What follows from such a run, a pause
-or a stop, is read from its folder, so a crash before 5 does not lose it. While the model answers
-nothing, a job loses nothing either: such a run is none of the attempts or runs that it can have.
+that is refused, no allowance left, a model that answered nothing, a sleep of the computer, or the
+provider's one fault that is forgiven. Its folder stays, and the report counts it apart. What
+follows from such a run, a pause or a stop, is read from its folder, so a crash before 5 does not
+lose it. A run without an answer of the model and one that was lost to a sleep are none of the
+attempts or runs that a job can have.
 
 **A campaign** is one of these.
 

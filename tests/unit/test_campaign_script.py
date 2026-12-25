@@ -23,7 +23,6 @@ def bin_(tmp_path: Path) -> Path:
     folder = tmp_path / "bin"
     folder.mkdir()
     stand_in(folder, "pmset", "echo \"Now drawing from 'AC Power'\"")
-    stand_in(folder, "caffeinate", 'shift; exec "$@"')
     stand_in(folder, "uv", 'if [ "$3" = doctor ]; then echo "doctor words"; exit "$DOCTOR"; fi')
     return folder
 
@@ -42,13 +41,12 @@ def start(bin_: Path, *args: str, doctor: int = 0) -> tuple[subprocess.Completed
     return done, calls.read_text()
 
 
-def test_it_checks_and_then_runs_awake(bin_: Path) -> None:
+def test_it_checks_and_then_runs(bin_: Path) -> None:
     done, calls = start(bin_, "click-1")
     assert done.returncode == 0, done.stderr
     assert calls.splitlines() == [
         "pmset -g batt",
         "uv run tryout doctor click-1",
-        "caffeinate -i uv run tryout run click-1",
         "uv run tryout run click-1",
     ]
 

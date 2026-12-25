@@ -4,9 +4,11 @@ A campaign gives every task to the agent several times. The model is free up to 
 this takes days, and the runner does it alone. `NAME` is that of the campaign's file in `campaigns/`.
 
 - **Start:** `./scripts/campaign.sh NAME`, on a Mac that is plugged in. It first looks at all that the
-  campaign needs, as `uv run tryout doctor NAME` does, and stops with what is missing. Leave the window
-  and the computer's lid open: it only keeps the Mac from falling asleep by itself. When the day's
+  campaign needs, as `uv run tryout doctor NAME` does, and stops with what is missing. When the day's
   allowance is used up, the runner says when it goes on (at 00:05 UTC) and waits.
+- **Leave the window and the computer's lid open, and the charger in.** The runner keeps the Mac from
+  falling asleep by itself, and nothing can keep it awake with a closed lid. A run that is lost to a
+  sleep is made again. That costs time, and up to half of a day's allowance, and nothing else.
 - **Watch:** `uv run tryout status NAME` in another window says how far it is and, if it stands still,
   why and since when. A notice on the screen comes when it has stood still for ten minutes, once for
   each reason, and when the runner ends. `campaigns/NAME/days/` has a page for every day with a run or
@@ -25,5 +27,5 @@ this takes days, and the runner does it alone. `NAME` is that of the campaign's 
 - **Change nothing it runs with:** this folder (take another worktree for other work), Docker's size and
   images. Otherwise it refuses to go on, until all is as it was or you accept the change with
   `--amend-manifest --reason "why"`, which the report shows. The script's check refuses such a change,
-  so accept it once with `caffeinate -i uv run tryout run NAME --amend-manifest --reason "why"`.
+  so accept it once with `uv run tryout run NAME --amend-manifest --reason "why"`.
 - **At the end:** `uv run tryout report --campaign NAME`. The runs are in `runs/NAME/`.

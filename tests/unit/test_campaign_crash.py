@@ -360,6 +360,28 @@ def test_killed_in_an_outage_the_next_start_waits_just_as_long(
     small.check(FIRST, AGAIN, SECOND, not_graded=(FIRST,))
 
 
+@pytest.mark.parametrize("name", ["make", "_free"])
+def test_killed_after_a_sleep_the_run_is_still_blamed_on_nobody(small: World, name: str) -> None:
+    """The next runner has not seen the sleep. The run's folder says it."""
+
+    def slept(scene: Scene) -> None:
+        def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+            scene.time.close_lid(hours=3)
+            relay_says(NO_CONNECTION, exit=1)(plan, use, staging)
+
+        scene.leaves[FIRST] = left
+
+    place = {"make": loop, "_free": loop.Runner}[name]
+    assert small.start(slept, dies("after", place, name)) is None
+    small.at = START + timedelta(hours=3, minutes=10)
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    assert small.record(FIRST)["harness_reason"].startswith("asleep: the computer slept for 3 h")
+    # No outage, so there is no pause.
+    assert small.record(AGAIN)["started_at"] == small.record(FIRST)["ended_at"]
+    small.check(FIRST, AGAIN, SECOND, not_graded=(FIRST,))
+
+
 # --- A campaign ---
 
 

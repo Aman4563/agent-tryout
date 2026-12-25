@@ -160,7 +160,7 @@ class Stills:
     def tick(self) -> None:
         """Half a minute has passed. Tell it if it has lasted for long."""
         now, last = clock.now(), self._last()
-        if last is None or last.ended is not None:
+        if last is None or last.ended is not None or (last.until and now >= last.until):
             return
         with contextlib.suppress(OSError):  # a sign of life
             os.utime(_path(self.campaign), (now.timestamp(), now.timestamp()))
@@ -177,11 +177,11 @@ class Stills:
             self._day = day_of(now)
             self._page(self._day)
 
-    def end(self) -> None:
+    def end(self, at: datetime | None = None) -> None:
         """It goes on, or stands still for another reason from now on."""
         last = self._last()
         if last is not None and last.ended is None:
-            self._close(last, clock.now())
+            self._close(last, at or clock.now())
             self._save()
 
     def progress(self) -> None:
@@ -190,6 +190,13 @@ class Stills:
         if self._kept.told:
             self._kept.told = []
             self._save()
+
+    def slept(self, how: timedelta, since: datetime) -> None:
+        """The computer has slept for this long, some time since then."""
+        if how <= NEWS:
+            return
+        self.add(words.slept(how), since, clock.now())
+        machine.notify(words.on_waking_up(how))
 
     def add(self, reason: str, since: datetime, ended: datetime) -> None:
         """One that is over already."""

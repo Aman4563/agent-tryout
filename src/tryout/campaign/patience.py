@@ -88,7 +88,8 @@ class Patience:
         todo = words.goes_on(moment)
         self.stills.begin(reason, todo, since=since, until=moment, quiet=quiet)
         clock.wait_until(moment, self.stills.tick)
-        self.stills.end()
+        self.stills.end(moment)
+        self.stills.slept(clock.now() - moment, moment)
 
     # --- Failing ---
 

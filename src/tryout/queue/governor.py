@@ -128,7 +128,7 @@ class Governor:
         # Not one of the faults in a row, and not the end of them either.
         if code == NO_ANSWER:
             return [PauseLane(self._after_silence(run, unanswered)), Retry(count_attempt=False)]
-        if code == SECRET_TEXT:
+        if code in (ASLEEP, SECRET_TEXT):
             return [Retry(count_attempt=False)]
         errors = self._errors.pop(lane, 0)
         # Time does not cure a request that is wrong.

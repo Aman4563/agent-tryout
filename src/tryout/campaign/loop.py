@@ -9,7 +9,7 @@ from __future__ import annotations
 import shutil
 import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal
@@ -90,35 +90,39 @@ def _runner(
     *,
     only_queue: bool = False,
 ) -> Iterator[Runner]:
-    """The one runner on this computer. However it ends, it leaves the reason for ``status`` and
-    for the page of the day, and shows it on the screen, unless the owner has just stopped it. Who
-    is refused before that reads why where the command was given."""
+    """The one runner on this computer. ``only_queue``: it runs nothing."""
     check_scanner()
     name = setup.campaign.id
     journal = Journal(name, say, setup.lanes, keys.known())
     with alone(name):
         stills = Stills(name, journal.clean, lambda day: notes.write(name, day))
         patience = Patience(name, journal, stills)
-        if not only_queue:
-            stills.start()
-        runner = None
-        try:
-            conn, made_with, added = patience.through(lambda: _open(setup, patience, amend))
-            with closing(conn):
-                runner = Runner(
-                    setup, made_with, keys, conn, journal, stills, patience, until, added
-                )
-                yield runner
-        except KeyboardInterrupt as stop:
-            if runner is None:
+        with nullcontext() if only_queue else _at_work(name, stills):
+            try:
+                conn, made_with, added = patience.through(lambda: _open(setup, patience, amend))
+            except KeyboardInterrupt:
                 say("Stopped. Nothing had begun.")
+                raise
+            with closing(conn):
+                yield Runner(setup, made_with, keys, conn, journal, stills, patience, until, added)
+
+
+@contextmanager
+def _at_work(campaign: str, stills: Stills) -> Iterator[None]:
+    """However a runner ends, it leaves the reason for ``status`` and for the page of the day, and
+    shows it on the screen, unless the owner has just stopped it. Until then the Mac is kept awake.
+    Whoever is refused before this reads why where the command was given."""
+    stills.start()
+    with machine.kept_awake():
+        try:
+            yield
+        except KeyboardInterrupt as stop:
             number = stop.args[0] if stop.args else None  # of the signal, if it was one
-            if not only_queue:
-                stills.stop(words.signalled(number), words.start_again(name), notice=bool(number))
+            again = words.start_again(campaign)
+            stills.stop(words.signalled(number), again, notice=number is not None)
             raise
         except Exception as error:
-            if not only_queue:
-                stills.stop(*_why(error, name))
+            stills.stop(*_why(error, campaign))
             raise
 
 
@@ -328,6 +332,13 @@ class Runner:
             f"Job {done + 1} of {total}: {job.task_id}, pass {job.sample} of "
             f"{self.setup.campaign.samples}, as {job.run_id}."
         )
+        with clock.watched():
+            began = clock.now()
+            self._run(job)
+            self.stills.slept(clock.slept(), began)
+
+    def _run(self, job: Job) -> None:
+        """From a job that is taken to one that is settled."""
         try:
             run = make(job, self.setup, self.keys, self.made_with, self.journal)
         except allowance.NoRoom as full:  # somebody else was faster
@@ -482,10 +493,10 @@ class Runner:
         )
 
     def _free(self, job: Job) -> int:
-        """How many runs of a job are none of those that it can have: no agent was at work."""
+        """How many runs of a job are none of those that it can have."""
         this = (job.task_id, job.config_id, job.sample)
         return sum(
-            ending.answered(store.run_dir(self.id, run.run_id)) is False
+            ending.is_free(run)
             for run in self._runs()
             if (run.task_id, run.config_id, run.sample) == this
         )

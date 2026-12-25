@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import shutil
 import socket
 import subprocess
 import sys
+from collections.abc import Iterator
 
 from tryout import config
 from tryout.sandbox import docker, relay
@@ -45,6 +47,26 @@ def on_battery() -> bool | None:
     except (OSError, subprocess.SubprocessError):
         return None
     return "'Battery Power'" in said
+
+
+@contextlib.contextmanager
+def kept_awake() -> Iterator[subprocess.Popen[bytes] | None]:
+    """Keep a Mac from falling asleep by itself for the block, or for as long as this program lives
+    if it is killed. A closed lid and an empty battery are stronger."""
+    process = None
+    if sys.platform == "darwin":
+        with contextlib.suppress(OSError):
+            process = subprocess.Popen(
+                ["caffeinate", "-i", "-w", str(os.getpid())],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )  # fmt: skip
+    try:
+        yield process
+    finally:
+        if process is not None:
+            process.terminate()
+            process.wait()
 
 
 def notify(text: str) -> None:

@@ -7,6 +7,7 @@ import hashlib
 import json
 import shutil
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -289,6 +290,7 @@ class Scene:
         patch(machine, "network_answers", lambda: self.network)
         patch(machine, "disk_free_gb", lambda: self.disk)
         patch(machine, "notify", self._notify)
+        patch(machine, "kept_awake", nullcontext)
 
     def gone(self, what: str, after: timedelta, how_long: timedelta) -> None:
         """Docker or the network is gone in this time from now."""

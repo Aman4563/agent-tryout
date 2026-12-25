@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 from tryout import config
 from tryout.grade.gates import shown
-from tryout.queue.governor import NO_ANSWER, REFUSED
+from tryout.queue.governor import ASLEEP, NO_ANSWER, REFUSED
 from tryout.schema import FailureMode, RunExit, RunRecord
 
 ENDED: dict[RunExit, str] = {
@@ -33,6 +33,7 @@ ENDED: dict[RunExit, str] = {
 _NO_FAULT = {
     NO_ANSWER: "the model's service gave no answer",
     REFUSED: "the model's service refused the first request",
+    ASLEEP: "the run was lost to a sleep of this computer",
 }
 
 # Only for results: a run that ended in another way has none.
@@ -145,6 +146,18 @@ def stands_still(reason: str, todo: str, since: datetime) -> str:
 
 def has_stopped(reason: str, todo: str) -> str:
     return f"The campaign has stopped: {reason}. {todo}".rstrip()
+
+
+def slept(how: timedelta) -> str:
+    return f"this computer slept for {how_long(how)}"
+
+
+def on_waking_up(how: timedelta) -> str:
+    """The notice of it."""
+    return (
+        f"{sentence(slept(how))} The campaign stood still meanwhile, and goes on now. Keep the "
+        "charger in and the lid open, or it sleeps again."
+    )
 
 
 def little_room(floor_gb: float) -> str:

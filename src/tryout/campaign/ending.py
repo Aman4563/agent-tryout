@@ -5,6 +5,8 @@ only whether the agent ended well, and which model it names. In this order:
 
 1. A fault of ours comes first, since it may be behind everything else: ``harness_error``. The run
    says nothing about the agent and is made again.
+   So is a run that a sleep of the computer spoiled: its reason begins with ``asleep``. The agent's
+   time stands still in a sleep, so a run that got through one counts, also if its time was up.
 2. The provider refused to go on: ``rate_limited`` or ``auth_failed``. The same.
 3. The model answered nothing. No agent was at work then, however the run ended, so it is never a
    result and is made again as often as it takes. It is a ``harness_error`` too, whose reason
@@ -27,15 +29,16 @@ import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
 from tryout import store
 from tryout.agents.base import AgentAdapter, ExitClass, RawArtifacts
+from tryout.campaign import clock, words
 from tryout.grade.apply import HarnessVoid
 from tryout.grade.gates import check_egress
-from tryout.queue.governor import NO_ANSWER, REFUSED
+from tryout.queue.governor import ASLEEP, NO_ANSWER, REFUSED
 from tryout.sandbox.egress import ProxyEntry, read_proxy_log
 from tryout.sandbox.relay import TEMPLATE_TOKENS, RelayEntry, RelayLog, read_relay_log
 from tryout.schema import AgentConfig, Event, RunExit, RunRecord, TokenLimits, log_complete
@@ -46,6 +49,7 @@ BROKEN_REPLIES = (
     "them"
 )
 _RELAY_FAULT = "relay_failed: "
+_A_NAP = timedelta(minutes=1)  # too short to spoil a run, or no sleep at all
 
 
 @dataclass(frozen=True)
@@ -170,14 +174,22 @@ def read(
     log = _relay_log(raw)
     # Only the facts are kept of some runs. Then nothing but those can tell.
     seen = adapter.classify_exit(raw, meta["exit"]) if raw.native.is_file() else None
+    spoiled = Ending("harness_error", fault=_asleep()) if clock.slept() > _A_NAP else None
 
+    if any(_known(reason) == "relay_ended" for reason in reasons):
+        return spoiled or Ending("harness_error", fault=_asleep())
+    if spoiled and _broke_down(reasons, seen):
+        return spoiled
     fault = _fault(folder, adapter, reasons, seen, log, pin, raw)
     if fault is not None:
         return Ending("harness_error", fault=fault)
     if seen is not None and seen.kind in ("rate_limited", "auth_failed"):
         return Ending(seen.kind, reset_at=seen.reset_at)
     if log is not None and not _answered(log):
-        return Ending("harness_error", fault=_without_an_answer(log))
+        fault = _without_an_answer(log)
+        if spoiled and not fault.startswith(f"{REFUSED}: "):
+            return spoiled
+        return Ending("harness_error", fault=fault)
     # Before the time limit, which the run's record tells anyway: of a change that is over a limit
     # there may be nothing to grade.
     if any(_what(reason) == "limit" for reason in reasons):
@@ -190,14 +202,27 @@ def read(
     if seen is None or seen.kind == "relay_failed":
         return Ending("harness_error", fault="nothing_kept: the run left nothing to go by")
     kind = "provider_failed" if waited else seen.kind
-    given_back = None
+    cause = OUTAGE if kind == "provider_failed" else None
+    if cause is None and cfg.limits is not None and _broken_replies_used_it_up(log, cfg.limits):
+        cause = BROKEN_REPLIES
+    if cause and spoiled:
+        return spoiled
     # A log with gaps could hide what the agent did about it, and a person looks at that run.
-    if not retried and log_complete(events):
-        if kind == "provider_failed":
-            given_back = OUTAGE
-        elif cfg.limits is not None and _broken_replies_used_it_up(log, cfg.limits):
-            given_back = BROKEN_REPLIES
-    return Ending(kind, given_back=given_back)
+    return Ending(kind, given_back=None if retried or not log_complete(events) else cause)
+
+
+def _asleep() -> str:
+    """The relay of a run is stopped as soon as its agent has ended, and the agent's time stands
+    still in a sleep. So a relay whose own time was up tells of one, seen or not."""
+    if (slept := clock.slept()) > _A_NAP:
+        return f"{ASLEEP}: the computer slept for {words.how_long(slept)} during the run"
+    return f"{ASLEEP}: the relay reached the end of its time, as after a sleep of the computer"
+
+
+def _broke_down(reasons: list[str], seen: ExitClass | None) -> bool:
+    """Whether Docker or the relay did not get through a sleep."""
+    ours = any(WHAT.get(_known(reason) or "") == "ours" for reason in reasons)
+    return ours or (seen is not None and seen.kind == "relay_failed")
 
 
 def _relay_log(raw: RawArtifacts) -> RelayLog | None:
@@ -226,12 +251,24 @@ def silence(runs: list[RunRecord]) -> list[RunRecord]:
     telling is left out."""
     row: list[RunRecord] = []
     for run in sorted(runs, key=lambda run: run.ended_at, reverse=True):
+        if _lost_to_sleep(run):
+            continue
         spoke = answered(store.run_dir(run.campaign, run.run_id))
         if spoke:
             break
         if spoke is False:
             row.append(run)
     return row[::-1]
+
+
+def is_free(run: RunRecord) -> bool:
+    """Whether a run is none of those that its job can have: no agent was at work, or the computer
+    slept."""
+    return _lost_to_sleep(run) or answered(store.run_dir(run.campaign, run.run_id)) is False
+
+
+def _lost_to_sleep(run: RunRecord) -> bool:
+    return (run.harness_reason or "").startswith(f"{ASLEEP}: ")
 
 
 def _answered(log: RelayLog) -> bool:
@@ -291,7 +328,7 @@ def _fault(
 ) -> str | None:
     """What went wrong on our side, the relay first."""
     for reason in reasons:
-        if _known(reason) in ("relay_ended", "relay_log_incomplete"):
+        if _known(reason) == "relay_log_incomplete":
             return _RELAY_FAULT + reason.partition(": ")[2]
     if seen is not None and seen.kind == "relay_failed":
         return f"{_RELAY_FAULT}an error in the relay itself ended a request, or its log has gaps"
