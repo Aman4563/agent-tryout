@@ -3,10 +3,13 @@ import errno
 import io
 import itertools
 import os
+import posixpath
 import secrets as pysecrets
 import subprocess
+import sys
 import tarfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -55,8 +58,8 @@ BASE = make_tar({"./a.txt": b"one\n", "./.gitignore": b"*.log\nsecret/\n"})
 
 
 def test_diff_trees_ignores_dotgit_and_forces_ignored_files(staging: Path) -> None:
-    # Collection already drops the agent's .git (tar --exclude=.git), so the host never
-    # reads it; ignored files are still collected by forced adds.
+    # Collection already leaves out the agent's .git, so the host never reads it; ignored
+    # files are still collected by forced adds.
     final = make_tar(
         {
             "./a.txt": b"one\ntwo\n",
@@ -433,7 +436,7 @@ def test_the_workspace_is_packed_by_a_root_that_may_read_everything_and_no_more(
     assert [value for flag, value in pairs if flag == "--cap-add"] == ["DAC_READ_SEARCH"]
     assert ("-v", "vol:/workspace:ro") in pairs and ("--network", "none") in pairs
     assert "--read-only" in options and ("--security-opt", "no-new-privileges") in pairs
-    assert command == ["tar", "--exclude=.git", "--exclude=*.pyc", "-cf", "-", "."]
+    assert command[:2] == ["sh", "-c"] and "*.pyc" in command
 
 
 def docker_that_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
@@ -442,6 +445,96 @@ def docker_that_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str) 
     (folder / "docker").write_text(f'#!/bin/sh\n[ "$1" = run ] || exit 0\n{how}\n')
     (folder / "docker").chmod(0o755)
     monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.fixture
+def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The container's command runs on this folder instead, with the tar and find of this system."""
+    folder = tmp_path / "workspace"
+    folder.mkdir()
+    inside = 'while [ "$1" != image ]; do shift; done; shift'
+    docker_that_ends(tmp_path, monkeypatch, f"{inside}; cd '{folder}' && exec \"$@\"")
+    if sys.platform == "darwin":  # its tar adds files of its own, and never unquotes a name
+        monkeypatch.setenv("COPYFILE_DISABLE", "1")
+        every = 'for word; do shift; [ "$word" = --no-unquote ] || set -- "$@" "$word"; done'
+        (tmp_path / "bin" / "tar").write_text(f'#!/bin/sh\n{every}\nexec /usr/bin/tar "$@"\n')
+        (tmp_path / "bin" / "tar").chmod(0o755)
+    return folder
+
+
+def test_all_is_packed_but_git_and_what_the_recipe_leaves_out(
+    workspace: Path, tmp_path: Path
+) -> None:
+    left_out = [".git/HEAD", "sub/.git/HEAD", "a.pyc", "sub/b.pyc", "sub/__pycache__/c", "d/e/f"]
+    kept = ["-T", "--exclude=x", "sub/new\nline", "sub/.gitignore", "sub/a.pyc.txt", "e/f", " "]
+    kept.append("back\\101slash")  # as tar writes a capital A, if it is to unquote names
+    for name in left_out + kept:
+        (workspace / name).parent.mkdir(parents=True, exist_ok=True)
+        (workspace / name).write_text(name)
+    (workspace / "empty").mkdir()
+    (workspace / "link").symlink_to("sub")
+    globs = ["*.pyc", "__pycache__", "d/e"]
+    packed = collect.tar_workspace("vol", "image", globs, tmp_path / "x.tar")
+    with tarfile.open(packed) as tar:
+        names = [posixpath.normpath(name) for name in tar.getnames()]
+        assert tar.extractfile("./sub/new\nline").read() == b"sub/new\nline"  # type: ignore[union-attr]
+    assert sorted(names) == sorted([".", "sub", "e", "d", "empty", "link", *kept])
+
+
+@pytest.fixture
+def deep(workspace: Path) -> Iterator[int]:
+    """Folders in folders, as deep as the longest path that this system can open goes."""
+    depth = 2_000 if sys.platform == "linux" else 500
+    place = os.open(workspace, os.O_RDONLY)
+    for _ in range(depth):
+        os.mkdir("d", dir_fd=place)
+        inner = os.open("d", os.O_RDONLY, dir_fd=place)
+        os.close(place)
+        place = inner
+    os.close(os.open("f", os.O_CREAT | os.O_WRONLY, dir_fd=place))
+    os.close(place)
+    yield depth
+    subprocess.run(["rm", "-rf", str(workspace)], check=True)  # Python has not so many levels
+
+
+def test_folders_in_folders_are_packed_as_quickly_as_any(
+    deep: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With names to leave out, tar compares each with every part of every path. A few thousand
+    folders took it over ten minutes, which would have been our fault, and one more try."""
+    monkeypatch.setattr(config, "COLLECT_TIMEOUT_S", 20.0)
+    packed = collect.tar_workspace("vol", "image", ["*.pyc", "__pycache__"], tmp_path / "x.tar")
+    with tarfile.open(packed) as tar:
+        assert "./" + "d/" * deep + "f" in tar.getnames()
+
+
+# No more than this is ever written: what outlives its parent here would fill the disk.
+COMPLAINS = "head -c 300000 /dev/zero >&2"
+
+
+@pytest.mark.parametrize("how", [COMPLAINS, f"{COMPLAINS}; exec sleep 30"])
+def test_a_tar_that_does_not_stop_complaining_has_given_up_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """It has something to say of each socket, and an agent can make very many."""
+    monkeypatch.setattr(collect, "_MAX_ERR_BYTES", 100_000)
+    docker_that_ends(tmp_path, monkeypatch, how)
+    with pytest.raises(UnsafeTreeError) as told:
+        collect.tar_workspace("vol", "image", [], tmp_path / "x.tar")
+    assert told.value.code == "not_packed"
+
+
+def test_nothing_is_left_out_without_a_word(
+    workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What lists the files can fail in the middle, and tar alone would not know."""
+    (workspace / "a").write_text("one")
+    find = tmp_path / "bin" / "find"
+    find.write_text("#!/bin/sh\nprintf './a\\0'\nexit 1\n")
+    find.chmod(0o755)
+    with pytest.raises(UnsafeTreeError) as told:
+        collect.tar_workspace("vol", "image", [], tmp_path / "x.tar")
+    assert told.value.code == "not_packed"
 
 
 @pytest.mark.parametrize("code", [1, 2, 139])

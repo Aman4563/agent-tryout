@@ -60,11 +60,14 @@ _POLL_S = 0.01
 
 class CollectError(RuntimeError):
     """Reading a tree out of a container failed, timed out or went over its cap. ``exit_code`` is
-    set if the command ended by itself."""
+    set if the command ended by itself, ``complained`` if its stderr went over ours."""
 
-    def __init__(self, message: str, exit_code: int | None = None) -> None:
+    def __init__(
+        self, message: str, exit_code: int | None = None, *, complained: bool = False
+    ) -> None:
         super().__init__(message)
         self.exit_code = exit_code
+        self.complained = complained
 
 
 class OutputCapped(CollectError):
@@ -213,10 +216,20 @@ def stream_to_file(
         if over_cap.is_set() and not timed_out:
             raise OutputCapped(message, "stdout", max_bytes)
         by_itself = not (timed_out or err_over_cap or unwritten)
-        raise CollectError(message, proc.returncode if by_itself else None)
+        code = proc.returncode if by_itself else None
+        raise CollectError(message, code, complained=err_over_cap and not (timed_out or unwritten))
     return dest
 
 
+# find names what is to be packed, and tar packs that and no more. If tar had to leave names out by
+# itself, it would compare each of them with every part of every path, and some thousand folders in
+# one another would take it longer than it has. Should find fail, tar is told of a file that is not
+# there, so that it fails as well.
+_PACK = r"""
+export LC_ALL=C
+{ find . "$@" -print0 || printf '%s\0' 'find gave up'; } |
+    tar --null --no-unquote --no-recursion -cf - -T -
+"""
 # How tar ends that gives up on what it finds, or crashes on it (a segmentation fault). docker's own
 # failures have other numbers, and a program that was killed has 128 and more for its signal.
 _TAR_GAVE_UP = (1, 2, 139)
@@ -226,11 +239,17 @@ def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) 
     """Stream the workspace (minus ``.git`` and ``ignore_globs``) from a read-only collector
     container into ``dest``, capped at ``config.MAX_TAR_BYTES``.
 
+    A glob is held against a name, or against the end of a path if it has a slash.
+
     The collector is a root that may read every file, no more: an agent can close a file to its
     own user (``chmod 000``), and must not keep its work from being collected with that. Should
-    tar give up on a workspace all the same, UnsafeTreeError: the reason lies in there."""
+    tar give up on a workspace all the same, or not stop complaining of it, UnsafeTreeError: the
+    reason lies in there."""
     name = f"collect-{secrets.token_hex(6)}"
-    excludes = ["--exclude=.git", *(f"--exclude={glob}" for glob in ignore_globs)]
+    left_out: list[str] = []
+    for glob in (".git", *ignore_globs):
+        test = ["-path", f"*/{glob}"] if "/" in glob else ["-name", glob]
+        left_out += [*test, "-prune", "-o"]
     argv = [
         "docker",
         "run",
@@ -247,11 +266,11 @@ def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) 
         "-w",
         "/workspace",
         image,
+        "sh",
+        "-c",
+        _PACK,
         "tar",
-        *excludes,
-        "-cf",
-        "-",
-        ".",
+        *left_out,
     ]
     try:
         return stream_to_file(
@@ -261,7 +280,7 @@ def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) 
         # A cleanup that stalls must not replace the CollectError the caller handles.
         with contextlib.suppress(subprocess.TimeoutExpired):
             docker.run(["rm", "-f", name], check=False)
-        if exc.exit_code in _TAR_GAVE_UP:
+        if exc.exit_code in _TAR_GAVE_UP or exc.complained:
             raise UnsafeTreeError(f"tar gave up on the workspace: {exc}", "not_packed") from exc
         raise
 

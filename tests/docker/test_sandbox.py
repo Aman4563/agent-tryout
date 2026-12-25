@@ -13,7 +13,7 @@ from tests.docker.conftest import SandboxFactory
 from tests.unit.gitutil import diff_trees
 from tests.unit.tokens import FAKE_OAUTH
 from tryout import config
-from tryout.sandbox import collect, disk, docker, toy
+from tryout.sandbox import disk, docker, toy
 from tryout.sandbox.collect import UnsafeTreeError, home_tar, tar_workspace
 from tryout.sandbox.egress import read_proxy_log
 
@@ -166,27 +166,67 @@ def test_what_cannot_be_taken_is_a_refused_tree_and_no_fault_of_ours(
     assert docker.rm_by_label(box.run_id) == []
 
 
+@pytest.mark.parametrize("apparmor", [True, False])
 def test_folders_in_folders_by_the_thousand_are_a_refused_tree(
-    make_sandbox: SandboxFactory, toy_image: str, tmp_path: Path
-) -> None:
-    """The Linux of these tests has AppArmor, which lets nobody make such a path. Docker on a Mac
-    has none, so here a container without it makes them, and packs them as it would be there."""
-    box = make_sandbox()
-    free = ["run", "--rm", "--security-opt", "apparmor=unconfined"]
+    make_sandbox: SandboxFactory, toy_image: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    apparmor: bool,
+) -> None:  # fmt: skip
+    """The Linux of these tests has AppArmor, which lets nobody make or open such a path. Docker on
+    a Mac has none, so a container without it makes them, and packs them as it would be there."""
+    box, free = make_sandbox(), ["--security-opt", "apparmor=unconfined"]
     volume = ["-v", f"{box.volume}:/workspace", "-w", "/workspace", toy_image]
     dig = "import os\nfor _ in range(20000): os.mkdir('d'); os.chdir('d')"
-    docker.run([*free, "--user", "1000:1000", *volume, "python3", "-c", dig])
+    docker.run(["run", "--rm", *free, "--user", "1000:1000", *volume, "python3", "-c", dig])
+    if not apparmor:
+        monkeypatch.setattr(docker, "READS_ALL", [*docker.READS_ALL, *free])
+    began = time.monotonic()
     with pytest.raises(UnsafeTreeError) as told:
-        final = tar_workspace(box.volume, toy_image, [], tmp_path / "final.tar")
+        final = tar_workspace(box.volume, toy_image, ["*.pyc"], tmp_path / "final.tar")
         diff_trees(final, final, secrets=[], ids=[])
-    pack = "{ tar -cf - .; echo $? >&2; } | cat >/dev/null"
-    said = docker.run([*free, *docker.READS_ALL, *volume, "sh", "-c", pack]).stderr
-    code = int(said.split()[-1])
-    print(f"\nfolders in folders: {told.value.code}; tar without AppArmor ends with {code}")
-    assert told.value.code in {"path_too_long", "not_packed"}
-    assert code in (0, *collect._TAR_GAVE_UP)
+    took = time.monotonic() - began
+    print(f"\n20,000 folders in folders, AppArmor {apparmor}: {told.value.code} in {took:.1f} s")
+    assert told.value.code in {"path_too_long", "not_packed"} and took < 60
     box.stop()
     assert docker.rm_by_label(box.run_id) == [], "and it can be removed"
+
+
+def test_the_deepest_folders_that_can_be_opened_are_packed_as_quickly_as_any(
+    make_sandbox: SandboxFactory, toy_image: str, tmp_path: Path
+) -> None:
+    """If tar is told what to leave out, it takes minutes for them, and one that runs out of time
+    is a fault of ours. The agent would have had one more try for it."""
+    box = make_sandbox()
+    dig = """import os
+for name in "abcd":
+    os.chdir("/workspace")
+    for _ in range(1900):
+        os.mkdir(name); os.chdir(name)
+    open("f", "w").close()"""
+    docker.run([*EXEC, box.agent, "python3", "-c", dig])
+    globs = ["*.pyc", "__pycache__", ".pytest_cache"]
+    began = time.monotonic()
+    packed = tar_workspace(box.volume, toy_image, globs, tmp_path / "final.tar")
+    took = time.monotonic() - began
+    print(f"\nfour times 1,900 folders in folders are packed in {took:.1f} s")
+    with tarfile.open(packed) as tar:
+        names = tar.getnames()
+    assert all("./" + f"{name}/" * 1900 + "f" in names for name in "abcd") and took < 60
+
+
+def test_sockets_by_the_thousand_are_a_refused_tree(
+    make_sandbox: SandboxFactory, toy_image: str, tmp_path: Path
+) -> None:
+    """tar says of each that it leaves it out. That is the agent's doing, and no fault of ours."""
+    box = make_sandbox()
+    make = """import os, socket
+for _ in range(12):
+    os.mkdir("f" * 200); os.chdir("f" * 200)
+for number in range(9000):
+    socket.socket(socket.AF_UNIX).bind(str(number))"""
+    docker.run([*EXEC, "-w", "/workspace", box.agent, "python3", "-c", make])
+    with pytest.raises(UnsafeTreeError) as told:
+        tar_workspace(box.volume, toy_image, [], tmp_path / "final.tar")
+    assert told.value.code == "not_packed"
 
 
 def test_timeout_sends_term_then_kill(make_sandbox: SandboxFactory, tmp_path: Path) -> None:
