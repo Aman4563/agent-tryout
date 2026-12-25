@@ -1,6 +1,6 @@
 #!/bin/sh
 # Start a campaign, or go on with it:  ./scripts/campaign.sh NAME [--resume]
-# It checks first that everything is there, and keeps the Mac from falling asleep.
+# It checks first that everything is there. The runner itself keeps the Mac from falling asleep.
 set -eu
 
 if [ "$#" -eq 0 ]; then
@@ -20,4 +20,4 @@ case $power in
 esac
 
 uv run tryout doctor "$name"
-exec caffeinate -i uv run tryout run "$name" "$@"
+exec uv run tryout run "$name" "$@"

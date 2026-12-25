@@ -3,23 +3,58 @@
 A campaign gives every task to the agent several times. The model is free up to a daily allowance, so
 this takes days, and the runner does it alone. `NAME` is that of the campaign's file in `campaigns/`.
 
+## Back after a few days: is all well?
+
+`uv run tryout status NAME` says it, also while the runner is at work. Look for one of these lines:
+
+- **"A runner has been at work since …"**: all is well, also if the campaign stands still. Then the last
+  line says why, since when, and when it goes on by itself. The one thing that you may have to do is to
+  start Docker Desktop, and it says so.
+- **"No runner is at work."**: it says how the last one ended. Start it again, as below. Nothing is lost.
+  It is always so after a restart of the computer, as the runner does not start by itself.
+- **"… waits for you."**: do what the line says, then start it with `--resume`.
+- **Every job has its result**: build the report.
+
+`campaigns/NAME/days/` has a page for every day with a run or a standstill: what ran, what stood still
+and why. Notices on the screen say the same while you are there: when the campaign has stood still for
+ten minutes, once for each reason, and when the runner ends. So expect one on every day, when the
+allowance is used up.
+
+## Start, stop, go on
+
 - **Start:** `./scripts/campaign.sh NAME`, on a Mac that is plugged in. It first looks at all that the
-  campaign needs, as `uv run tryout doctor NAME` does, and stops with what is missing. Leave the window
-  and the computer's lid open: it only keeps the Mac from falling asleep by itself. When the day's
+  campaign needs, as `uv run tryout doctor NAME` does, and stops with what is missing. When the day's
   allowance is used up, the runner says when it goes on (at 00:05 UTC) and waits.
-- **Watch:** `uv run tryout status NAME` in another window. `campaigns/NAME/days/` has a page for every
-  day with a run, and a notice on the screen says when the runner has ended or needs you.
+- **Leave the window and the computer's lid open, and the charger in.** The runner keeps the Mac from
+  falling asleep by itself, and nothing can keep it awake with a closed lid. A run that is lost to a
+  sleep is made again. That costs time, and up to half of a day's allowance, and nothing else.
+- **Stop:** Ctrl-C, best while it waits: a run that is cut off is made again, and its whole budget
+  counts for that day and the next. With `--until 23:30` it begins no run that might not end by then.
+- **Go on:** the same command as for the start, also after a crash or a restart. It cleans up, grades
+  what has no result yet and takes the next job. If it had stopped and asked for you, do what it says
+  and add `--resume`.
+- **At the end:** `uv run tryout report --campaign NAME`. The runs are in `runs/NAME/`.
+
+## When something is wrong
+
+- **Docker or the network is gone:** the runner waits, however long it takes, and goes on by itself.
+  Anything else that fails is tried again for ten minutes, also a disk that is too full. Then the
+  runner ends and says why.
 - **The model's service is down:** there is nothing to do. The runner tries again after half an hour,
   then after one, two and four hours, then every six, for as long as it takes. No such run is a result
   and no job is lost to it. After three in a row there is a notice on the screen, then one a day.
-- **Stop:** Ctrl-C, best while it waits: a run that is cut off is made again, and its whole budget
-  counts for that day and the next. With `--until 23:30` it begins no run that might not end by then.
-- **Go on:** the same command, also after a crash or a restart. It cleans up, grades what has no result
-  yet and takes the next job. If it had stopped and asked for you, do what it says and add `--resume`.
 - **A fault of this tool spoils a task:** `uv run tryout freeze --drop TASK --harness-fault "why"`. It is
   run no more and the report names it; the frozen list itself never changes. Commit `tasks/drops.jsonl`.
-- **Change nothing it runs with:** this folder (take another worktree for other work), Docker's size and
-  images. Otherwise it refuses to go on, until all is as it was or you accept the change with
+
+## What to leave alone until the end
+
+- **`runs/` is the only copy of the results** until the report is made, and git does not know it. If
+  the campaign runs in a worktree of its own, lock that with `git worktree lock FOLDER`: otherwise
+  `git worktree remove` deletes the results with it, without a question. Every start looks whether all
+  finished runs are there, and begins nothing if one is missing.
+- **What it runs with:** this folder (take another worktree for other work), Docker's size and images.
+  Otherwise it refuses to go on, until all is as it was or you accept the change with
   `--amend-manifest --reason "why"`, which the report shows. The script's check refuses such a change,
-  so accept it once with `caffeinate -i uv run tryout run NAME --amend-manifest --reason "why"`.
-- **At the end:** `uv run tryout report --campaign NAME`. The runs are in `runs/NAME/`.
+  so accept it once with `uv run tryout run NAME --amend-manifest --reason "why"`.
+- **`TRYOUT_CACHE`**, if you have set it: the queue, the log and the count of the allowance are in that
+  folder, or else in `~/.cache/agent-tryout`. Set it for every command or for none.

@@ -24,7 +24,7 @@ from tests.unit.campaign_world import NO_CONNECTION, Scene, recorded, rejected, 
 from tests.unit.gitutil import commit_all
 from tests.unit.trees import tar_of
 from tryout import config
-from tryout.campaign import clock, loop, machine, manifest
+from tryout.campaign import clock, loop, machine, manifest, stills
 from tryout.queue import db
 from tryout.sandbox import allowance, collect
 from tryout.spike import DIFF, Plan
@@ -106,6 +106,7 @@ class World:
                 each(scene)
             told["end"] = scene.run(**how)
             told |= {"made": scene.names(), "graded": scene.graded, "said": scene.said}
+            told["notices"] = scene.notices
             told["at"] = scene.time.now().isoformat()
         except BaseException:
             told["error"] = traceback.format_exc()
@@ -273,7 +274,9 @@ def test_killed_after_a_job_was_closed_the_next_one_comes(small: World) -> None:
 
 def test_killed_while_a_job_is_given_up_it_is_written_down_once(small: World) -> None:
     limits = small.path / "root" / "limits.yaml"
-    limits.write_text(limits.read_text().replace("max_runs: 10", "max_runs: 1"))
+    before = limits.read_text()
+    limits.write_text(before.replace("max_runs: 10", "max_runs: 1"))
+    assert limits.read_text() != before
     commit_all(small.path / "root", "one run for each job")
     assert small.start(leaves(first="no-room"), dies("after", db, "_record_drop")) is None
     told = small.start()
@@ -358,6 +361,28 @@ def test_killed_in_an_outage_the_next_start_waits_just_as_long(
     small.check(FIRST, AGAIN, SECOND, not_graded=(FIRST,))
 
 
+@pytest.mark.parametrize("name", ["make", "_free"])
+def test_killed_after_a_sleep_the_run_is_still_blamed_on_nobody(small: World, name: str) -> None:
+    """The next runner has not seen the sleep. The run's folder says it."""
+
+    def slept(scene: Scene) -> None:
+        def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+            scene.time.close_lid(hours=3)
+            relay_says(NO_CONNECTION, exit=1)(plan, use, staging)
+
+        scene.leaves[FIRST] = left
+
+    place = {"make": loop, "_free": loop.Runner}[name]
+    assert small.start(slept, dies("after", place, name)) is None
+    small.at = START + timedelta(hours=3, minutes=10)
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    assert small.record(FIRST)["harness_reason"].startswith("asleep: the computer slept for 3 h")
+    # No outage, so there is no pause.
+    assert small.record(AGAIN)["started_at"] == small.record(FIRST)["ended_at"]
+    small.check(FIRST, AGAIN, SECOND, not_graded=(FIRST,))
+
+
 # --- A campaign ---
 
 
@@ -420,6 +445,81 @@ def test_the_day_pages_do_not_depend_on_who_wrote_them(small: World) -> None:
 
 def test_what_the_tests_leave_is_not_in_the_real_places() -> None:
     assert not (config.REPO_ROOT / "campaigns" / world.CAMPAIGN).exists()
+
+
+# --- What is said of a standstill ---
+
+
+def without_docker(scene: Scene) -> None:
+    """For the first half of an hour of every runner."""
+    scene.docker = False
+    scene.time.later(lambda: setattr(scene, "docker", True), minutes=30)
+
+
+@pytest.mark.parametrize(
+    ("crash", "told_before"),
+    [
+        (dies("after", stills, "_write", nth=2), False),
+        (dies("before", machine, "notify"), False),
+        # The one state in which the owner may hear something twice.
+        (dies("after", machine, "notify"), False),
+        (dies("after", clock, "sleep", nth=30), True),
+    ],
+    ids=["it began", "not told", "told and not written down", "told"],
+)
+def test_killed_while_it_stands_still_the_owner_hears_of_it_all_the_same(
+    small: World, crash: Prepare, told_before: bool
+) -> None:
+    assert small.start(without_docker, crash) is None
+    small.at = START + timedelta(minutes=16)
+    told = small.start(without_docker)
+    assert told is not None and told["end"] == "finished"
+    heard = [text for text in told["notices"] if "Docker does not answer" in text]
+    assert len(heard) == (0 if told_before else 1)
+    page = small.path / "root" / "campaigns" / world.CAMPAIGN / "days" / "2026-12-24.md"
+    # The next runner missed it as well, so it was one and the same.
+    assert "- 09:00 to 09:46: Docker does not answer." in page.read_text() or not told_before
+    small.check(FIRST, SECOND)
+
+
+def test_killed_while_nobody_was_told_the_next_runner_says_how_long_it_was(small: World) -> None:
+    assert small.start(in_the_middle) is None
+    small.at = START + timedelta(hours=8)
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    page = small.path / "root" / "campaigns" / world.CAMPAIGN / "days" / "2026-12-24.md"
+    assert "- 09:00 to 17:00: no runner was at work" in page.read_text()
+
+
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_killed_while_a_claim_is_taken_back(small: World, when: str) -> None:
+    """The ledger could not be read, so no agent had begun."""
+
+    def no_ledger(scene: Scene) -> None:
+        def book(*args: Any) -> NoReturn:
+            raise OSError("a locked file")
+
+        allowance.book = book
+
+    assert small.start(no_ledger, dies(when, db, "unclaim")) is None
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    made = FIRST if when == "after" else AGAIN
+    assert told["made"] == [made, SECOND]
+    small.check(made, SECOND)
+
+
+def test_killed_while_something_fails_and_is_tried_again(small: World) -> None:
+    def fails(scene: Scene) -> None:
+        def enqueue(*args: Any) -> NoReturn:
+            raise OSError("a locked file")
+
+        db.enqueue = enqueue
+
+    assert small.start(fails, dies("after", clock, "sleep", nth=2)) is None
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    small.check(FIRST, SECOND)
 
 
 # --- In the middle of a file ---

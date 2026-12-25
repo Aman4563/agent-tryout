@@ -3,11 +3,16 @@ and what to do about it."""
 
 from __future__ import annotations
 
+import errno
 import re
+import signal
+import sqlite3
+import subprocess
 from datetime import datetime, timedelta
 
 from tryout import config
-from tryout.queue.governor import NO_ANSWER, REFUSED, SECRET_TEXT
+from tryout.grade.gates import shown
+from tryout.queue.governor import ASLEEP, NO_ANSWER, REFUSED, SECRET_TEXT
 from tryout.schema import FailureMode, RunExit, RunRecord
 
 ENDED: dict[RunExit, str] = {
@@ -28,6 +33,7 @@ ENDED: dict[RunExit, str] = {
 _NO_FAULT = {
     NO_ANSWER: "the model's service gave no answer",
     REFUSED: "the model's service refused the first request",
+    ASLEEP: "the run was lost to a sleep of this computer",
     SECRET_TEXT: "the agent left what looks like a secret",
 }
 
@@ -55,11 +61,28 @@ ALLOWANCE = "the day's free allowance is used up"
 SERVICE = "the model's service took no more requests"
 OUTAGE = "the model's service failed, and some time may help"
 SILENCE = "the model's service gives no answer"
+OURS = "this tool or this computer failed a run, and some time may help"
 UNGRADED = "a run could not be graded"
 LEFTOVERS = "what a run left behind cannot be removed"
 KEY_FOUND = "a key was found in what a run left"
-DISK = "disk"  # the governor's word
+DISK = "too little of the disk is free"
 
+# Why nothing goes on for now, and what there is to do about it.
+DOCKER = "Docker does not answer"
+START_DOCKER = "Start Docker Desktop: the campaign goes on by itself as soon as it does."
+NETWORK = "the model's service cannot be reached"
+WHEN_IT_IS_BACK = "The campaign goes on by itself as soon as the network is back."
+MAKE_ROOM = "Make some room within ten minutes, and the campaign goes on by itself."
+FAILS = "a step fails on this computer"
+TRIED_AGAIN = "It is tried again for ten minutes."
+GONE = "no runner was at work, as after a crash or a power cut"
+# Why a runner ended.
+NO_TIME = "another run might not end in the time that you gave"
+CTRL_C = "it was stopped with Ctrl-C"
+_SIGNALS = {
+    signal.SIGHUP: "its window was closed",
+    signal.SIGTERM: "the computer was shut down, or a program ended it",
+}
 
 _CODE = re.compile(r"[a-z]+(_[a-z]+)*: ")
 _STATUS = re.compile(r"[1-9][0-9]{2}(?= from the model's service|: owner sign-in)")
@@ -93,13 +116,96 @@ def count(number: int, one: str, more: str | None = None) -> str:
     return f"{number} {one if number == 1 else more or one + 's'}"
 
 
-def silent(runs: list[RunRecord], again: datetime) -> str:
-    """The notice of an outage that lasts."""
+def sentence(reason: str) -> str:
+    return f"{reason[:1].upper()}{reason[1:]}."
+
+
+def silence(runs: list[RunRecord]) -> str:
+    """An outage that lasts."""
     return (
         f"The model's service has answered none of {count(len(runs), 'run')} since "
-        f"{when(runs[0].started_at)}. Nothing is lost, and there is nothing to do: the campaign "
-        f"tries again by itself, next at {when(again)}."
+        f"{when(runs[0].started_at)}."
     )
+
+
+def silent(runs: list[RunRecord], again: datetime) -> str:
+    """The notice of it."""
+    return (
+        f"{silence(runs)} Nothing is lost, and there is nothing to do: the campaign tries again "
+        f"by itself, next at {when(again)}."
+    )
+
+
+def goes_on(moment: datetime) -> str:
+    return f"It goes on by itself at {when(moment)}, and there is nothing to do."
+
+
+def stands_still(reason: str, todo: str, since: datetime) -> str:
+    return f"The campaign has stood still since {when(since)}: {reason}. {todo}".rstrip()
+
+
+def has_stopped(reason: str, todo: str) -> str:
+    return f"The campaign has stopped: {reason}. {todo}".rstrip()
+
+
+def slept(how: timedelta) -> str:
+    return f"this computer slept for {how_long(how)}"
+
+
+def on_waking_up(how: timedelta) -> str:
+    """The notice of it."""
+    return (
+        f"{sentence(slept(how))} The campaign stood still meanwhile, and goes on now. Keep the "
+        "charger in and the lid open, or it sleeps again."
+    )
+
+
+def little_room(floor_gb: float) -> str:
+    return f"less than {floor_gb:g} GB of the disk are free"
+
+
+def missing(runs: list[str], campaign: str) -> str:
+    """Finished runs whose folders are not where they belong."""
+    names = ", ".join(runs[:3]) + (f" and {len(runs) - 3} more" if len(runs) > 3 else "")
+    folder, queue = config.REPO_ROOT / "runs" / campaign, config.QUEUE_DIR / f"{campaign}.sqlite"
+    return (
+        f"{count(len(runs), 'finished run is', 'finished runs are')} missing in {folder}: {names}. "
+        "There is no other copy of a result, so nothing is started. Did the campaign run in "
+        "another folder? Start it there. Was something moved? Bring it back. Is it gone for good? "
+        f"Move {queue} away: the next start takes over what is there, and makes only the rest "
+        "again."
+    )
+
+
+def start_again(campaign: str) -> str:
+    return f"Go on with `uv run tryout run {campaign}`: every finished run is kept."
+
+
+def signalled(number: int | None) -> str:
+    """Why a runner was stopped from outside. None: by Ctrl-C."""
+    return CTRL_C if number is None else _SIGNALS.get(signal.Signals(number), CTRL_C)
+
+
+def failure(error: BaseException) -> str:
+    """What a computer or its Docker did not do, for a person."""
+    if isinstance(error, subprocess.TimeoutExpired):
+        return f"`{_command(error.cmd)}` did not end within {error.timeout:g} seconds"
+    if isinstance(error, subprocess.CalledProcessError):
+        said = (error.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        why = shown(said[-1]) if said else f"exit code {error.returncode}"
+        return f"`{_command(error.cmd)}` failed, {why}"
+    if isinstance(error, OSError):
+        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+            return "the disk is full"
+        where = f", {error.filename}" if error.filename else ""
+        return shown(f"{error.strerror or error}{where}")
+    if isinstance(error, sqlite3.Error):
+        return f"the campaign's queue cannot be used, {error}"
+    return shown(f"{type(error).__name__}: {error}")
+
+
+def _command(argv: object) -> str:
+    return " ".join(str(part) for part in argv[:2]) if isinstance(argv, list) else str(argv)
 
 
 def _refused(status: int, campaign: str) -> str:

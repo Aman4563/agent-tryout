@@ -109,7 +109,10 @@ def toy(
 
     def build(*configs: dict[str, Any], samples: int = 1, **changes: Any) -> Toy:
         hashes = {"toy-1": store.task_hash("toy-1")}
-        world.around(root, RECIPE, hashes, *configs, name=NAME, samples=samples, **changes)
+        at_once = {"fault_pause_minutes": 0}  # the clock is a real one here
+        world.around(
+            root, RECIPE, hashes, *configs, name=NAME, samples=samples, limits=at_once, **changes
+        )
         return Toy(root, cache, image)
 
     return build

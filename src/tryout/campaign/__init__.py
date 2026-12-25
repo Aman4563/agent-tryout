@@ -19,10 +19,11 @@ the runner in each of the states below and starts it again.
 5. Closed: ``done``, or ``dropped`` with a line in ``drops.jsonl``, or back to 1.
 
 A run that says nothing about the agent goes from 3 to 5 and is never graded: a fault of ours, a key
-that is refused, no allowance left, a model that answered nothing, or the provider's one fault that
-is forgiven. Its folder stays, and the report counts it apart. What follows from such a run, a pause
-or a stop, is read from its folder, so a crash before 5 does not lose it. While the model answers
-nothing, a job loses nothing either: such a run is none of the attempts or runs that it can have.
+that is refused, no allowance left, a model that answered nothing, a sleep of the computer, or the
+provider's one fault that is forgiven. Its folder stays, and the report counts it apart. What
+follows from such a run, a pause or a stop, is read from its folder, so a crash before 5 does not
+lose it. A run without an answer of the model and one that was lost to a sleep are none of the
+attempts or runs that a job can have.
 
 **A campaign** is one of these.
 
@@ -30,12 +31,25 @@ nothing, a job loses nothing either: such a run is none of the attempts or runs 
 - Started: ``manifest.json`` says what every run is made with. It is written before the first job is
   queued. *After a crash* in between, the next start compares it and adds the jobs that are missing.
 - Running: one process holds the runner's lock. A second one is refused. *After a crash* the lock is
-  free.
+  free. A start looks first whether the folder of every finished run is there. If one is missing, as
+  in the wrong worktree, it is refused, as the queue alone is no result.
 - Waiting: for the next day's allowance, for a model that answers nothing, for Docker or for the
   network. The first two are a pause in the queue, so *after a crash* the next start waits as well,
-  or goes on if the time has come. How long an outage has lasted, and so the length of the pause, is
+  or goes on if the time has come. No pause is longer than a day (``max_pause_hours``), whatever the
+  clock showed when it was stored. How long an outage has lasted, and so how long its pauses are, is
   counted from the folders of the runs. The others are looked at again before every run.
+- Failing: a step of the runner's own fails, and may pass. It is tried again for ten minutes, by a
+  clock that sleeps with the computer. A claim of which nothing came is taken back, so that all the
+  tries cost a job none of its runs. *After a crash* the ten minutes begin anew.
 - Stopped for a person: the queue says why, and it stays so over every restart, until the owner
   starts it with ``--resume``.
 - Finished: every job is ``done`` or ``dropped``. Another start changes nothing.
+
+**A standstill** of more than ten minutes, whatever the reason, is told on the screen, in
+``status`` and on the page of the day. ``stills.py`` keeps it in a file beside the queue: why, since
+when, until when, and whether the owner has heard of it. *After a crash* the next runner goes on
+with it if the reason is still there. It is told first and written down as told then, so a crash in
+between tells it twice, and never not at all. A runner that ends leaves its reason in the same file.
+One that is cut off cannot, so the next one writes down how long nobody was at work, by the last
+sign of life.
 """

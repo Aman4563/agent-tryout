@@ -207,11 +207,18 @@ def test_a_relay_that_failed_is_our_fault_whatever_else_happened(tmp_path: Path)
     assert found.exit == "harness_error" and ending.is_relay_fault(found.fault)
 
 
-@pytest.mark.parametrize("code", ["relay_ended", "relay_log_incomplete"])
-def test_the_reason_says_what_became_of_the_relay(tmp_path: Path, code: str) -> None:
+def test_the_reason_says_what_became_of_the_relay(tmp_path: Path) -> None:
     folder = copied("fix", tmp_path)
-    found = read(meta(folder, void_reason=f"proxy_not_stopped: x; {code}: it went; oh"))
+    found = read(
+        meta(folder, void_reason="proxy_not_stopped: x; relay_log_incomplete: it went; oh")
+    )
     assert found == Ending("harness_error", fault="relay_failed: it went; oh")
+
+
+def test_a_relay_whose_own_time_was_up_tells_of_a_sleep(tmp_path: Path) -> None:
+    folder = copied("fix", tmp_path)
+    fault = read(meta(folder, void_reason="proxy_not_stopped: x; relay_ended: it went")).fault
+    assert fault is not None and fault.startswith("asleep: ") and not ending.is_relay_fault(fault)
 
 
 def test_a_model_other_than_the_one_that_was_asked_for_voids_the_run(tmp_path: Path) -> None:
