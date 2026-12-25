@@ -42,7 +42,7 @@ def status(campaign_id: str) -> str:
     # What it stands still for now, or what ended the last runner.
     still = next((still for still in kept.stills[-1:] if still.ended is None), None)
     waits = mine and still is not None and not still.over
-    open_ = [lane for lane in lanes if lane.done + lane.dropped < lane.total]
+    open_ = [lane for lane in lanes if words.is_open(lane)]
     at_work = [job for job in unfinished if job.state == "running"]
 
     done, total = sum(lane.done for lane in lanes), sum(lane.total for lane in lanes)
@@ -143,7 +143,7 @@ def _table(setup: Setup, lanes: list[LaneStatus], at_work: bool, waits: bool) ->
     for lane in lanes:
         left = lane.total - lane.done - lane.dropped
         state = "at work" if at_work and lane.running else "ready"
-        if not left:
+        if not words.is_open(lane):
             state = "finished"
         elif lane.state == "halted":
             state = "waits for you"

@@ -351,14 +351,18 @@ def resume_lane(conn: sqlite3.Connection, lane: str) -> None:
 
 
 def lane_status(conn: sqlite3.Connection) -> list[LaneStatus]:
-    """Every lane that has jobs, by name. A pause that has run out shows until the next claim."""
+    """Every lane that has jobs or is halted, by name. A pause that has run out shows until the
+    next claim."""
     held = {row["lane"]: row for row in conn.execute("SELECT * FROM lanes")}
     found = []
+    # A halt is not to go unseen if the last job of its lane was taken out of the queue.
     for row in conn.execute(
-        "SELECT lane, COUNT(*) AS total, SUM(state = 'done') AS done,"
-        " SUM(state = 'running') AS running,"
-        " SUM(state = 'retry') AS retry, SUM(state = 'dropped') AS dropped"
-        " FROM jobs GROUP BY lane ORDER BY lane"
+        "SELECT lane, COUNT(job_id) AS total, TOTAL(state = 'done') AS done,"
+        " TOTAL(state = 'running') AS running,"
+        " TOTAL(state = 'retry') AS retry, TOTAL(state = 'dropped') AS dropped"
+        " FROM (SELECT lane, job_id, state FROM jobs UNION ALL"
+        " SELECT lane, NULL, NULL FROM lanes WHERE state = 'halted')"
+        " GROUP BY lane ORDER BY lane"
     ):
         lane = held.get(row["lane"])
         until = lane["until"] if lane is not None else None
@@ -368,11 +372,11 @@ def lane_status(conn: sqlite3.Connection) -> list[LaneStatus]:
                 state=lane["state"] if lane is not None else "open",
                 until=datetime.fromisoformat(until) if until else None,
                 reason=lane["reason"] if lane is not None else None,
-                done=row["done"],
+                done=int(row["done"]),
                 total=row["total"],
-                running=row["running"],
-                retry=row["retry"],
-                dropped=row["dropped"],
+                running=int(row["running"]),
+                retry=int(row["retry"]),
+                dropped=int(row["dropped"]),
             )
         )
     return found

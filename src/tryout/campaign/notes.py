@@ -178,7 +178,7 @@ def _now(lanes: list[LaneStatus], said: set[str]) -> list[str]:
     if dropped := sum(lane.dropped for lane in lanes):
         lines.append(f"{dropped} were given up; `drops.jsonl` says why.")
     for lane in lanes:
-        if lane.done + lane.dropped == lane.total:
+        if not words.is_open(lane):
             continue
         waits = lane.until is not None and lane.until > clock.now()
         if waits and lane.until is not None and lane.reason not in said:

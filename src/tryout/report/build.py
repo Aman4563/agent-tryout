@@ -373,10 +373,15 @@ def _with_runs(reason: str, items: list[Item]) -> str:
     if not items:
         return reason
     counts = tally([i.graded for i in items if _countable(i)])
-    text = f"{reason}; runs left out: {len(items)}, solved: {counts.solved}"
+    text = f"{reason}; runs left out: {len(items)}"
+    # Only what has a grade is solved or not. Of the others "solved: 0" would read like failures.
+    if any(i.grading is not None for i in items):
+        text += f", solved: {counts.solved}"
     text += f", waiting for a person: {counts.unread}" if counts.unread else ""
     aside = sum(map(_set_aside, items))
     text += f", set aside, as its task was dropped: {aside}" if aside else ""
+    lost = sum(not_graded(i.run) is not None and not _set_aside(i) for i in items)
+    text += f", not counted, as they say nothing about the agent: {lost}" if lost else ""
     ungraded = sum(not _countable(i) for i in items)
     return text + (f", never graded: {ungraded}" if ungraded else "")
 
