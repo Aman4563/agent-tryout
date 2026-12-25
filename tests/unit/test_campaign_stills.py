@@ -112,7 +112,9 @@ def test_a_docker_that_comes_and_goes_is_told_too(
 
 
 def test_docker_that_is_gone_after_every_run_is_told_every_time(scene: Scene) -> None:
-    """Somebody has to start it each time. Only room on the disk comes and goes by itself."""
+    """That is four times for four runs: the hidden tests run in containers, so the last run too has
+    no result without Docker. There is no limit for a day as for room on the disk, which comes and
+    goes by itself: somebody has to start Docker each time."""
 
     def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
         recorded("fix")(plan, use, staging)
@@ -121,7 +123,7 @@ def test_docker_that_is_gone_after_every_run_is_told_every_time(scene: Scene) ->
 
     scene.service = lambda: left
     assert scene.run() == "finished"
-    assert sum("Docker does not answer" in text for text in scene.notices) == 3
+    assert sum("Docker does not answer" in text for text in scene.notices) == len(ALL)
 
 
 def test_the_wait_for_the_next_day_is_told_with_its_end(scene: Scene) -> None:
