@@ -25,6 +25,11 @@ NEURONS_A_DAY = 10_000
 NEURONS_PER_INPUT_TOKEN, NEURONS_PER_OUTPUT_TOKEN = 5_500 / 1e6, 36_400 / 1e6  # GLM-4.7-Flash
 
 
+# A booking is kept for so long after its last day. A clock that was wrong for a while and is put
+# right makes a day count again that seemed to be over.
+_KEPT = timedelta(days=7)
+
+
 class NoRoom(Exception):
     """A run does not fit in what is left of the day."""
 
@@ -42,9 +47,13 @@ class _Booking(Strict):
     start: date
     end: date | None = None  # None: it still runs, or its runner died
 
+    @property
+    def last(self) -> date:
+        return self.end or self.start + timedelta(days=1)
+
     def counts_on(self, day: date) -> bool:
         """A run over midnight counts on both days: which part fell on which is not known."""
-        return self.start <= day <= (self.end or self.start + timedelta(days=1))
+        return self.start <= day <= self.last
 
 
 _BOOKINGS = TypeAdapter(dict[str, _Booking])
@@ -108,7 +117,7 @@ def book(run_id: str, limits: TokenLimits, now: datetime | None = None) -> None:
             raise ValueError(f"{run_id} is booked already")
         if cost > _left(found, day):
             raise NoRoom(next_reset(now))
-        for old in [key for key, booking in found.items() if not booking.counts_on(day)]:
+        for old in [key for key, booking in found.items() if day > booking.last + _KEPT]:
             del found[old]
         found[run_id] = _Booking(cost=cost, start=day)
 
@@ -137,9 +146,10 @@ def booked(run_id: str, limits: TokenLimits) -> Iterator[Use]:
 
 
 def settle(run_id: str, input_tokens: int, output_tokens: int, now: datetime | None = None) -> None:
-    """Put what a run used in the place of its booking."""
+    """Put what a run used in the place of its booking. By a clock that was put back in the middle
+    of the run it ends before it began. Then it counts on the day of its start."""
     with _bookings() as found:
         if run_id not in found or found[run_id].end is not None:
             raise ValueError(f"{run_id} is not booked")
-        cost = neurons(input_tokens, output_tokens)
-        found[run_id] = _Booking(cost=cost, start=found[run_id].start, end=_day(now))
+        cost, start = neurons(input_tokens, output_tokens), found[run_id].start
+        found[run_id] = _Booking(cost=cost, start=start, end=max(start, _day(now)))

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -70,6 +71,39 @@ def test_a_run_that_was_never_settled_keeps_its_place_for_a_day() -> None:
     book("a", SMALL, NOON)
     assert left(NOON) == left(NEXT) == pytest.approx(10_000 - 4_998.6)
     assert left(AFTER) == 10_000
+
+
+def test_a_clock_that_was_wrong_for_a_while_loses_no_booking() -> None:
+    """The next booking erased all that did not count on its day, and with the clock put right two
+    more runs began on a day that was full."""
+    book("a", SMALL, NOON)
+    book("b", SMALL, NOON)
+    book("c", SMALL, NOON + timedelta(days=2))
+    assert left(NOON) == pytest.approx(2.8)
+    with pytest.raises(NoRoom):
+        book("d", SMALL, NOON)
+
+
+def test_a_run_that_ends_on_a_day_before_its_start_counts_on_that_of_its_start() -> None:
+    """Its clock was ahead when it began. It counted on no day at all."""
+    book("a", SMALL, AFTER)
+    settle("a", 100_000, 0, NOON)
+    assert left(AFTER) == pytest.approx(10_000 - 550)
+
+
+def test_a_booking_is_forgotten_a_week_after_its_last_day(cache: Path) -> None:
+    def names() -> set[str]:
+        return set(json.loads((cache / "allowance.json").read_text()))
+
+    book("settled", SMALL, NOON)
+    settle("settled", 1, 1, NOON)
+    book("cut off", SMALL, NOON)  # counts on the next day too
+    book("later", SMALL, NOON + timedelta(days=7))
+    assert names() == {"settled", "cut off", "later"}
+    book("b", SMALL, NOON + timedelta(days=8))
+    assert names() == {"cut off", "later", "b"}
+    book("c", SMALL, NOON + timedelta(days=9))
+    assert names() == {"later", "b", "c"}
 
 
 def test_two_runs_cannot_take_the_same_room() -> None:
