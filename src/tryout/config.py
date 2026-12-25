@@ -90,7 +90,14 @@ MIRROR_TIMEOUT_S = 1800.0  # cloning or fetching a mirror
 BUILD_TIMEOUT_S = 1200.0  # one image build
 
 # The tool's inputs: a change here is drift; bookkeeping files elsewhere are not.
-TOOL_INPUTS: tuple[str, ...] = ("src", "docker", "recipes", "spike/decisions.json", "uv.lock")
+TOOL_INPUTS: tuple[str, ...] = (
+    "src",
+    "docker",
+    "recipes",
+    "limits.yaml",
+    "spike/decisions.json",
+    "uv.lock",
+)
 
 
 def _git(root: Path, *args: str) -> bytes:
