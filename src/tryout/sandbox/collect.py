@@ -224,10 +224,10 @@ def stream_to_file(
 # find names what is to be packed, and tar packs that and no more. If tar had to leave names out by
 # itself, it would compare each of them with every part of every path, and some thousand folders in
 # one another would take it longer than it has. Should find fail, tar is told of a file that is not
-# there, so that it fails as well.
+# there, so that it fails as well. The agent cannot make one: it is not in the workspace.
 _PACK = r"""
 export LC_ALL=C
-{ find . "$@" -print0 || printf '%s\0' 'find gave up'; } |
+{ find . "$@" -print0 || printf '%s\0' '/find gave up'; } |
     tar --null --no-unquote --no-recursion -cf - -T -
 """
 # How tar ends that gives up on what it finds, or crashes on it (a segmentation fault). docker's own

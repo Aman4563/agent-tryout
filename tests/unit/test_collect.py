@@ -527,8 +527,10 @@ def test_a_tar_that_does_not_stop_complaining_has_given_up_too(
 def test_nothing_is_left_out_without_a_word(
     workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """What lists the files can fail in the middle, and tar alone would not know."""
-    (workspace / "a").write_text("one")
+    """What lists the files can fail in the middle, and tar alone would not know. It is told of a
+    file that is not there, which no agent can make."""
+    for name in ("a", "find gave up"):
+        (workspace / name).write_text("one")
     find = tmp_path / "bin" / "find"
     find.write_text("#!/bin/sh\nprintf './a\\0'\nexit 1\n")
     find.chmod(0o755)
