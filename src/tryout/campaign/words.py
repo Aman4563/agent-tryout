@@ -373,7 +373,7 @@ def stopped(reason: str, campaign: str) -> str:
         return f"{_refused(int(status[0]), campaign)} {then}"
     if reason == KEY_FOUND:
         return (
-            f"In what a run left, a key was found: publish nothing from runs/{campaign} before "
+            f"In what a run left, there was a key: publish nothing from runs/{campaign} before "
             "somebody knows how it got there. It is removed from there, but it should never have "
             f"got that far. {look}"
         )

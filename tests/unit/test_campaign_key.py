@@ -18,7 +18,7 @@ from tryout.spike import Plan
 
 TASKS = ("click-1", "click-2", "click-3")
 MIDDLE, LAST = "click-2", "click-3"
-FOUND = "in what a run left, a key was found"
+FOUND = "in what a run left, there was a key"
 HOLD = "before somebody knows how it got there"
 
 
