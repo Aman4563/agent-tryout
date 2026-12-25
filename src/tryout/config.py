@@ -71,9 +71,9 @@ MAX_EXPORT_BYTES = 256 * 1024 * 1024  # each post-run export command's stdout
 # A test run's JUnit file: 4 MB when 1,300 tests of click fail; at the cap, parsing takes 380 MB.
 MAX_JUNIT_BYTES = 16 * 1024 * 1024
 # The workspace while the agent works, with its .git and its caches: over a cap, the agent is
-# stopped and the workspace is not kept. The largest of the seven tasks begins with 1.8 MB in 166
-# files, so both caps are over a thousand times that, and neither is below what is taken of a
-# workspace after the run (above).
+# stopped and the workspace is not kept. After an honest run with every test of the project, the
+# largest of the seven tasks took 24 MB in 2,026 files, so both caps are some ninety times that.
+# Neither is below what is taken of a workspace after the run (above).
 MAX_WORKSPACE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_WORKSPACE_ENTRIES = 200_000
 DISK_LOOK_S = 30.0  # between two looks at it
