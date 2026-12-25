@@ -26,6 +26,11 @@ def result(run: RunRecord) -> str:
     return words.RESULTS[Grading.model_validate_json(path.read_bytes()).failure_mode]
 
 
+def _has_result(run: RunRecord) -> bool:
+    folder = store.run_dir(run.campaign, run.run_id)
+    return not not_graded(run) and (folder / "grading.json").is_file()
+
+
 def write(campaign: str, day: date) -> None:
     """The page of ``day``, by the clock of UTC, by which the allowance goes. A day has none if
     nothing ran and nothing stood still for long. It stays as it is while finished runs are missing,
@@ -39,7 +44,8 @@ def write(campaign: str, day: date) -> None:
 
 
 def _page(campaign: str, day: date, lanes: list[LaneStatus]) -> str | None:
-    runs = [run for run in store.list_runs(campaign) if stills.day_of(run.ended_at) == day]
+    until_now = [run for run in store.list_runs(campaign) if stills.day_of(run.ended_at) <= day]
+    runs = [run for run in until_now if stills.day_of(run.ended_at) == day]
     stood = [
         still
         for still in stills.look(campaign).stills
@@ -58,7 +64,10 @@ def _page(campaign: str, day: date, lanes: list[LaneStatus]) -> str | None:
     if stood:
         lines += ["", "The campaign stood still:", "", *(_line(still, day) for still in stood)]
     if lanes:
-        lines += ["", *_so_far(lanes, {still.reason for still in stood if still.ended is None})]
+        done, total = sum(map(_has_result, until_now)), sum(lane.total for lane in lanes)
+        lines += ["", f"{done} of {total} jobs have their result."]
+    if day == stills.day_of(clock.now()):  # an older page is one of its day, also if made anew
+        lines += _now(lanes, {still.reason for still in stood if still.ended is None})
     return "\n".join(lines) + "\n"
 
 
@@ -84,10 +93,9 @@ def _queue(campaign: str) -> tuple[list[LaneStatus], list[str]]:
         return db.lane_status(conn), db.missing(conn)
 
 
-def _so_far(lanes: list[LaneStatus], said: set[str]) -> list[str]:
-    """How the campaign stands. ``said``: the reasons that the page has already."""
-    done, total = sum(lane.done for lane in lanes), sum(lane.total for lane in lanes)
-    lines = [f"{done} of {total} jobs have their result."]
+def _now(lanes: list[LaneStatus], said: set[str]) -> list[str]:
+    """What else there is to say of today. ``said``: the reasons that the page has already."""
+    lines = []
     if dropped := sum(lane.dropped for lane in lanes):
         lines.append(f"{dropped} were given up; `drops.jsonl` says why.")
     for lane in lanes:

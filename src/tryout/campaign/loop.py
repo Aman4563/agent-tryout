@@ -572,7 +572,7 @@ class Runner:
     # --- The end ---
 
     def conclude(self, end: End) -> None:
-        lanes = db.lane_status(self.conn)
+        lanes, reason = db.lane_status(self.conn), words.NO_TIME
         if end == "finished":
             text = f"Finished: {self.have()}. "
             if dropped := sum(lane.dropped for lane in lanes):
@@ -585,18 +585,21 @@ class Runner:
                 f"Go on with `uv run tryout run {self.id}`."
             )
         else:
-            halted = {lane.reason or "" for lane in lanes if lane.state == "halted"}
-            floor = self.limits.disk_floor_gb
-            why = " ".join(words.stopped(reason, self.id, floor) for reason in sorted(halted))
+            halted = sorted({lane.reason or "" for lane in lanes if lane.state == "halted"})
+            floor, reason = self.limits.disk_floor_gb, ", and ".join(halted)
+            why = " ".join(words.stopped(each, self.id, floor) for each in halted)
             text = f"The campaign waits for you. {why} {self.have()}."
         self.journal.step("ends", end)
         if end == "finished":
             self.stills.finish()
         else:
-            self.stills.stop(words.NO_TIME if end == "time" else words.NEEDS_YOU, notice=False)
+            self.stills.stop(reason, notice=False)
         notes.write(self.id, day_of(clock.now()))
         self.say(text)
-        machine.notify(". ".join(text.split(". ")[:2]))  # there is little room for a notice
+        short = ". ".join(text.split(". ")[:2])  # there is little room in a notice
+        if end == "stopped":
+            short += f". `uv run tryout status {self.id}` says what to do."
+        machine.notify(short)
 
     def interrupted(self) -> None:
         """Ctrl-C, or the terminal was closed."""

@@ -76,7 +76,6 @@ FAILS = "a step fails on this computer"
 TRIED_AGAIN = "It is tried again for ten minutes."
 GONE = "no runner was at work, as after a crash or a power cut"
 # Why a runner ended.
-NEEDS_YOU = "it waits for you"
 NO_TIME = "another run might not end in the time that you gave"
 CTRL_C = "it was stopped with Ctrl-C"
 _SIGNALS = {
