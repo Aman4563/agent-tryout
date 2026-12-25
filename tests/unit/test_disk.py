@@ -3,6 +3,7 @@ The docker program is a script that plays the agent, the cleanup and the contain
 
 from __future__ import annotations
 
+import errno
 import io
 import os
 import shutil
@@ -170,15 +171,16 @@ def test_the_watch_ends_however_its_run_does(
 class Full(io.RawIOBase):
     """A file on a disk that is full after a megabyte."""
 
-    def __init__(self) -> None:
+    def __init__(self, code: int = errno.ENOSPC) -> None:
         self.size = 0
+        self.code = code
 
     def writable(self) -> bool:
         return True
 
     def write(self, data: Any) -> int:
         if self.size >= 1 << 20:
-            raise OSError(28, "No space left on device")
+            raise OSError(self.code, "No space left on device")
         taken = min(len(data), (1 << 20) - self.size)  # a part of it, as a real one does
         self.size += taken
         return taken
@@ -192,6 +194,15 @@ def test_an_output_that_cannot_be_saved_stops_the_agent_and_is_no_result(stage: 
     assert result.unwritten and result.wall_s < 10
     assert not (result.timed_out or result.oom or result.capped)
     assert sink.size == 1 << 20, "a write that took only a part went on"
+
+
+@pytest.mark.parametrize(
+    ("code", "full"), [(errno.ENOSPC, True), (errno.EDQUOT, True), (errno.EIO, False)]
+)
+def test_it_says_whether_there_was_no_room_for_it(stage: Stage, code: int, full: bool) -> None:
+    """Nobody can see on the disk that a quota is used up."""
+    result = stage.play("head -c 1100000 /dev/zero", "echo 5 5 5 5", Full(code))
+    assert (result.unwritten, result.disk_full) == (True, full)
 
 
 def test_the_last_output_of_an_agent_counts_too(stage: Stage) -> None:

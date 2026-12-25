@@ -16,6 +16,7 @@ agent must not be able to write its memory and live on in it.
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import subprocess
 import tempfile
@@ -135,6 +136,7 @@ class ExecResult:
     # What went over its cap, so that the agent was killed: an output, or all it had on the disk.
     capped: Literal["stdout", "stderr", "workspace"] | None = None
     unwritten: bool = False  # its output could not be saved here, so it was killed
+    disk_full: bool = False  # and that was for want of room
 
 
 @dataclass(frozen=True)
@@ -365,7 +367,7 @@ class AgentSandbox:
         )
         over_cap = threading.Event()
         capped: list[Literal["stdout", "stderr"]] = []
-        unwritten = threading.Event()
+        unwritten, no_room = threading.Event(), threading.Event()
         watch = disk.Watch(self.volume, self.image, self._label)
         assert proc.stdout is not None and proc.stderr is not None
         streams = (
@@ -382,7 +384,9 @@ class AgentSandbox:
                 if room > 0 and not unwritten.is_set():
                     try:
                         collect.write_all(sink, chunk[:room])
-                    except OSError:
+                    except OSError as error:
+                        if error.errno in (errno.ENOSPC, errno.EDQUOT):
+                            no_room.set()
                         unwritten.set()
                     written += min(len(chunk), room)
                 if len(chunk) > room and not over_cap.is_set():
@@ -446,6 +450,7 @@ class AgentSandbox:
             wall_s=wall_s,
             capped=cap,
             unwritten=lost,
+            disk_full=lost and no_room.is_set(),
         )
 
     @staticmethod

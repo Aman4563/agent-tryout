@@ -8,9 +8,10 @@ only keeps a run from starting that would be cut off in the middle.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta
 
@@ -135,17 +136,31 @@ class Use:
         self.tokens = None
 
 
+def _at_once(do: Callable[[], None]) -> None:
+    do()
+
+
 @contextmanager
-def booked(run_id: str, limits: TokenLimits) -> Iterator[Use]:
+def booked(
+    run_id: str, limits: TokenLimits, patiently: Callable[[Callable[[], None]], None] = _at_once
+) -> Iterator[Use]:
     """Book a run for the block, and settle it by what is known at the end. If that is nothing,
-    the booking stands."""
+    the booking stands. ``patiently`` does the settling, and may do it again until it works:
+    otherwise a full disk would cost the day a whole budget."""
     book(run_id, limits)
-    use = Use()
+    use, stopped = Use(), False
     try:
         yield use
+    except KeyboardInterrupt:
+        stopped = True
+        raise
     finally:
-        if use.tokens is not None:
-            settle(run_id, *use.tokens)
+        tokens, ended = use.tokens, datetime.now(UTC)
+        if tokens is not None and not stopped:
+            patiently(lambda: settle(run_id, *tokens, now=ended))
+        elif tokens is not None:  # nobody waits for anything any more
+            with contextlib.suppress(OSError):
+                settle(run_id, *tokens, now=ended)
 
 
 def settle(run_id: str, input_tokens: int, output_tokens: int, now: datetime | None = None) -> None:

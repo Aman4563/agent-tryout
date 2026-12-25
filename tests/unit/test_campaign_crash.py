@@ -566,3 +566,54 @@ def test_killed_while_the_allowance_is_written_the_last_one_stands(small: World,
     told = small.start()
     assert told is not None and told["end"] == "finished"
     small.check(AGAIN, SECOND)
+
+
+# --- On a full disk ---
+
+
+def fills(place: str) -> Prepare:
+    """There is not a byte left from the first such write on, and after some time of waiting for
+    room the runner is killed."""
+
+    def prepare(scene: Scene) -> None:
+        def filled(write: str) -> bool:
+            if place not in write:
+                return False
+            scene.time.later(die, minutes=40)
+            return True
+
+        world.FullDisk(scene).fills = filled
+
+    return prepare
+
+
+def is_full(scene: Scene) -> None:
+    """For the first hour of this runner."""
+    world.FullDisk(scene)
+    scene.disk = 0.0
+    scene.time.later(lambda: setattr(scene, "disk", 90.0), hours=1)
+
+
+@pytest.mark.parametrize(
+    ("place", "made", "kept"),
+    [
+        ("transaction", [], FIRST),
+        ("/.allowance.json", [], AGAIN),
+        ("/new", [FIRST], AGAIN),
+        ("/.run.json", [FIRST], AGAIN),
+        ("/.grading.json", [FIRST], FIRST),
+        ("/days", [FIRST], FIRST),
+    ],
+    ids=["not queued", "claimed", "to be read", "half saved", "to be graded", "done"],
+)
+def test_killed_while_it_waits_for_room_nothing_else_is_lost(
+    small: World, place: str, made: list[str], kept: str
+) -> None:
+    """What had no room was in the memory of the runner alone, so at most the run in its hands is
+    made again. The next runners have no room either: one is killed as well, and one gets some."""
+    assert small.start(fills(place)) is None
+    assert small.start(is_full, dies("after", clock, "sleep", nth=9)) is None
+    told = small.start(is_full)
+    assert told is not None and told["end"] == "finished"
+    assert small.agents() == [*made, *([kept] if kept not in made else []), SECOND]
+    small.check(kept, SECOND)

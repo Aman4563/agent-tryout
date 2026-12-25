@@ -36,10 +36,12 @@ CFG = AgentConfig(
 )  # fmt: skip
 
 
-def read(folder: Path, pin: str | None = MODEL, retried: bool = False) -> Ending:
+def read(
+    folder: Path, pin: str | None = MODEL, retried: bool = False, lost: str | None = None
+) -> Ending:
     raw = ending.RawArtifacts.of(folder)
     events = list(ADAPTER.normalize(raw)) if raw.native.is_file() else []
-    return ending.read(folder, ADAPTER, CFG, events, pin=pin, retried=retried)
+    return ending.read(folder, ADAPTER, CFG, events, pin=pin, retried=retried, lost=lost)
 
 
 def meta(folder: Path, **changes: Any) -> Path:
@@ -243,6 +245,47 @@ def test_a_connection_that_should_not_have_been_possible_voids_the_run(tmp_path:
     (folder / "proxy.jsonl").write_text(json.dumps(line) + "\n")
     found = read(folder)
     assert found.exit == "harness_error" and str(found.fault).startswith("egress_open: ")
+
+
+# --- A full disk ---
+
+SPOILED = Ending("harness_error", fault=ending.NO_ROOM)
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_on_a_full_disk_an_agent_is_taken_at_its_word_only_if_it_ended_by_itself(name: str) -> None:
+    """Its commands may have failed for that. What it made too much of is its own doing, and what
+    the service refused has its own remedy."""
+    calm, found = read(FIXTURES / name), read(FIXTURES / name, lost=ending.NO_ROOM)
+    if calm.exit in ("ok", "over_limit", "rate_limited", "auth_failed"):
+        assert found == calm
+    else:
+        assert found == SPOILED
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["output_not_saved: x", "relay_log_incomplete: x", "tree_unreadable: x",
+     "secret_rename_failed: x", "readback_unreadable: x"],
+)  # fmt: skip
+def test_what_goes_wrong_on_a_full_disk_is_nobodys_fault(tmp_path: Path, reason: str) -> None:
+    folder = meta(copied("fix", tmp_path), void_reason=reason)
+    assert read(folder, lost=ending.NO_ROOM) == SPOILED != read(folder)
+    # As with a quota, of which the disk itself shows nothing.
+    assert read(meta(folder, disk_full=True)) == SPOILED
+
+
+def test_a_full_disk_excuses_nothing_that_a_person_has_to_see(tmp_path: Path) -> None:
+    relayed(tmp_path / "wrong", {"outcome": "rejected", "status": 400, "upstream_status": 404})
+    relayed(tmp_path / "other", {**ANSWERED, "model": "other"})
+    line = {"ts": "t", "host": "open.test", "port": 443, "decision": "allow", "reason": "x",
+            "bytes_up": 1, "bytes_down": 1, "ms": 1}  # fmt: skip
+    (copied("fix", tmp_path / "open") / "proxy.jsonl").write_text(json.dumps(line) + "\n")
+    for name, code in (
+        ("wrong", "service_refused"), ("other", "model_mismatch"), ("open", "egress_open"),
+    ):  # fmt: skip
+        fault = read(tmp_path / name / "fix", lost=ending.NO_ROOM).fault
+        assert fault is not None and fault.startswith(f"{code}: ")
 
 
 # --- Every reason that can make a run void ---

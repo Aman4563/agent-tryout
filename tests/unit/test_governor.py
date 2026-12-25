@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,7 @@ from tryout.schema import RunRecord
 T = datetime(2026, 11, 3, 22, 0, tzinfo=UTC)
 ENDED = T - timedelta(minutes=5)  # the run whose end is decided on: its runner was killed then
 LANES = {"one": "a", "two": "b", "three": "b"}
+NUMBERS = count(1)
 
 
 def governor(**limits: float) -> Governor:
@@ -43,11 +45,13 @@ def decide(
     given_back: str | None = None,
     relay_faults: int = 0,
     reason: str | None = None,
+    run_id: str | None = None,
 ) -> list[Action]:
+    """A new run each time, unless it is named."""
     record = factories.run_record().model_copy(
         update={
             "exit": exit, "config_id": name, "given_back": given_back, "harness_reason": reason,
-            "ended_at": ENDED,
+            "ended_at": ENDED, "run_id": run_id or f"click-1.{name}.s1.a{next(NUMBERS)}",
         }
     )  # fmt: skip
     return g.decide(record, ExitClass(kind, reset), findings, relay_faults)  # type: ignore[arg-type]
@@ -123,7 +127,18 @@ def test_without_an_answer_the_pauses_grow_and_never_end(in_a_row: int, minutes:
     assert found == [PauseLane(record.ended_at + timedelta(minutes=minutes)), FREE]
 
 
-@pytest.mark.parametrize("reason", ["no_answer: x", "secret_text: x"])
+def test_a_run_that_is_decided_on_once_more_is_still_one_fault() -> None:
+    """What was decided may not get into the queue at once, as on a full disk."""
+    g = governor()
+    for _ in range(5):
+        assert decide(g, "harness_error", run_id="a") == [SOON, FREE]
+    decide(g, "harness_error", run_id="b")
+    for _ in range(5):
+        stop = decide(g, "harness_error", run_id="c")
+        assert stop == [FREE, HaltLane("3 harness errors in a row")]
+
+
+@pytest.mark.parametrize("reason", ["no_answer: x", "secret_text: x", "asleep: x", "disk_full: x"])
 def test_what_no_fault_of_ours_ended_is_none_of_the_faults_in_a_row(reason: str) -> None:
     g = governor()
     for each in (None, reason, None, reason, reason):

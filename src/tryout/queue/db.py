@@ -92,7 +92,8 @@ def _writing(conn: sqlite3.Connection) -> Iterator[None]:
         yield
         conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        if conn.in_transaction:  # on a full disk SQLite has gone back by itself
+            conn.execute("ROLLBACK")
         raise
 
 

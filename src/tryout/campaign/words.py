@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 from tryout import config
 from tryout.grade.gates import shown
-from tryout.queue.governor import ASLEEP, NO_ANSWER, REFUSED, SECRET_TEXT
+from tryout.queue.governor import ASLEEP, DISK_FULL, NO_ANSWER, REFUSED, SECRET_TEXT
 from tryout.schema import FailureMode, RunExit, RunRecord
 
 ENDED: dict[RunExit, str] = {
@@ -34,6 +34,7 @@ _NO_FAULT = {
     NO_ANSWER: "the model's service gave no answer",
     REFUSED: "the model's service refused the first request",
     ASLEEP: "the run was lost to a sleep of this computer",
+    DISK_FULL: "the run was lost to a full disk",
     SECRET_TEXT: "the agent left what looks like a secret",
 }
 
@@ -76,7 +77,7 @@ FULL = "the disk is full"
 MAKE_ROOM = "Make some room within ten minutes, and the campaign goes on by itself."
 FAILS = "a step fails on this computer"
 TRIED_AGAIN = "It is tried again for ten minutes."
-GONE = "no runner was at work, as after a crash, a power cut or a full disk"
+GONE = "no runner was at work, as after a crash or a power cut"
 # Why a runner ended.
 NO_TIME = "another run might not end in the time that you gave"
 CTRL_C = "it was stopped with Ctrl-C"
@@ -163,6 +164,20 @@ def on_waking_up(how: timedelta) -> str:
 
 def little_room(floor_gb: float) -> str:
     return f"less than {floor_gb:g} GB of the disk are free"
+
+
+def make_room(floor_gb: float) -> str:
+    """What to do about a full disk. A run begins only with so much free, so less would not do."""
+    return (
+        f"Make room until {floor_gb:g} GB are free, and the campaign goes on by itself. Nothing is "
+        "lost meanwhile."
+    )
+
+
+def is_full(floor_gb: float, at_work: bool) -> str:
+    """It is, and no standstill has said so yet."""
+    todo = make_room(floor_gb) if at_work else f"Make room until {floor_gb:g} GB are free."
+    return f"{sentence(FULL)} {todo}"
 
 
 def missing(runs: list[str], campaign: str) -> str:

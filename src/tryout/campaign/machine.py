@@ -3,17 +3,25 @@
 from __future__ import annotations
 
 import contextlib
+import errno
+import math
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
+from typing import Protocol
 
 from tryout import config
+from tryout.campaign import clock
 from tryout.sandbox import docker, relay
 
 _ANSWER_S = 20.0
+_LOOK_S = 1.0
+FULL_GB = 1.0  # with less, whatever fails is taken to fail for want of room
 
 
 def docker_answers() -> bool:
@@ -34,17 +42,73 @@ def network_answers() -> bool:
 
 
 def disk_free_gb() -> float:
-    config.CACHE.mkdir(parents=True, exist_ok=True)
-    return shutil.disk_usage(config.CACHE).free / 1e9
+    there = config.CACHE  # or where it will be: a full disk takes no new folder
+    while not there.exists():
+        there = there.parent
+    return shutil.disk_usage(there).free / 1e9
+
+
+_last_full = -math.inf  # when the disk was last seen full, by ``clock.awake``
 
 
 def disk_is_full() -> bool:
-    """Then whatever fails does so for this, and few errors say it: SQLite calls it "disk I/O
-    error", and Docker shuts down."""
+    global _last_full
     try:
-        return disk_free_gb() < 1
+        full = disk_free_gb() < FULL_GB
     except OSError:
         return False
+    if full:
+        _last_full = clock.awake()
+    return full
+
+
+def disk_was_full(since: float) -> bool:
+    """Whether it was full at any time since then, by ``clock.awake``."""
+    return disk_is_full() or _last_full >= since
+
+
+@contextlib.contextmanager
+def disk_watched() -> Iterator[None]:
+    """Look at the disk every second for the block, which costs nothing. By the time that somebody
+    asks why something failed, there may be room again."""
+    over = threading.Event()
+
+    def look() -> None:
+        while not over.wait(_LOOK_S):
+            disk_is_full()
+
+    thread = threading.Thread(target=look, name="room on the disk", daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        over.set()
+        thread.join()
+
+
+def for_want_of_room(error: BaseException) -> bool:
+    """Whether this went wrong as the disk is full. Few errors say so: SQLite may call it "disk I/O
+    error", and Docker shuts down. And of a quota that is used up only the error tells, or the one
+    behind it."""
+    behind: BaseException | None = error
+    while behind is not None:
+        if isinstance(behind, OSError) and behind.errno in (errno.ENOSPC, errno.EDQUOT):
+            return True
+        if getattr(behind, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL:
+            return True
+        behind = behind.__cause__ or behind.__context__
+    return disk_is_full()
+
+
+class WithRoom(Protocol):
+    """Does something, and does it again for as long as it fails for want of room."""
+
+    def __call__[T](self, do: Callable[[], T], /) -> T: ...
+
+
+def at_once[T](do: Callable[[], T], /) -> T:
+    """Nobody waits: it works, or its error is raised."""
+    return do()
 
 
 def on_battery() -> bool | None:

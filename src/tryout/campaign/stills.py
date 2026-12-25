@@ -5,7 +5,8 @@ the runner waits, and also when it is gone. What lasts for more than ten minutes
 screen too, once for each reason until a run is made again.
 
 Nothing here raises. A campaign goes on if this cannot be written, as on a full disk, and the owner
-is told all the same. A file that is lost costs a notice that comes twice."""
+is told all the same. It is kept in memory then, and written as soon as it can be. A file that is
+lost costs a notice that comes twice."""
 
 from __future__ import annotations
 
@@ -23,6 +24,7 @@ from tryout.campaign import clock, machine, words
 from tryout.schema import Strict
 
 NEWS = timedelta(minutes=10)  # what lasts longer is told
+_BLOCK = 4096  # what a file takes of the disk at least
 
 
 class Still(Strict):
@@ -65,7 +67,19 @@ def look(campaign: str) -> Kept:
 
 
 def _write(campaign: str, kept: Kept) -> None:
-    store.write_bytes_atomic(_path(campaign), kept.model_dump_json(indent=1).encode() + b"\n")
+    """With spaces behind it, for what comes later. Without a free byte nothing new gets on the
+    disk, but what a file has can be written over, so ``status`` can say what the runner waits for.
+    """
+    path, data = _path(campaign), kept.model_dump_json(indent=1).encode()
+    size = (len(data) // _BLOCK + 2) * _BLOCK
+    try:
+        store.write_bytes_atomic(path, data.ljust(size))
+    except OSError:
+        with open(path, "r+b", buffering=0) as file:
+            size = os.fstat(file.fileno()).st_size
+            if len(data) > size:
+                raise
+            file.write(data.ljust(size))
 
 
 def last_sign(campaign: str) -> datetime | None:
@@ -88,19 +102,26 @@ class Stills:
         self.campaign = campaign
         self._clean = clean  # of secrets
         self._page = page  # writes the page of a day anew
-        self._kept = look(campaign)
+        self._kept = Kept()
+        self._saved: bool | None = None  # None: the file is not ours yet
         # Since when nothing was done and nothing told, whatever the reasons were.
         self._idle: datetime | None = None
         self._day = day_of(clock.now())
 
     # --- A runner ---
 
+    def read(self) -> None:
+        """There is one runner, and it is this one, so the file is its own from now on. It may have
+        stood still already."""
+        mine, self._kept, self._saved = self._kept, look(self.campaign), True
+        self._kept.stills += mine.stills
+        self._kept.told += mine.told
+
     def start(self) -> None:
         """What the last runner stood still for is over. One that was cut off could not say so."""
         now = clock.now()
         sign = min(last_sign(self.campaign) or now, now)
-        last = self._last()
-        if last is not None and last.ended is None:
+        for last in [still for still in self._kept.stills if still.ended is None]:
             self._close(last, now if last.over else sign)
         if self._kept.running:
             self.add(words.GONE, sign, now)
@@ -160,10 +181,11 @@ class Stills:
     def tick(self) -> None:
         """Half a minute has passed. Tell it if it has lasted for long."""
         now, last = clock.now(), self._last()
+        if self._saved is False:
+            self._save()
         if last is None or last.ended is not None or (last.until and now >= last.until):
             return
-        with contextlib.suppress(OSError):  # a sign of life
-            os.utime(_path(self.campaign), (now.timestamp(), now.timestamp()))
+        self._sign()
         news = last.reason not in self._kept.told
         if news and self._idle is not None and now - self._idle > NEWS:
             last.since = min(last.since, self._idle)
@@ -220,7 +242,17 @@ class Stills:
             self._page(day)
 
     def _save(self) -> None:
+        if self._saved is None:
+            return
+        self._saved = False
         with contextlib.suppress(OSError):
             _write(self.campaign, self._kept)
+            self._saved = True
+        self._sign()
+
+    def _sign(self) -> None:
+        """Of life."""
+        if self._saved is not None:
             now = clock.now().timestamp()
-            os.utime(_path(self.campaign), (now, now))
+            with contextlib.suppress(OSError):
+                os.utime(_path(self.campaign), (now, now))

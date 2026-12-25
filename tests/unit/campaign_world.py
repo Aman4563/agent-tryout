@@ -3,17 +3,23 @@ hosted one. Nothing in it is real, and nothing here starts a container."""
 
 from __future__ import annotations
 
+import builtins
+import errno
 import hashlib
+import io
 import json
+import math
 import os
 import shutil
 import signal
+import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NoReturn
 
+import pytest
 import yaml
 
 from tests.e2e.scenarios import FIXTURES
@@ -208,6 +214,7 @@ class Clock:
         self.at = start
         self.slept: list[float] = []
         self.lid_closed = timedelta()
+        self.meanwhile: Callable[[], object] = lambda: None  # done whenever something happens
         self._later: list[tuple[datetime, Callable[[], None]]] = []
 
     def now(self) -> datetime:
@@ -225,6 +232,8 @@ class Clock:
         self.at += timedelta(**time)
         while self._later and self._later[0][0] <= self.at:
             self._later.pop(0)[1]()
+            self.meanwhile()
+        self.meanwhile()
 
     def close_lid(self, **time: float) -> None:
         """The computer sleeps for this long."""
@@ -258,6 +267,7 @@ class Scene:
         self.service: Callable[[], Left | None] = lambda: None  # what it does to every run now
         self.grades: dict[str, Callable[[RunRecord], Grading]] = {}
         self.plans: list[Plan] = []
+        self.sandboxed = False  # whether a sandbox is at work at this moment
         self.graded: list[str] = []
         self.said: list[str] = []
         self.notices: list[str] = []
@@ -291,6 +301,9 @@ class Scene:
         patch(machine, "docker_answers", lambda: self.docker)
         patch(machine, "network_answers", lambda: self.network)
         patch(machine, "disk_free_gb", lambda: self.disk)
+        patch(machine, "disk_watched", nullcontext)
+        patch(machine, "_last_full", -math.inf)
+        self.time.meanwhile = lambda: machine.disk_is_full()
         patch(machine, "notify", self._notify)
         patch(machine, "kept_awake", nullcontext)
         # A quarter of the time that these tests take. No power fails here.
@@ -307,9 +320,16 @@ class Scene:
         self.heard.append(self.time.now())
 
     def _run_once(self, plan: Plan, use: allowance.Use) -> Path:
-        self.plans.append(plan)
         staging = config.STAGING / plan.run_id
         staging.mkdir(parents=True)
+        self.plans.append(plan)
+        self.sandboxed = True
+        try:
+            return self._sandbox(plan, use, staging)
+        finally:
+            self.sandboxed = False
+
+    def _sandbox(self, plan: Plan, use: allowance.Use, staging: Path) -> Path:
         if self.containers:
             docker.volume_create(f"ws-{plan.run_id}", labels={"tryout.run": plan.run_id})
         use.unknown()
@@ -320,6 +340,11 @@ class Scene:
         except SpikeError:
             shutil.rmtree(staging)
             raise
+        except OSError as error:
+            if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+                raise
+            shutil.rmtree(staging)
+            raise SpikeError("no room") from error
         if self.containers:
             assert docker.rm_by_label(plan.run_id) == []
             leftovers.forget(plan.run_id)
@@ -355,13 +380,84 @@ class Scene:
         return found[0]
 
 
+class FullDisk:
+    """The disk of a scene as a real one that has not a byte left, whenever ``scene.disk`` is 0. No
+    file, folder or name is added then, and a queue opens only if somebody has it open already. What
+    a file holds can still be written over, and removed. So it was on a disk of 60 MB with APFS.
+
+    ``writes`` names all that was added, in the order in which it came, and whether a sandbox did
+    it. ``fills`` is asked before each of them whether the disk is full from this one on. It is so
+    once, for an hour."""
+
+    def __init__(self, scene: Scene, patch: Callable[[Any, str, Any], None] = setattr) -> None:
+        self.scene = scene
+        self.writes: list[str] = []
+        self.refused: list[str] = []  # all that it had no room for
+        self.fills: Callable[[str], bool] | None = None
+
+        for name in ("mkdir", "rename", "replace"):
+            patch(os, name, self._adds(name, getattr(os, name)))
+        opened, file, queue, writing = os.open, builtins.open, db.init_db, db._writing
+
+        def os_open(path: Any, flags: int, *args: Any, **more: Any) -> int:
+            if flags & os.O_CREAT and not os.path.exists(path):
+                self._add("open", path)
+            return opened(path, flags, *args, **more)
+
+        def open_(path: Any, mode: str = "r", *args: Any, **more: Any) -> Any:
+            # An empty file that stays empty is only a lock.
+            empty = "w" in mode and os.path.isfile(path) and not os.path.getsize(path)
+            if set(mode) & set("wax") and not empty:
+                self._add("open", path)
+            return file(path, mode, *args, **more)
+
+        def init_db(path: Path) -> sqlite3.Connection:
+            if not Path(f"{path}-shm").exists():
+                self._add("queue", path, sqlite3.OperationalError("unable to open database file"))
+            return queue(path)
+
+        @contextmanager
+        def transaction(conn: sqlite3.Connection) -> Iterator[None]:
+            with writing(conn):
+                yield
+                full = sqlite3.OperationalError("database or disk is full")
+                try:
+                    self._add("transaction", "", full)
+                except sqlite3.Error:
+                    conn.execute("ROLLBACK")  # SQLite does so by itself
+                    raise
+
+        patch(os, "open", os_open)
+        patch(builtins, "open", open_)
+        patch(io, "open", open_)
+        patch(db, "init_db", init_db)
+        patch(db, "_writing", transaction)
+
+    def _adds(self, name: str, real: Callable[..., None]) -> Callable[..., None]:
+        def call(path: Any, *args: Any, **more: Any) -> None:
+            if not (name == "mkdir" and os.path.exists(path)):
+                self._add(name, args[0] if args and name != "mkdir" else path)
+            real(path, *args, **more)
+
+        return call
+
+    def _add(self, how: str, what: Any, error: Exception | None = None) -> None:
+        if self.fills is not None and self.fills(f"{how} {what}"):
+            self.scene.disk, self.fills = 0.0, None
+            self.scene.time.later(lambda: setattr(self.scene, "disk", 90.0), hours=1)
+        if self.scene.disk == 0:
+            self.refused.append(f"{how} {what}")
+            raise error or OSError(errno.ENOSPC, os.strerror(errno.ENOSPC), str(what))
+        self.writes.append(f"{'sandbox' if self.scene.sandboxed else 'runner'}: {how} {what}")
+
+
 @contextmanager
 def with_an_end(seconds: float = 120) -> Iterator[None]:
     """A runner with a fault in it could go on for ever, and write its log until the disk is full.
     Played time doesn't stop it, as it may do so without a pause."""
 
     def over(*_: object) -> NoReturn:
-        raise AssertionError(f"the campaign did not end within {seconds:g} seconds")
+        pytest.fail(f"the campaign did not end within {seconds:g} seconds")  # no Exception
 
     before = signal.signal(signal.SIGALRM, over)
     signal.setitimer(signal.ITIMER_REAL, seconds)

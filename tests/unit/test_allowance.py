@@ -6,6 +6,7 @@ import errno
 import json
 import os
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -242,3 +243,44 @@ def test_the_day_is_the_one_in_which_the_ledger_is_held(monkeypatch: pytest.Monk
     monkeypatch.setattr(allowance.fcntl, "flock", lock)
     book("second", SMALL)
     assert left(NEXT) == pytest.approx(10_000 - 2 * 4_998.6)
+
+
+def test_a_run_is_settled_for_the_day_of_its_end_however_late_that_is_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a full disk that may be days later, and none of them has to pay for it."""
+    clock = [NOON]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz: object = None) -> datetime:
+            return clock[0]
+
+    def later(settles: Callable[[], None]) -> None:
+        clock[0] = AFTER
+        settles()
+
+    monkeypatch.setattr(allowance, "datetime", Clock)
+    with allowance.booked("a", SMALL, later) as use:
+        use.tokens = 100_000, 0
+    assert left(NOON) == pytest.approx(10_000 - 550)
+    assert left(NEXT) == left(AFTER) == 10_000
+
+
+def test_ctrl_c_settles_a_run_at_once_or_not_at_all(monkeypatch: pytest.MonkeyPatch) -> None:
+    def waits(settles: Callable[[], None]) -> None:
+        raise AssertionError("nobody waits for a disk any more")
+
+    with pytest.raises(KeyboardInterrupt), allowance.booked("a", SMALL, waits) as use:
+        use.tokens = 100_000, 0
+        raise KeyboardInterrupt
+    assert left() == pytest.approx(10_000 - 550)
+
+    def full(*args: object) -> None:
+        raise OSError(errno.ENOSPC, "no room")
+
+    with pytest.raises(KeyboardInterrupt), allowance.booked("b", SMALL, waits) as use:
+        use.tokens = 100_000, 0
+        monkeypatch.setattr(allowance.store, "write_bytes_atomic", full)
+        raise KeyboardInterrupt
+    assert left() == pytest.approx(10_000 - 550 - 4_998.6), "it stays booked with all it may use"

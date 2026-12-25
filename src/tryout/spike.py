@@ -461,7 +461,8 @@ def _read_back(box: AgentSandbox, rel: str) -> bytes | None:
         return None
 
 
-def _empty(folder: Path) -> None:
+def empty(folder: Path) -> None:
+    """Delete all that is in it. A link is removed and never followed."""
     for entry in list(folder.iterdir()):
         if entry.is_dir() and not entry.is_symlink():
             shutil.rmtree(entry)
@@ -490,7 +491,7 @@ def _collect_session(container: str, paths: Sequence[str], session: Path) -> str
     except Exception:
         # Defence in depth: any other failure on the agent-made tree keeps meta.json only too.
         code = "unexpected_error"
-    _empty(session)
+    empty(session)
     return code
 
 
@@ -652,7 +653,7 @@ def _finish(
         except Exception as exc:
             reasons, meta_only = [_failure_reason(exc)], True
     if meta_only:
-        _empty(staging)
+        empty(staging)
     earlier = meta.get("void_reason")
     void = "; ".join([str(earlier)] * bool(earlier) + reasons) or None
     _write_meta(staging, {**_trusted_values(meta, known), "void_reason": void})
@@ -1068,7 +1069,7 @@ def _remove(box: AgentSandbox, *, ended: bool) -> None:
 def _record_interrupted(staging: Path, meta: dict[str, object], known: list[bytes]) -> None:
     """Ctrl-C while a run is collected: nothing in ``staging`` is known to be redacted, so only
     meta.json is kept, void."""
-    _empty(staging)
+    empty(staging)
     reason = f"interrupted: collecting the run was interrupted before it finished; {META_ONLY}"
     _write_meta(staging, {**_trusted_values(meta, known), "void_reason": reason})
 
@@ -1226,6 +1227,7 @@ def run_once(plan: Plan, use: allowance.Use) -> Path:
             "oom": result.oom,
             "capped": result.capped,
             "unwritten": result.unwritten,
+            "disk_full": result.disk_full,
             "proxy_log_capped": None,  # both known once collected
             "exports_skipped": None,
             "model": cfg.model,

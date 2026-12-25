@@ -74,3 +74,16 @@ def test_a_look_at_the_lock_does_not_turn_a_runner_away(
         began = time.monotonic()
         with alone("a-campaign"):
             assert time.monotonic() - began >= 0.2
+
+
+def test_the_holder_is_written_over_in_its_place(cache: Path) -> None:
+    """On a disk without a free byte nothing else gets into the file."""
+    names = ("a-campaign-with-quite-a-long-name", "short", "another")
+    with alone(names[0]):
+        size, there = (cache / "runner.lock").stat().st_size, (cache / "runner.lock").stat().st_ino
+    for name in names:
+        with alone(name):
+            now = holder()
+            assert now is not None and (now.campaign, now.pid) == (name, os.getpid())
+        after = (cache / "runner.lock").stat()
+        assert (after.st_size, after.st_ino) == (size, there)

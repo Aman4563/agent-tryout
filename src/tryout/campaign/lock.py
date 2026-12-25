@@ -1,7 +1,8 @@
 """One runner at a time on this computer: all campaigns share its Docker and its allowance.
 
 The runner holds a lock on a file, which the system gives up when it dies, however that is. What
-the file says is only who holds it."""
+the file says is only who holds it. It is written over in its place and always as long, since that
+works on a full disk too."""
 
 from __future__ import annotations
 
@@ -16,10 +17,12 @@ from pathlib import Path
 
 from tryout import config
 from tryout.campaign import clock
+from tryout.campaign.machine import WithRoom, at_once
 from tryout.campaign.setup import Refused
 from tryout.schema import Strict
 
 _PATIENCE_S = 2.0  # somebody may only be looking who holds it
+_SIZE = 4096
 
 
 class Holder(Strict):
@@ -33,20 +36,27 @@ def _path() -> Path:
 
 
 @contextmanager
-def alone(campaign: str) -> Iterator[None]:
-    """Be the one runner for the block, or Refused."""
-    path = _path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a+", encoding="utf-8") as file:
+def alone(campaign: str, with_room: WithRoom = at_once) -> Iterator[None]:
+    """Be the one runner for the block, or Refused. The file comes before all else, so on a full
+    disk ``with_room`` waits until it can be made."""
+    file = with_room(_open)
+    try:
         give_up = time.monotonic() + _PATIENCE_S
-        while not _taken(file.fileno(), fcntl.LOCK_EX):
+        while not _taken(file, fcntl.LOCK_EX):
             if time.monotonic() > give_up:
                 raise Refused(_busy(holder()))
             time.sleep(0.1)
-        file.truncate(0)
-        file.write(Holder(pid=os.getpid(), campaign=campaign, since=clock.now()).model_dump_json())
-        file.flush()
+        me = Holder(pid=os.getpid(), campaign=campaign, since=clock.now())
+        with_room(lambda: os.pwrite(file, me.model_dump_json().encode().ljust(_SIZE), 0))
         yield
+    finally:
+        os.close(file)
+
+
+def _open() -> int:
+    path = _path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
 
 
 def _taken(opened: int, how: int) -> bool:

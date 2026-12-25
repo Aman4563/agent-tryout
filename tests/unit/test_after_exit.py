@@ -899,13 +899,13 @@ def test_a_volume_that_cannot_be_removed_yet_changes_nothing(
 def test_an_output_that_could_not_be_saved_is_told(
     engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _stopped(monkeypatch, unwritten=True)
+    _stopped(monkeypatch, unwritten=True, disk_full=True)
     folder, meta = _run()
     assert meta["void_reason"] == (
         "output_not_saved: the agent's output could not be written to this computer's disk, so "
         "the agent was stopped"
     )
-    assert meta["unwritten"] is True and meta["capped"] is None
+    assert meta["unwritten"] is meta["disk_full"] is True and meta["capped"] is None
     assert RawArtifacts.of(folder).stopped, "its log may end in the middle of a line"
 
 

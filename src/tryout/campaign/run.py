@@ -3,6 +3,10 @@
 The folder is put together in staging, where ``run_once`` has cleared what the agent left of
 secrets. It moves to its place in one step, once it says how the run ended. So a run without a
 folder in ``runs/`` does not exist, and one that has a folder is whole.
+
+What ``run_once`` returns is not lost to a full disk: each step after it waits for room and is done
+again, in its place. Before that nothing waits. The containers of a run hold the key, and it may be
+their own files that fill the disk. Such a run is void, and costs its job nothing.
 """
 
 from __future__ import annotations
@@ -17,8 +21,9 @@ from typing import Any
 
 from tryout import config, store
 from tryout.agents.base import RawArtifacts, prompt_text
-from tryout.campaign import clock, ending, words
+from tryout.campaign import clock, ending, machine, words
 from tryout.campaign.journal import Journal
+from tryout.campaign.machine import WithRoom, at_once
 from tryout.campaign.setup import Agent, Keys, Refused, Setup, Task
 from tryout.queue.db import Job
 from tryout.queue.governor import SECRET_TEXT
@@ -27,7 +32,7 @@ from tryout.sandbox.container import RelaySetup
 from tryout.sandbox.workspace import populate
 from tryout.schema import Manifest, RunRecord, Usage, log_cut
 from tryout.secrets.redact import Redactor, scrub_tree
-from tryout.spike import DIFF, KeyLeftError, Plan, SpikeError, run_once
+from tryout.spike import DIFF, KeyLeftError, Plan, SpikeError, empty, run_once
 
 _SECRET_LEFT = "secret_left: "  # noqa: S105 (a reason, not a secret)
 _FIRST, _AGAIN = f"{SECRET_TEXT}: ", f"{SECRET_TEXT}_again: "  # the second one counts
@@ -39,9 +44,17 @@ def held_a_key(run: RunRecord) -> bool:
     return (run.harness_reason or "").startswith(_SECRET_LEFT)
 
 
-def make(job: Job, setup: Setup, keys: Keys, made_with: Manifest, journal: Journal) -> RunRecord:
+def make(
+    job: Job,
+    setup: Setup,
+    keys: Keys,
+    made_with: Manifest,
+    journal: Journal,
+    with_room: WithRoom = at_once,
+) -> RunRecord:
     """Run the agent once for ``job`` and keep what it left, with ``run.json``. Raises ``NoRoom``,
-    before anything is started, if the run does not fit in the day's allowance."""
+    before anything is started, if the run does not fit in the day's allowance. ``with_room`` waits
+    for as long as the disk is full."""
     run_id = str(job.run_id)
     folder = store.run_dir(job.campaign, run_id)
     if folder.exists():
@@ -69,25 +82,38 @@ def make(job: Job, setup: Setup, keys: Keys, made_with: Manifest, journal: Journ
     }
     staging = config.STAGING / run_id
     with leftovers.held(run_id):
-        journal.step("agent starts", of=job)
+        began = clock.awake()
         try:
             plan = _plan(run_id, task, agent, setup, keys, facts["image_digest"])
-            with _booked(plan) as use:
-                run_once(plan, use)
+            with _booked(plan, with_room) as use:
+                journal.step("agent starts", of=job)
+                try:
+                    run_once(plan, use)
+                finally:  # as it is now, and not after a wait for room
+                    facts["ended_at"] = clock.now()
+                    lost = ending.lost_to(machine.disk_was_full(began))
         except SpikeError as error:
             journal.step("not made", str(error), job)
-            staging.mkdir(parents=True)
+            # A sleep of the computer or a full disk can be behind all of them but a key that was
+            # left.
+            if isinstance(error, KeyLeftError):
+                lost = None
+            elif machine.for_want_of_room(error):
+                lost = ending.NO_ROOM
             what = "not_run: the run could not be made, for a reason of ours"
-            # A sleep of the computer can be behind all of them but a key that was left.
-            slept = None if isinstance(error, KeyLeftError) else ending.asleep()
-            facts |= _ours(facts, slept or what)
+            facts |= _ours(facts, lost or what)
+            with_room(lambda: staging.mkdir(parents=True, exist_ok=True))
         else:
-            facts |= _told(staging, job, agent, setup, facts, keys, journal)
+            facts |= _told(staging, job, agent, setup, facts, keys, journal, lost, with_room)
         record = RunRecord.model_validate(facts)
-        store.write_json_atomic(staging / "run.json", record)
-        os.sync()  # what the folder holds is on the disk before the folder is in its place
-        folder.parent.mkdir(parents=True, exist_ok=True)
-        os.rename(staging, folder)
+
+        def keep() -> None:
+            store.write_json_atomic(staging / "run.json", record)
+            os.sync()  # what the folder holds is on the disk before the folder is in its place
+            folder.parent.mkdir(parents=True, exist_ok=True)
+            os.rename(staging, folder)
+
+        with_room(keep)
     journal.step("kept", f"{record.exit}: {record.harness_reason or record.given_back or ''}", job)
     return record
 
@@ -118,12 +144,12 @@ def _plan(run_id: str, task: Task, agent: Agent, setup: Setup, keys: Keys, image
 
 
 @contextmanager
-def _booked(plan: Plan) -> Iterator[allowance.Use]:
+def _booked(plan: Plan, with_room: WithRoom) -> Iterator[allowance.Use]:
     if plan.relay is None:
         yield allowance.Use()  # it uses nothing of the allowance
         return
     try:
-        with allowance.booked(plan.run_id, plan.relay.limits) as use:
+        with allowance.booked(plan.run_id, plan.relay.limits, with_room) as use:
             yield use
     except allowance.NoRoom:
         leftovers.forget(plan.run_id)  # nothing was started
@@ -132,11 +158,9 @@ def _booked(plan: Plan) -> Iterator[allowance.Use]:
 
 def _ours(facts: dict[str, Any], reason: str) -> dict[str, Any]:
     """What is known of a run that a fault of ours ended, or its reading."""
-    ended = clock.now()
     return {
         "model_id_reported": None,
-        "ended_at": ended,
-        "wall_s": (ended - facts["started_at"]).total_seconds(),
+        "wall_s": (facts["ended_at"] - facts["started_at"]).total_seconds(),
         "exit": "harness_error",
         "exit_code": None,
         "harness_reason": reason,
@@ -170,33 +194,45 @@ def _told(
     facts: dict[str, Any],
     keys: Keys,
     journal: Journal,
+    lost: str | None,
+    with_room: WithRoom,
 ) -> dict[str, Any]:
     """What the run's own files say about it. The events that we read in them become a file too,
-    made of what is cleared of secrets already: cutting a text could cut a secret in half."""
+    made of what is cleared of secrets already: cutting a text could cut a secret in half.
+    ``lost`` as for ``ending.read``."""
     new = staging / _NEW
-    new.mkdir()
+
+    def read() -> tuple[dict[str, Any], bool]:
+        shutil.rmtree(new, ignore_errors=True)  # of a try that had no room
+        new.mkdir()
+        return _read(staging, new, job, agent, setup, lost), _clear(new, keys.known())
+
+    def move() -> None:
+        for path in new.iterdir():
+            os.replace(path, staging / path.name)
+        new.rmdir()
+
     try:
-        found = _read(staging, new, job, agent, setup)
-        clear = _clear(new, keys.known())
+        found, clear = with_room(read)
     except Exception as error:
         # Not the agent's fault, so the run is made again, and what there is stays for a person.
         journal.step("not read", repr(error), job)
-        shutil.rmtree(new)
+        if new.exists():
+            shutil.rmtree(new)
         what = f"not_read: {type(error).__name__} while the run was read"
-        return _ours(facts, ending.asleep() or what)
+        return _ours(facts, lost or what)
     if not clear:
         journal.step("a key was left", "everything but run.json is deleted", job)
-        shutil.rmtree(staging)
-        staging.mkdir()
+        with_room(lambda: empty(staging))
         what = "the output held a key in a form that only reading it showed, and is deleted"
         return _ours(facts, _SECRET_LEFT + what)
-    for path in new.iterdir():
-        os.replace(path, staging / path.name)
-    new.rmdir()
-    return {**found, "ended_at": clock.now()}
+    with_room(move)
+    return found
 
 
-def _read(staging: Path, new: Path, job: Job, agent: Agent, setup: Setup) -> dict[str, Any]:
+def _read(
+    staging: Path, new: Path, job: Job, agent: Agent, setup: Setup, lost: str | None
+) -> dict[str, Any]:
     raw = RawArtifacts.of(staging)
     meta = json.loads((staging / "meta.json").read_text(encoding="utf-8"))
     whole = raw.native.is_file()
@@ -210,7 +246,7 @@ def _read(staging: Path, new: Path, job: Job, agent: Agent, setup: Setup) -> dic
         usage = usage.model_copy(update={"model_ids": named})
     ended = ending.read(
         staging, agent.adapter, agent.cfg, events,
-        pin=setup.campaign.model_pins.get(job.config_id), retried=_given_back(job),
+        pin=setup.campaign.model_pins.get(job.config_id), retried=_given_back(job), lost=lost,
     )  # fmt: skip
     if ending.filled_the_disk(meta["void_reason"]) and ending.answered(staging) is not False:
         # That is its own doing, whatever else went wrong: a full disk breaks everything.

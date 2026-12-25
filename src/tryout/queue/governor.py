@@ -22,6 +22,7 @@ from tryout.schema import RunRecord, Strict
 NO_ANSWER = "no_answer"  # the model answered nothing: its service was down
 REFUSED = "service_refused"  # nor anything else, and its service called the request a wrong one
 ASLEEP = "asleep"  # the computer slept for too long
+DISK_FULL = "disk_full"  # the computer's disk had no room, which no run gets through
 SECRET_TEXT = "secret_text"  # noqa: S105 (a code: the change has something like a secret in it)
 
 
@@ -101,7 +102,9 @@ class Governor:
         self._lanes = dict(lanes)
         self._limits = limits or Limits()
         self._clock = clock
-        self._errors: dict[str, int] = {}  # harness errors in a row, by lane
+        # The runs of a lane that ended by harness errors in a row. By their names, as a run is
+        # decided on once more if the queue could not be written.
+        self._errors: dict[str, set[str]] = {}
 
     def decide(
         self,
@@ -128,9 +131,9 @@ class Governor:
         # Not one of the faults in a row, and not the end of them either.
         if code == NO_ANSWER:
             return [PauseLane(self._after_silence(run, unanswered)), Retry(count_attempt=False)]
-        if code in (ASLEEP, SECRET_TEXT):
+        if code in (ASLEEP, DISK_FULL, SECRET_TEXT):
             return [Retry(count_attempt=False)]
-        errors = self._errors.pop(lane, 0)
+        errors = self._errors.pop(lane, set())
         # Time does not cure a request that is wrong.
         if code == REFUSED:
             return [HaltLane(words), Retry(count_attempt=False)]
@@ -150,15 +153,15 @@ class Governor:
             return [PauseLane(until), Retry(count_attempt=False)]
         # Only our own faults end so, never a limit of the agent's: free, within ``max_runs``.
         if run.exit == "harness_error":
-            errors += 1
+            errors.add(run.run_id)
+            self._errors[lane] = errors
             # An agent may have found out how to break it, and each fault is a free run.
             if relay_faults > self._limits.max_relay_faults:
                 stop = HaltLane(f"the relay failed {relay_faults} times in the same job")
                 return [Retry(count_attempt=False), stop]
-            if errors >= self._limits.max_harness_errors:
-                stop = HaltLane(f"{errors} harness errors in a row")
+            if len(errors) >= self._limits.max_harness_errors:
+                stop = HaltLane(f"{len(errors)} harness errors in a row")
                 return [Retry(count_attempt=False), stop]
-            self._errors[lane] = errors
             pause = PauseLane(run.ended_at + timedelta(minutes=self._limits.fault_pause_minutes))
             return [pause, Retry(count_attempt=False)]
         # A crash is the agent's result.

@@ -20,7 +20,7 @@ from tryout.campaign import clock, ending, machine, manifest, notes, words
 from tryout.campaign.grading import Trouble, grade_kept
 from tryout.campaign.journal import Journal
 from tryout.campaign.lock import alone
-from tryout.campaign.patience import LONG_S, PASSING, GaveUp, Patience
+from tryout.campaign.patience import PASSING, GaveUp, Patience
 from tryout.campaign.run import held_a_key, make
 from tryout.campaign.setup import Keys, Refused, Setup, check_scanner, load
 from tryout.campaign.setup import keys as read_keys
@@ -95,9 +95,10 @@ def _runner(
     check_scanner()
     name = setup.campaign.id
     journal = Journal(name, say, setup.lanes, keys.known())
-    with alone(name):
-        stills = Stills(name, journal.clean, lambda day: notes.write(name, day))
-        patience = Patience(name, journal, stills)
+    stills = Stills(name, journal.clean, lambda day: notes.write(name, day))
+    patience = Patience(name, journal, stills, load_limits().disk_floor_gb)
+    with alone(name, patience.with_room):
+        stills.read()
         with nullcontext() if only_queue else _at_work(name, stills):
             try:
                 conn, made_with, added = patience.through(lambda: _open(setup, patience, amend))
@@ -114,7 +115,7 @@ def _at_work(campaign: str, stills: Stills) -> Iterator[None]:
     shows it on the screen, unless the owner has just stopped it. Until then the Mac is kept awake.
     Whoever is refused before this reads why where the command was given."""
     stills.start()
-    with machine.kept_awake():
+    with machine.kept_awake(), machine.disk_watched():
         try:
             yield
         except KeyboardInterrupt as stop:
@@ -325,7 +326,9 @@ class Runner:
                 self._wait(lane, start)
             elif not self._computer_is_ready(lane):
                 return "time"
-            elif not self._has_room():
+            elif not self.patience.for_room(self._too_late):
+                if self._too_late():
+                    return "time"
                 self._halt_all(words.DISK)
             else:
                 self._next(lane)
@@ -345,11 +348,12 @@ class Runner:
         job = db.claim_next(self.conn, lane.lane, now)
         if job is None:
             held = {held.lane: held.state for held in db.lane_status(self.conn)}
-            # A pause that was over goes on if the clock was put back a little.
-            if held[lane.lane] == "open":
+            # A pause that was over goes on if the clock was put back a little. And on a full disk
+            # Docker removes nothing, which passes.
+            if held[lane.lane] == "open" and not machine.disk_is_full():
                 db.halt_lane(self.conn, lane.lane, words.LEFTOVERS)
             return
-        if not _never_booked(str(job.run_id)):
+        if not self.patience.with_room(lambda: _never_booked(str(job.run_id))):
             self.say(f"{job.run_id} had begun once before, and its folder is gone.")
             self._finish(job, "retry", "lost", count_attempt=False)
             return
@@ -367,18 +371,22 @@ class Runner:
 
     def _run(self, job: Job) -> None:
         """From a job that is taken to one that is settled."""
+        with_room = self.patience.with_room
         try:
-            run = make(job, self.setup, self.keys, self.made_with, self.journal)
+            run = make(job, self.setup, self.keys, self.made_with, self.journal, with_room)
         except allowance.NoRoom as full:  # somebody else was faster
             db.pause_lane(self.conn, job.lane, full.reset_at + MARGIN, words.ALLOWANCE)
             self._finish(job, "retry", words.ALLOWANCE, count_attempt=False)
             return
         except PASSING:
             # It is tried again and again, which is not to cost the job one run after the other.
-            if _never_booked(str(job.run_id)):
-                db.unclaim(self.conn, job)
+            if with_room(lambda: _never_booked(str(job.run_id))):
+                with_room(lambda: db.unclaim(self.conn, job))
             raise
-        self.stills.progress()
+        if ending.found_no_room(run):
+            self.patience.lost_a_run(run.started_at)
+        else:
+            self.stills.progress()
         took = words.how_long(run.ended_at - run.started_at)
         why = f": {words.plain(run.harness_reason)}" if run.harness_reason else ""
         self.say(f"After {took}, {words.ended(run)}{why}.")
@@ -411,14 +419,6 @@ class Runner:
             return False
         # A scripted agent needs no network.
         return not self._cost(lane.lane) or self.patience.for_network(self._too_late)
-
-    def _has_room(self) -> bool:
-        """Whether enough of the disk is free. It may be freed again, for ten minutes."""
-        floor, began = self.limits.disk_floor_gb, clock.awake()
-        return self.patience.for_(
-            lambda: machine.disk_free_gb() >= floor, words.little_room(floor), words.MAKE_ROOM,
-            lambda: clock.awake() - began >= LONG_S,
-        )  # fmt: skip
 
     # --- From a kept run to a settled job ---
 
@@ -466,11 +466,12 @@ class Runner:
             match action:
                 case PauseLane(until):
                     wait = self._why_no_more(run, until)
-                    if wait in (words.SILENCE, words.SERVICE) and _is_news(silence):
-                        machine.notify(words.silent(silence, until))
                     # Only the end of the provider's day is told by its clock.
                     margin = MARGIN if wait == words.ALLOWANCE else timedelta()
                     db.pause_lane(self.conn, job.lane, until + margin, wait)
+                    # Not before it: this is done again for as long as the queue can't be written.
+                    if wait in (words.SILENCE, words.SERVICE) and _is_news(silence):
+                        machine.notify(words.silent(silence, until))
                 case HaltLane(reason):
                     db.halt_lane(self.conn, job.lane, reason)
                 case HaltAll(reason):

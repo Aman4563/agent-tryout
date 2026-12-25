@@ -1,15 +1,16 @@
 """How a campaign stands, for a person who looks in on it. It only reads, so it can be asked while
-a runner is at work."""
+a runner is at work, and on a full disk."""
 
 from __future__ import annotations
 
 import math
+import sqlite3
 from contextlib import closing
 from datetime import timedelta
 from statistics import median
 
 from tryout import config, store
-from tryout.campaign import clock, ending, stills, words
+from tryout.campaign import clock, ending, machine, stills, words
 from tryout.campaign.lock import holder
 from tryout.campaign.setup import Setup, load
 from tryout.campaign.stills import Kept, Still
@@ -27,9 +28,13 @@ def status(campaign_id: str) -> str:
     lanes: list[LaneStatus] = []
     at_work: list[Job] = []
     missing: list[str] = []
+    full, unread = machine.disk_is_full(), ""
     if path.is_file():
-        with closing(db.init_db(path)) as conn:
-            lanes, at_work, missing = db.lane_status(conn), db.running(conn), db.missing(conn)
+        try:
+            with closing(db.init_db(path)) as conn:
+                lanes, at_work, missing = db.lane_status(conn), db.running(conn), db.missing(conn)
+        except sqlite3.OperationalError as error:  # on a full disk it opens only beside a runner
+            unread = words.failure(error)
     who = holder()
     mine = who is not None and who.campaign == campaign_id
     kept = stills.look(campaign_id)
@@ -40,7 +45,9 @@ def status(campaign_id: str) -> str:
 
     done, total = sum(lane.done for lane in lanes), sum(lane.total for lane in lanes)
     lines = [f"Campaign {campaign_id}: {done} of {total} jobs have their result."]
-    if not lanes:
+    if unread:
+        lines = [f"Campaign {campaign_id}: how far it is can't be read now, as {unread}."]
+    elif not lanes:
         lines = [f"Campaign {campaign_id} has not begun."]
     if missing:
         lines.append(words.missing(missing, campaign_id))
@@ -53,14 +60,16 @@ def status(campaign_id: str) -> str:
     elif open_ or not lanes:
         lines.append(f"No runner is at work.{_last_runner(campaign_id, kept, still)}")
         if any(lane.state != "halted" for lane in lanes) or not lanes:
-            how = "Go on" if lanes else "Start it"
+            how = "Go on" if lanes or unread else "Start it"
             lines[-1] += f" {how} with `uv run tryout run {campaign_id}`."
         lines += [f"{job.run_id} was cut off, and is looked at first." for job in at_work]
     if lanes:
         lines += ["", *_table(setup, lanes, mine, waits), ""]
+    floor = load_limits().disk_floor_gb
     if waits and still is not None:
         lines.append(words.stands_still(still.reason, still.todo, still.since))
-    floor = load_limits().disk_floor_gb
+    if full and not (waits and still is not None and still.reason == words.FULL):
+        lines.append(words.is_full(floor, mine))
     for lane in open_:
         if lane.state == "halted":
             why = words.stopped(lane.reason or "", campaign_id, floor)
@@ -80,8 +89,8 @@ def _last_runner(campaign_id: str, kept: Kept, still: Still | None) -> str:
     if not kept.running or sign is None:
         return ""
     return (
-        " The last one was cut off, as by a crash, a power cut or a full disk. Its last sign is "
-        f"from {words.when(sign)}."
+        " The last one was cut off, as by a crash or a power cut. Its last sign is from "
+        f"{words.when(sign)}."
     )
 
 

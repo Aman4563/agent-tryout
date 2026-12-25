@@ -7,6 +7,9 @@ only whether the agent ended well, and without a relay which model it names. In 
    says nothing about the agent and is made again.
    So is a run that a sleep of the computer spoiled: its reason begins with ``asleep``. The agent's
    time stands still in a sleep, so a run that got through one counts, also if its time was up.
+   And so is one that a full disk spoiled, ``disk_full``. Commands may fail then that would not
+   have, so there only an agent that ended by itself is taken at its word, and one that went over
+   a limit on what it leaves.
 2. The provider refused to go on: ``rate_limited`` or ``auth_failed``. The same.
 3. The model answered nothing. No agent was at work then, however the run ended, so it is never a
    result and is made again as often as it takes. It is a ``harness_error`` too, whose reason
@@ -41,7 +44,7 @@ from tryout.agents.base import AgentAdapter, ExitClass, RawArtifacts
 from tryout.campaign import clock, words
 from tryout.grade.apply import HarnessVoid
 from tryout.grade.gates import check_egress, shown
-from tryout.queue.governor import ASLEEP, NO_ANSWER, REFUSED
+from tryout.queue.governor import ASLEEP, DISK_FULL, NO_ANSWER, REFUSED
 from tryout.sandbox.egress import ProxyEntry, read_proxy_log
 from tryout.sandbox.relay import TEMPLATE_TOKENS, RelayEntry, RelayLog, read_relay_log
 from tryout.schema import AgentConfig, Event, RunExit, RunRecord, TokenLimits, log_complete
@@ -56,6 +59,7 @@ _A_NAP = timedelta(minutes=1)  # too short to spoil a run, or no sleep at all
 # The relay of a run is stopped as soon as its agent has ended, and the agent's time stands still in
 # a sleep. So a relay whose own time was up tells of one, seen or not.
 _RELAY_ASLEEP = f"{ASLEEP}: the relay reached the end of its time, as after a sleep of the computer"
+NO_ROOM = f"{DISK_FULL}: this computer's disk was full during the run"
 
 
 @dataclass(frozen=True)
@@ -200,17 +204,21 @@ def read(
     *,
     pin: str | None,
     retried: bool,
+    lost: str | None = None,
 ) -> Ending:
     """How the run in ``folder`` ended. ``pin``: the model that has to have answered.
-    ``retried``: the sample was given back before, which is done once."""
+    ``retried``: the sample was given back before, which is done once. ``lost``: what may have
+    spoiled it, as ``lost_to`` said when it ended."""
     meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
+    if meta.get("disk_full"):  # the disk itself may show nothing of that, as with a quota
+        lost = NO_ROOM
+    full = lost == NO_ROOM
     reasons = void_reasons(meta["void_reason"])
     raw = RawArtifacts.of(folder)
     log = _relay_log(raw)
     # Only the facts are kept of some runs. Then nothing but those can tell.
     seen = adapter.classify_exit(raw, meta["exit"]) if raw.native.is_file() else None
-    slept = asleep()
-    spoiled = Ending("harness_error", fault=slept) if slept else None
+    spoiled = Ending("harness_error", fault=lost) if lost else None
 
     if any(_known(reason) == "relay_ended" for reason in reasons):
         return spoiled or Ending("harness_error", fault=_RELAY_ASLEEP)
@@ -228,11 +236,13 @@ def read(
         return Ending("harness_error", fault=fault)
     # After all that ended a run without the agent's doing. ``run`` says how often it is void.
     if secret := next((reason for reason in reasons if is_secret_text(reason)), None):
-        return Ending("harness_error", fault=secret)
+        return Ending("harness_error", fault=NO_ROOM if full else secret)
     # Before the time limit, which the run's record tells anyway: of a change that is over a limit
     # there may be nothing to grade.
     if any(_what(reason) == "limit" for reason in reasons):
         return Ending("over_limit")
+    if full and (meta["timed_out"] or meta["oom"] or seen is None or seen.kind != "ok"):
+        return Ending("harness_error", fault=NO_ROOM)
     waited = meta["timed_out"] and log is not None and _down_at_the_end(log)
     if meta["timed_out"] and not waited:
         return Ending("timeout")
@@ -250,8 +260,13 @@ def read(
     return Ending(kind, given_back=None if retried or not log_complete(events) else cause)
 
 
-def asleep() -> str | None:
-    """What spoiled a run that went wrong on our side, if the computer slept in the middle of it."""
+def lost_to(full: bool) -> str | None:
+    """What spoiled the run that ends at this moment, if it went wrong on our side: a full disk, or
+    a sleep of the computer. ``full``: the disk was, at some time during the run. An agent has no
+    part in that: a run begins only with a lot of room, and one that takes too much of it is
+    stopped long before all of it is used up."""
+    if full:
+        return NO_ROOM
     slept = clock.slept()
     if slept <= _A_NAP:
         return None
@@ -259,8 +274,8 @@ def asleep() -> str | None:
 
 
 def _broke_down(reasons: list[str], seen: ExitClass | None) -> bool:
-    """Whether Docker or the relay did not get through a sleep."""
-    ours = any(WHAT.get(_known(reason) or "") == "ours" for reason in reasons)
+    """Whether Docker, the relay or our own files did not get through a sleep, or a full disk."""
+    ours = any(_what(reason) == "ours" for reason in reasons)
     return ours or (seen is not None and seen.kind == "relay_failed")
 
 
@@ -290,24 +305,31 @@ def silence(runs: list[RunRecord]) -> list[RunRecord]:
     telling is left out."""
     row: list[RunRecord] = []
     for run in sorted(runs, key=lambda run: run.ended_at, reverse=True):
-        if _lost_to_sleep(run):
+        if _was_lost_to(ASLEEP, run):
             continue
         spoke = answered(store.run_dir(run.campaign, run.run_id))
         if spoke:
             break
-        if spoke is False:
+        if spoke is False and not found_no_room(run):
             row.append(run)
     return row[::-1]
 
 
 def is_free(run: RunRecord) -> bool:
-    """Whether a run is none of those that its job can have: no agent was at work, or the computer
-    slept."""
-    return _lost_to_sleep(run) or answered(store.run_dir(run.campaign, run.run_id)) is False
+    """Whether a run is none of those that its job can have: no agent was at work, the computer
+    slept, or its disk was full."""
+    if _was_lost_to(ASLEEP, run) or found_no_room(run):
+        return True
+    return answered(store.run_dir(run.campaign, run.run_id)) is False
 
 
-def _lost_to_sleep(run: RunRecord) -> bool:
-    return (run.harness_reason or "").startswith(f"{ASLEEP}: ")
+def found_no_room(run: RunRecord) -> bool:
+    """Whether a run was lost to a full disk."""
+    return _was_lost_to(DISK_FULL, run)
+
+
+def _was_lost_to(what: str, run: RunRecord) -> bool:
+    return (run.harness_reason or "").startswith(f"{what}: ")
 
 
 def _answered(log: RelayLog) -> bool:

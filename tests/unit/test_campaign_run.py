@@ -16,7 +16,7 @@ from tests.unit.campaign_world import NO_CONNECTION, Left, recorded, relay_says,
 from tests.unit.test_normalize import FAILED
 from tryout import config, store
 from tryout.agents.opencode import MODEL
-from tryout.campaign import clock, run
+from tryout.campaign import clock, machine, run
 from tryout.campaign.journal import Journal
 from tryout.campaign.run import make
 from tryout.campaign.setup import Keys, Refused, Setup, load
@@ -437,12 +437,17 @@ def test_what_looks_like_a_secret_counts_only_if_the_agent_came_to_its_end(
         assert (record.exit, record.harness_reason) == (exit, reason)
 
 
-def test_a_sleep_is_no_excuse_for_a_key_that_redaction_left(
-    setup: Setup, leaves: Callable[[Left], list[Plan]], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("excuse", ["asleep", "disk_full"])
+def test_nothing_excuses_a_key_that_redaction_left(
+    setup: Setup, leaves: Callable[[Left], list[Plan]], monkeypatch: pytest.MonkeyPatch, excuse: str
 ) -> None:
-    """All else that cannot be made or read after a sleep is lost to it. This is a bug of ours."""
-    monkeypatch.setattr(clock, "slept", lambda: timedelta(hours=2))
-    for number, (error, code) in enumerate({SpikeError: "asleep", KeyLeftError: "not_run"}.items()):
+    """All else that cannot be made or read after a sleep is lost to it, and so it is on a full
+    disk. This is a bug of ours."""
+    if excuse == "asleep":
+        monkeypatch.setattr(clock, "slept", lambda: timedelta(hours=2))
+    else:
+        monkeypatch.setattr(machine, "disk_is_full", lambda: True)
+    for number, (error, code) in enumerate({SpikeError: excuse, KeyLeftError: "not_run"}.items()):
 
         def left(plan: Plan, use: allowance.Use, staging: Path, error: Any = error) -> None:
             raise error("the reason is in the journal")
