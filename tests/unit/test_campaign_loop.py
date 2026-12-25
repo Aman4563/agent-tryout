@@ -308,6 +308,22 @@ def test_a_run_that_cannot_be_graded_is_graded_later_and_not_made_again(scene: S
     assert scene.names() == ALL
 
 
+def test_a_grader_that_fails_for_a_moment_needs_no_person(scene: Scene) -> None:
+    """Docker may only be starting again: the three tries are a minute apart."""
+    began = scene.time.now()
+    tried: list[timedelta] = []
+
+    def fails(run: RunRecord) -> Grading:
+        tried.append(scene.time.now() - began)
+        if len(tried) < 3:
+            raise HarnessVoid("test-container")
+        return world.solved(run)
+
+    scene.grades = {FIRST: fails}
+    assert scene.run() == "finished" and len(scene.notices) == 1
+    assert tried == [timedelta(minutes=minutes) for minutes in (10, 11, 12)]
+
+
 def test_a_queue_that_was_lost_is_made_again_from_the_folders(scene: Scene) -> None:
     scene.leaves = {ALL[1]: recorded("refused-key")}
     assert scene.run() == "stopped"

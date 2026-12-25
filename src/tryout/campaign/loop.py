@@ -49,6 +49,7 @@ End = Literal["finished", "time", "stopped"]
 # The provider's clock may be behind ours, and its day not be over yet when ours is.
 MARGIN = timedelta(minutes=5)
 GRADING_TRIES = 3
+BETWEEN_TRIES_S = 60.0  # what is wrong may pass in this time
 
 
 def run_campaign(
@@ -408,7 +409,9 @@ class Runner:
         if not_graded(run) or (store.run_dir(self.id, run.run_id) / "grading.json").is_file():
             return run
         known = self.keys.known()
-        for _ in range(GRADING_TRIES):
+        for tried in range(GRADING_TRIES):
+            if tried:
+                clock.sleep(BETWEEN_TRIES_S)
             if not self.patience.for_docker(self._too_late):
                 return None
             try:
