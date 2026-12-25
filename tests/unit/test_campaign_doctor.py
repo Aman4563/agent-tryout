@@ -151,11 +151,18 @@ def test_without_docker_the_rest_is_still_looked_at(scene: Scene) -> None:
 
 
 def test_a_campaign_that_cannot_be_run_is_the_first_thing_said(scene: Scene) -> None:
+    """What needs no campaign is looked at all the same."""
     path = config.REPO_ROOT / "tasks/click/click-1/task.json"
     spec = json.loads(path.read_text())
     path.write_text(json.dumps({**spec, "statement": "another"}))
-    [found] = doctor(world.CAMPAIGN)
-    assert found.mark == "wrong" and "frozen task changed: click-1" in found.said
+    scene.docker = False
+    first, *others = doctor(world.CAMPAIGN)
+    assert (first.name, first.mark) == ("campaign", "wrong")
+    assert "frozen task changed: click-1" in first.said
+    assert {check.name: check.mark for check in others} == {
+        "this tool": "ok", "secret scanner": "ok", "disk": "ok", "other runners": "ok",
+        "Docker": "wrong", "power": "ok",
+    }  # fmt: skip
 
 
 def test_a_runner_at_work_is_worth_knowing(scene: Scene) -> None:

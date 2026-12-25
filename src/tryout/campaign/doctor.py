@@ -1,11 +1,13 @@
-"""Looks at everything that a campaign needs, before it is started for days. Each check says what
-it found, whatever the others say. None asks the model anything, and none shows the key."""
+"""Looks at everything that a campaign needs, before it is started for days. A check that fails
+does not hide the others, unless they can't be made without it. None asks the model anything, and
+none shows the key."""
 
 from __future__ import annotations
 
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Literal
 
 from tryout import config
@@ -48,21 +50,26 @@ def doctor(campaign_id: str) -> list[Check]:
         found.append(Check(name, mark, said))
         return mark == "ok"
 
-    if not look("campaign", lambda: _campaign(load(campaign_id))):
-        return found  # the others would not know what to look for
-    setup = load(campaign_id)
+    setup = None
+    try:
+        setup = load(campaign_id)
+        found.append(Check("campaign", "ok", _campaign(setup)))
+    except Exception as error:
+        found.append(Check("campaign", "wrong", str(error) or type(error).__name__))
     look("this tool", _tool)
     look("secret scanner", _gitleaks)
     look("disk", _disk)
     look("other runners", _others)
-    if _hosted(setup):
-        look("key", lambda: _key(setup))
+    if setup is not None and _hosted(setup):
+        look("key", partial(_key, setup))
         look("network", _network)
-        look("allowance", lambda: _allowance(setup))
-    look("agent", lambda: _agents(setup))
-    if look("Docker", _docker) and look("task images", lambda: _images(setup)):
-        look("as it began", lambda: _as_it_began(setup))
-        look("sandbox", lambda: _sandbox(next(iter(manifest.images(setup).values()))))
+        look("allowance", partial(_allowance, setup))
+    if setup is not None:
+        look("agent", partial(_agents, setup))
+    docker_there = look("Docker", _docker)
+    if docker_there and setup is not None and look("task images", partial(_images, setup)):
+        look("as it began", partial(_as_it_began, setup))
+        look("sandbox", partial(_sandbox, next(iter(manifest.images(setup).values()))))
     look("power", _power)
     return found
 
