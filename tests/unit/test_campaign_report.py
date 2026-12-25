@@ -11,9 +11,8 @@ from typer.testing import CliRunner
 
 from tests.unit import campaign_world as world
 from tests.unit import factories
-from tests.unit.campaign_world import Scene, recorded
+from tests.unit.campaign_world import ANSWERED, ERROR, NO_CONNECTION, Scene, recorded, relay_says
 from tests.unit.gitutil import commit_all
-from tests.unit.test_campaign_loop import relay_log
 from tryout import config
 from tryout.cli import app
 from tryout.sandbox import docker
@@ -50,7 +49,7 @@ def report() -> tuple[dict[str, Any], str]:
 
 
 def test_the_report_counts_every_job_once_and_names_the_rest(scene: Scene) -> None:
-    outage = relay_log({"outcome": "failed", "reason": "provider-error", "upstream_status": 500})
+    outage = relay_says(ANSWERED, ERROR)
     scene.leaves = {
         name(1, 1): recorded("fix", void_reason="relay_ended: the relay ended before the run did"),
         name(2, 1): outage,
@@ -72,6 +71,16 @@ def test_the_report_counts_every_job_once_and_names_the_rest(scene: Scene) -> No
     assert [run["id"] for run in data["excluded"]["given_back"]] == [name(2, 1)]
     assert [each["reason"] for each in data["excluded"]["amendments"]] == ["a fix of the tool"]
     assert "a fix of the tool" in text and not data["made_up"]
+
+
+def test_a_run_without_an_answer_of_the_model_is_not_counted_and_says_why(scene: Scene) -> None:
+    scene.leaves = {name(1, 1, n): relay_says(NO_CONNECTION) for n in (1, 2)}
+    assert scene.run() == "finished"
+    data, _ = report()
+    row = data["groups"]["pooled"]["hosted"]
+    assert (row["planned_runs"], row["runs"], row["not_counted"]) == (6, 6, 2)
+    page = config.REPO_ROOT / "report" / "runs" / world.CAMPAIGN / f"{name(1, 1)}.md"
+    assert "not counted, because" in page.read_text() and "no connection" in page.read_text()
 
 
 def test_the_report_names_a_job_that_was_given_up(scene: Scene) -> None:

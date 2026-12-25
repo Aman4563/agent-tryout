@@ -11,7 +11,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
 from tryout import config, freeze, store
@@ -27,6 +27,7 @@ from tryout.grade.failure import not_graded
 from tryout.queue import db
 from tryout.queue.db import Job, LaneStatus
 from tryout.queue.governor import (
+    NO_ANSWER,
     Action,
     Done,
     Governor,
@@ -224,8 +225,9 @@ class Runner:
             if job.run_id and (store.run_dir(self.id, job.run_id) / "run.json").is_file()
         }
         for job in db.requeue_stale(
-            self.conn, kept, now=clock.now(), remove=docker.rm_by_label, limits=self.limits
-        ):
+            self.conn, kept, now=clock.now(), remove=docker.rm_by_label, limits=self.limits,
+            free=self._free,
+        ):  # fmt: skip
             self.journal.step("taken back", job.state, job)
             again = "It is made again" if job.state == "retry" else "It is given up"
             self.say(f"{job.run_id} was cut off in the middle. {again}.")
@@ -290,7 +292,7 @@ class Runner:
             return
         took = words.how_long(run.ended_at - run.started_at)
         why = f": {words.plain(run.harness_reason)}" if run.harness_reason else ""
-        self.say(f"After {took}, {words.ENDED[run.exit]}{why}.")
+        self.say(f"After {took}, {words.ended(run)}{why}.")
         self._settle(job, run)
 
     def _cost(self, lane: str) -> float:
@@ -369,12 +371,18 @@ class Runner:
         """Settle the job by what is in the run's folder. What else follows from it, a pause or a
         stop, is stored first: after a crash in between, the job is still open and it all comes
         again."""
-        actions = self._decide(job, run)
+        silence = self._silence(job.lane)
+        self._book_less(job, run)
+        actions = self._decide(job, run, len(silence))
         for action in actions:
             match action:
                 case PauseLane(until):
-                    wait = words.OUTAGE if run.given_back else self._why_no_more(until)
-                    db.pause_lane(self.conn, job.lane, until + MARGIN, wait)
+                    wait = self._why_no_more(run, until)
+                    if wait == words.SILENCE and _is_news(silence):
+                        machine.notify(words.silent(silence, until))
+                    # Only the end of the provider's day is told by its clock.
+                    margin = MARGIN if wait == words.ALLOWANCE else timedelta()
+                    db.pause_lane(self.conn, job.lane, until + margin, wait)
                 case HaltLane(reason):
                     db.halt_lane(self.conn, job.lane, reason)
                 case HaltAll(reason):
@@ -392,23 +400,68 @@ class Runner:
                 case _:
                     pass
 
-    def _decide(self, job: Job, run: RunRecord) -> list[Action]:
+    def _decide(self, job: Job, run: RunRecord, unanswered: int) -> list[Action]:
+        folder = store.run_dir(self.id, run.run_id)
         seen = ExitClass("error", None)
         if run.exit == "rate_limited":  # when does it go on?
-            raw = RawArtifacts.of(store.run_dir(self.id, run.run_id))
+            raw = RawArtifacts.of(folder)
             seen = self.setup.agents[run.config_id].adapter.classify_exit(raw, run.exit_code)
+        elif run.exit == "auth_failed" and (log := ending.relay_log(folder)) and log.ended:
+            seen = ExitClass("auth_failed", None, str(log.ended.upstream_status))
         faults = sum(
             ending.is_relay_fault(other.harness_reason)
             for other in store.list_runs(self.id)
             if (other.task_id, other.config_id, other.sample)
             == (job.task_id, job.config_id, job.sample)
         )
-        actions = self.governor.decide(run, seen, 0, machine.disk_free_gb(), faults)
+        actions = self.governor.decide(run, seen, 0, machine.disk_free_gb(), faults, unanswered)
         return [*actions, HaltAll(words.KEY_FOUND)] if held_a_key(run) else actions
 
-    def _why_no_more(self, until: datetime) -> str:
+    def _why_no_more(self, run: RunRecord, until: datetime) -> str:
+        if (run.harness_reason or "").startswith(f"{NO_ANSWER}: "):
+            return words.SILENCE
+        if run.given_back:
+            return words.OUTAGE
         reset = allowance.next_reset(clock.now())
         return words.ALLOWANCE if until == reset else words.SERVICE
+
+    # --- Runs without an answer of the model ---
+
+    def _silence(self, lane: str) -> list[RunRecord]:
+        """The lane's runs since the model last answered, the first of them first. Read from their
+        folders, so it is the same after a restart. Where there is no telling, a run is left out."""
+        row: list[RunRecord] = []
+        for run in sorted(self._runs(), key=lambda run: run.ended_at, reverse=True):
+            if self.setup.lanes[run.config_id] != lane:
+                continue
+            answered = ending.answered(store.run_dir(self.id, run.run_id))
+            if answered:
+                break
+            if answered is False:
+                row.append(run)
+        return row[::-1]
+
+    def _free(self, job: Job) -> int:
+        """How many runs of a job are none of those that it can have: no agent was at work."""
+        this = (job.task_id, job.config_id, job.sample)
+        return sum(
+            ending.answered(store.run_dir(self.id, run.run_id)) is False
+            for run in self._runs()
+            if (run.task_id, run.config_id, run.sample) == this
+        )
+
+    def _book_less(self, job: Job, run: RunRecord) -> None:
+        """Where the service gives no count, a run is booked with the most that it can have used.
+        In an outage that would use up the day for nothing."""
+        log = ending.relay_log(store.run_dir(self.id, run.run_id))
+        if log is None or ending.answered(store.run_dir(self.id, run.run_id)):
+            return
+        left = _correct(run.run_id, ending.may_have_used(log), self._cost(job.lane))
+        if left >= 1:
+            self.say(
+                f"The service may have counted some of it, so {left:.0f} units of the day's "
+                f"{allowance.NEURONS_A_DAY} stay booked for it."
+            )
 
     def _halt_all(self, reason: str) -> None:
         for lane in set(self.setup.lanes.values()):
@@ -423,8 +476,9 @@ class Runner:
         count_attempt: bool = True,
     ) -> None:
         settled = db.finish(
-            self.conn, job, outcome, why, count_attempt, now=clock.now(), limits=self.limits
-        )
+            self.conn, job, outcome, why, count_attempt, now=clock.now(), limits=self.limits,
+            free=self._free(job),
+        )  # fmt: skip
         self.journal.step("closed", f"{settled.state}: {why or ''}", job)
         if settled.state == "dropped":
             self.say(
@@ -469,6 +523,40 @@ class Runner:
                 "known, so its whole budget counts for today and tomorrow."
             )
         self.say(text)
+
+
+def _correct(run_id: str, tokens: tuple[int, int], a_run: float) -> float:
+    """Lower what a settled run is booked with to these tokens, and never leave so much that a
+    whole run, which costs ``a_run``, no longer fits into the day. To book too little costs one more
+    attempt and never money: the plan is a free one, and the service refuses what is over it.
+    Returns what stays booked. ``allowance.settle`` takes a run only once, so this is done under the
+    same lock."""
+    with allowance._bookings() as found:
+        booking = found.get(run_id)
+        if booking is None:  # its day is long over
+            return 0.0
+        others = [other for name, other in found.items() if name != run_id]
+        last = booking.end or booking.start + timedelta(days=1)  # its runner died before the end
+        fullest = max(
+            sum(other.cost for other in others if other.counts_on(day))
+            for day in {booking.start, last}
+        )
+        room = max(0.0, allowance.NEURONS_A_DAY - fullest - a_run)
+        cost = min(booking.cost, allowance.neurons(*tokens), room)
+        found[run_id] = booking.model_copy(update={"cost": cost})
+    return cost
+
+
+def _is_news(silence: list[RunRecord]) -> bool:
+    """Whether an outage is worth a notice again: after three runs without an answer in a row, as
+    it may be over in an hour, and then with the first one of every day."""
+    if len(silence) <= 3:
+        return len(silence) == 3
+    return _day(silence[-2].ended_at) != _day(silence[-1].ended_at)
+
+
+def _day(moment: datetime) -> date:
+    return moment.astimezone(UTC).date()
 
 
 def _free_at(lane: LaneStatus, now: datetime) -> datetime:

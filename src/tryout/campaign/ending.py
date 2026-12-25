@@ -6,14 +6,19 @@ only whether the agent ended well, and which model it names. In this order:
 1. A fault of ours comes first, since it may be behind everything else: ``harness_error``. The run
    says nothing about the agent and is made again.
 2. The provider refused to go on: ``rate_limited`` or ``auth_failed``. The same.
-3. A limit that the agent ran into is its own result: ``over_limit``, ``timeout``, ``oom`` and
+3. The model answered nothing. No agent was at work then, however the run ended, so it is never a
+   result and is made again as often as it takes. It is a ``harness_error`` too, whose reason
+   begins with ``no_answer``, or with ``service_refused`` if the request itself is wrong.
+4. A limit that the agent ran into is its own result: ``over_limit``, ``timeout``, ``oom`` and
    ``out_of_budget``. The change that it left is graded.
-4. The provider failed at the end, or took a request for a wrong one: ``provider_failed`` and
-   ``request_rejected``. Graded too.
-5. Otherwise the agent ended by itself, ``ok`` or ``error``.
+5. The provider failed at the end, or took a request for a wrong one: ``provider_failed`` and
+   ``request_rejected``. Graded too. An agent asks again until its time is up, so this also holds
+   for a run that waited for the provider then.
+6. Otherwise the agent ended by itself, ``ok`` or ``error``.
 
-A run is given back, once for each sample, where the relay's log shows that the provider ended it:
-by an outage, or by replies that broke off and still used up the token budget.
+A run is given back, once for each sample, where the relay's log shows that the provider ended it
+after the model had begun to answer: by an outage, or by replies that broke off and still used up
+the token budget.
 """
 
 from __future__ import annotations
@@ -29,8 +34,9 @@ from typing import Literal
 from tryout.agents.base import AgentAdapter, ExitClass, RawArtifacts
 from tryout.grade.apply import HarnessVoid
 from tryout.grade.gates import check_egress
+from tryout.queue.governor import NO_ANSWER, REFUSED
 from tryout.sandbox.egress import ProxyEntry, read_proxy_log
-from tryout.sandbox.relay import TEMPLATE_TOKENS, RelayLog, read_relay_log
+from tryout.sandbox.relay import TEMPLATE_TOKENS, RelayEntry, RelayLog, read_relay_log
 from tryout.schema import AgentConfig, Event, RunExit, TokenLimits, log_complete
 
 OUTAGE = "the model's service failed at the end of the run"
@@ -169,28 +175,94 @@ def read(
         return Ending("harness_error", fault=fault)
     if seen is not None and seen.kind in ("rate_limited", "auth_failed"):
         return Ending(seen.kind, reset_at=seen.reset_at)
+    if log is not None and not _answered(log):
+        return Ending("harness_error", fault=_without_an_answer(log))
     # Before the time limit, which the run's record tells anyway: of a change that is over a limit
     # there may be nothing to grade.
     if any(_what(reason) == "limit" for reason in reasons):
         return Ending("over_limit")
-    if meta["timed_out"]:
+    waited = meta["timed_out"] and log is not None and _down_at_the_end(log)
+    if meta["timed_out"] and not waited:
         return Ending("timeout")
     if meta["oom"]:
         return Ending("oom")
     if seen is None or seen.kind == "relay_failed":
         return Ending("harness_error", fault="nothing_kept: the run left nothing to go by")
+    kind = "provider_failed" if waited else seen.kind
     given_back = None
     # A log with gaps could hide what the agent did about it, and a person looks at that run.
     if not retried and log_complete(events):
-        if seen.kind == "provider_failed":
+        if kind == "provider_failed":
             given_back = OUTAGE
         elif cfg.limits is not None and _broken_replies_used_it_up(log, cfg.limits):
             given_back = BROKEN_REPLIES
-    return Ending(seen.kind, given_back=given_back)
+    return Ending(kind, given_back=given_back)
 
 
 def _relay_log(raw: RawArtifacts) -> RelayLog | None:
     return None if raw.relay is None else read_relay_log(raw.relay.read_text("utf-8", "replace"))
+
+
+# --- What the model's service did ---
+
+
+def relay_log(folder: Path) -> RelayLog | None:
+    """What the relay of a kept run wrote down. None if there was no relay, or if a part of its log
+    is missing."""
+    log = _relay_log(RawArtifacts.of(folder))
+    return log if log is not None and log.whole else None
+
+
+def answered(folder: Path) -> bool | None:
+    """Whether the model answered at all in a kept run, or None if there is no telling."""
+    log = relay_log(folder)
+    return None if log is None else _answered(log)
+
+
+def _answered(log: RelayLog) -> bool:
+    """A reply that was cut where the budget ends is one."""
+    return any(entry.outcome in ("answered", "cut") for entry in log.entries)
+
+
+def _without_an_answer(log: RelayLog) -> str:
+    """Why the model answered nothing. Nothing of the agent's making runs before the first answer,
+    so the agent has no part in it."""
+    tried = [entry for entry in log.entries if entry.tries]
+    if not tried:
+        return "not_asked: the agent ended without a request to its model"
+    refused = next((e.upstream_status for e in tried if e.outcome == "rejected"), None)
+    if refused is not None:
+        return f"{REFUSED}: {refused} from the model's service, to the first request of a run"
+    requests = "1 request" if len(tried) == 1 else f"{len(tried)} requests"
+    return f"{NO_ANSWER}: {requests}, and {_in_place_of_one(tried[-1])}"
+
+
+def _in_place_of_one(entry: RelayEntry) -> str:
+    """What came instead of an answer."""
+    if entry.reason == "no-connection":
+        return "no connection to the service"
+    if entry.upstream_status not in (0, 200):
+        return f"the service answered with the error {entry.upstream_status}"
+    return "the reply broke off" if entry.upstream_status == 200 else "no reply came in time"
+
+
+def _down_at_the_end(log: RelayLog) -> bool:
+    """Whether the service was down, or had no room, when the run's time was up: its last request
+    had failed or was made to wait, or hung on without a piece of a reply after one that failed."""
+    for entry in reversed([entry for entry in log.entries if entry.tries]):
+        if entry.outcome == "stopped" and entry.first_ms is None:
+            continue
+        held = entry.outcome == "refused" and entry.upstream_status == 429
+        return held or entry.outcome in ("failed", "withheld")
+    return False
+
+
+def may_have_used(log: RelayLog) -> tuple[int, int]:
+    """The input and output tokens that the service may have counted for a run without an answer.
+    An error in place of a reply says that the work was not done. A request that got no reply, or
+    only a part of one, stands with the relay's own estimate."""
+    begun = [entry for entry in log.entries if entry.upstream_status in (0, 200)]
+    return sum(entry.input_tokens for entry in begun), sum(entry.output_tokens for entry in begun)
 
 
 def _fault(

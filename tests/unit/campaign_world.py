@@ -26,6 +26,7 @@ from tryout.campaign.setup import Setup
 from tryout.env.recipe import Recipe
 from tryout.queue import db
 from tryout.sandbox import allowance, docker, leftovers
+from tryout.sandbox.relay import read_relay_log
 from tryout.schema import Grading, Manifest, RunRecord
 from tryout.secrets import cloudflare
 from tryout.spike import Plan, SpikeError
@@ -131,6 +132,42 @@ def recorded(name: str, **meta: Any) -> Left:
     return left
 
 
+# One request each, as the relay logs it. A request is about 30,000 bytes, and is reckoned with a
+# token for each of them where the service gives no count.
+ANSWERED = {"outcome": "answered", "status": 200, "upstream_status": 200, "counts": "provider",
+            "input_tokens": 7_424, "output_tokens": 16}  # fmt: skip
+NO_CONNECTION = {"outcome": "failed", "reason": "no-connection", "status": 502}
+ERROR = {"outcome": "failed", "reason": "provider-error", "status": 502, "upstream_status": 500,
+         "counts": "estimate", "input_tokens": 30_720}  # fmt: skip
+SILENT = {"outcome": "failed", "reason": "too-slow", "status": 502, "counts": "estimate",
+          "input_tokens": 30_720, "output_tokens": 8_192}  # fmt: skip
+BROKEN = {**SILENT, "reason": "broken-reply", "status": 200, "upstream_status": 200,
+          "reply_bytes": 900}  # fmt: skip
+STOPPED = {**SILENT, "outcome": "stopped", "reason": "", "status": 0}
+NO_ROOM = {"outcome": "rate", "status": 403, "upstream_status": 429}
+NO_BUDGET = {"outcome": "budget", "status": 402, "tries": 0}
+NOT_TAKEN = {"outcome": "refused", "reason": "not-json", "status": 400, "tries": 0}
+
+
+def rejected(status: int) -> dict[str, Any]:
+    return {"outcome": "rejected", "status": 400, "upstream_status": status}
+
+
+def relay_says(*entries: dict[str, Any], by_itself: bool = False, **meta: Any) -> Left:
+    """A run whose relay has this log, and that is settled by it. The logs are made up: no
+    recording shows a service that is down from the first request on."""
+
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        recorded("fix", **meta)(plan, use, staging)
+        end = {"event": "end", "logged": len(entries), "unlogged": 0, "by_itself": by_itself}
+        lines = [{"ts": clock.now().isoformat(), "tries": 1, **entry} for entry in entries]
+        text = "".join(json.dumps(line) + "\n" for line in [*lines, end])
+        (staging / "relay.jsonl").write_text(text)
+        use.tokens = read_relay_log(text).used
+
+    return left
+
+
 def scripted(*events: dict[str, Any], exit_: int = 0) -> Left:
     def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
         recorded("fix", exit=exit_, relay=None)(plan, use, staging)
@@ -182,7 +219,8 @@ ALL = [f"{task}.hosted.s{n}.a1" for n in (1, 2) for task in TASKS]  # the runs, 
 class Scene:
     """The campaign ``small`` with all that is outside of the runner played: the sandbox, the
     grader, Docker, the network, the disk, the key and the time. Each run takes ten minutes, and
-    leaves what ``leaves`` says for its name, or the recording of a run that went well."""
+    leaves what ``service`` says for its time, or ``leaves`` for its name, or the recording of a run
+    that went well."""
 
     def __init__(
         self,
@@ -193,11 +231,13 @@ class Scene:
     ) -> None:
         self.time = Clock(start) if start else Clock()
         self.leaves: dict[str, Left] = {}
+        self.service: Callable[[], Left | None] = lambda: None  # what it does to every run now
         self.grades: dict[str, Callable[[RunRecord], Grading]] = {}
         self.plans: list[Plan] = []
         self.graded: list[str] = []
         self.said: list[str] = []
         self.notices: list[str] = []
+        self.heard: list[datetime] = []  # when each of them was given
         self.docker = self.network = True
         self.containers = False  # whether a run makes something in Docker, and removes it
         self.disk = 90.0
@@ -226,7 +266,11 @@ class Scene:
         patch(machine, "docker_answers", lambda: self.docker)
         patch(machine, "network_answers", lambda: self.network)
         patch(machine, "disk_free_gb", lambda: self.disk)
-        patch(machine, "notify", self.notices.append)
+        patch(machine, "notify", self._notify)
+
+    def _notify(self, text: str) -> None:
+        self.notices.append(text)
+        self.heard.append(self.time.now())
 
     def _run_once(self, plan: Plan, use: allowance.Use) -> Path:
         self.plans.append(plan)
@@ -235,9 +279,10 @@ class Scene:
         if self.containers:
             docker.volume_create(f"ws-{plan.run_id}", labels={"tryout.run": plan.run_id})
         use.unknown()
+        left = self.service() or self.leaves.get(plan.run_id, recorded("fix"))
         self.time.pass_(minutes=10)
         try:
-            self.leaves.get(plan.run_id, recorded("fix"))(plan, use, staging)
+            left(plan, use, staging)
         except SpikeError:
             shutil.rmtree(staging)
             raise

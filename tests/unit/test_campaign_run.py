@@ -274,9 +274,10 @@ def test_the_campaigns_pin_is_what_the_model_is_checked_with(
 def test_a_sample_is_given_back_once(setup: Setup, leaves: Callable[[Left], list[Plan]]) -> None:
     def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
         recorded("fix")(plan, use, staging)
-        end = {"event": "end", "logged": 1, "unlogged": 0, "by_itself": False}
-        entry = {"ts": "2026-12-24T10:00:00+00:00", "tries": 1, **FAILED}
-        (staging / "relay.jsonl").write_text(f"{json.dumps(entry)}\n{json.dumps(end)}\n")
+        end = {"event": "end", "logged": 2, "unlogged": 0, "by_itself": False}
+        known = {"ts": "2026-12-24T10:00:00+00:00", "tries": 1}
+        lines = [{**known, "outcome": "answered"}, {**known, **FAILED}, end]
+        (staging / "relay.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
 
     leaves(left)
     _, first = made(setup, job(runs=1))

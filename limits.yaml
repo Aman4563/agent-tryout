@@ -2,8 +2,9 @@
 max_containers: 3
 disk_floor_gb: 20
 default_pause_minutes: 30  # after a rate limit that tells no time of its end
+outage_pause_minutes: [30, 60, 120, 240, 360]  # while the model answers nothing, however long
 max_harness_errors: 3  # in a row on one lane, then the lane halts
 max_relay_faults: 2  # of one job; at one more the lane halts
 max_attempts: 3  # of one job, then it is dropped and written down
-max_runs: 10  # of one job, those given back included
+max_runs: 10  # of one job, those given back included, those without an answer of the model not
 max_pause_hours: 24

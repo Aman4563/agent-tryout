@@ -19,9 +19,10 @@ the runner in each of the states below and starts it again.
 5. Closed: ``done``, or ``dropped`` with a line in ``drops.jsonl``, or back to 1.
 
 A run that says nothing about the agent goes from 3 to 5 and is never graded: a fault of ours, a key
-that is refused, no allowance left, or the provider's one fault that is forgiven. Its folder stays,
-and the report counts it apart. What follows from such a run, a pause or a stop, is read from its
-folder, so a crash before 5 does not lose it.
+that is refused, no allowance left, a model that answered nothing, or the provider's one fault that
+is forgiven. Its folder stays, and the report counts it apart. What follows from such a run, a pause
+or a stop, is read from its folder, so a crash before 5 does not lose it. While the model answers
+nothing, a job loses nothing either: such a run is none of the attempts or runs that it can have.
 
 **A campaign** is one of these.
 
@@ -30,9 +31,10 @@ folder, so a crash before 5 does not lose it.
   queued. *After a crash* in between, the next start compares it and adds the jobs that are missing.
 - Running: one process holds the runner's lock. A second one is refused. *After a crash* the lock is
   free.
-- Waiting: for the next day's allowance, for Docker or for the network. The first is a pause in the
-  queue, so *after a crash* the next start waits as well, or goes on if the time has come. The
-  others are looked at again before every run.
+- Waiting: for the next day's allowance, for a model that answers nothing, for Docker or for the
+  network. The first two are a pause in the queue, so *after a crash* the next start waits as well,
+  or goes on if the time has come. How long an outage has lasted, and so the length of the pause, is
+  counted from the folders of the runs. The others are looked at again before every run.
 - Stopped for a person: the queue says why, and it stays so over every restart, until the owner
   starts it with ``--resume``.
 - Finished: every job is ``done`` or ``dropped``. Another start changes nothing.

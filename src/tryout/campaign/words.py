@@ -7,7 +7,8 @@ import re
 from datetime import datetime, timedelta
 
 from tryout import config
-from tryout.schema import FailureMode, RunExit
+from tryout.queue.governor import NO_ANSWER, REFUSED
+from tryout.schema import FailureMode, RunExit, RunRecord
 
 ENDED: dict[RunExit, str] = {
     "ok": "the agent stopped by itself",
@@ -21,6 +22,12 @@ ENDED: dict[RunExit, str] = {
     "rate_limited": "the model's service took no more requests",
     "auth_failed": "the model's service refused the key",
     "harness_error": "a fault of this tool or this computer ended the run",
+}
+
+# What ended a run whose reason begins with one of these: no fault of this tool.
+_NO_FAULT = {
+    NO_ANSWER: "the model's service gave no answer",
+    REFUSED: "the model's service refused the first request",
 }
 
 # Only for results: a run that ended in another way has none.
@@ -46,6 +53,7 @@ RESULTS: dict[FailureMode, str] = {
 ALLOWANCE = "the day's free allowance is used up"
 SERVICE = "the model's service took no more requests"
 OUTAGE = "the model's service failed, and some time may help"
+SILENCE = "the model's service gives no answer"
 UNGRADED = "a run could not be graded"
 LEFTOVERS = "what a run left behind cannot be removed"
 KEY_FOUND = "a key was found in what a run left"
@@ -53,11 +61,18 @@ DISK = "disk"  # the governor's word
 
 
 _CODE = re.compile(r"[a-z]+(_[a-z]+)*: ")
+_STATUS = re.compile(r"[1-9][0-9]{2}(?= from the model's service|: owner sign-in)")
 
 
 def plain(reason: str) -> str:
     """A reason of ours without the code that it begins with."""
     return _CODE.sub("", reason, count=1)
+
+
+def ended(run: RunRecord) -> str:
+    """How a run ended."""
+    code = (run.harness_reason or "").partition(": ")[0]
+    return _NO_FAULT.get(code, ENDED[run.exit])
 
 
 def when(moment: datetime) -> str:
@@ -77,16 +92,49 @@ def count(number: int, one: str, more: str | None = None) -> str:
     return f"{number} {one if number == 1 else more or one + 's'}"
 
 
+def silent(runs: list[RunRecord], again: datetime) -> str:
+    """The notice of an outage that lasts."""
+    return (
+        f"The model's service has answered none of {count(len(runs), 'run')} since "
+        f"{when(runs[0].started_at)}. Nothing is lost, and there is nothing to do: the campaign "
+        f"tries again by itself, next at {when(again)}."
+    )
+
+
+def _refused(status: int, campaign: str) -> str:
+    """The service takes no request at all, and says so with this status."""
+    name = f"the model's name in campaigns/{campaign}.yaml"
+    if status in (404, 410):
+        look = f"It does not know the model, or no longer has it. Compare {name} with its list."
+    elif status == 403:
+        look = (
+            f"The key may not be allowed to use this model: check that in the service's settings, "
+            f"and {name}."
+        )
+    else:
+        look = (
+            f"Look on its page whether it has changed what it takes, and check {name}. A new key "
+            "is stored with `uv run tryout secrets cloudflare`."
+        )
+    return (
+        f"The model's service refused the first request of a run with the status {status}, so "
+        f"waiting does not help. {look}"
+    )
+
+
 def stopped(reason: str, campaign: str, floor_gb: float) -> str:
     """Why nothing goes on without a person, and what that person can do."""
     log = config.LOGS / f"{campaign}.jsonl"
     then = f"Then go on with `uv run tryout run {campaign} --resume`."
     look = f"What went wrong is in {log}, line by line, the last at the end. {then}"
-    if reason.startswith("401"):
+    status = _STATUS.match(reason)
+    if status is not None and "sign-in" in reason:
         return (
-            "The model's service refuses the stored key. Store a new one with "
-            f"`uv run tryout secrets cloudflare`. {then}"
+            f"The model's service refuses the stored key, with the status {status[0]}. Store a new "
+            f"one with `uv run tryout secrets cloudflare`. {then}"
         )
+    if status is not None:
+        return f"{_refused(int(status[0]), campaign)} {then}"
     if reason == DISK:
         return f"Less than {floor_gb:g} GB of the disk are free. Make some room. {then}"
     if reason == KEY_FOUND:

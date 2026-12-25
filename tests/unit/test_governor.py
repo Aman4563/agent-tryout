@@ -42,10 +42,13 @@ def decide(
     name: str = "one",
     given_back: str | None = None,
     relay_faults: int = 0,
+    reason: str | None = None,
 ) -> list[Action]:
     record = factories.run_record().model_copy(
-        update={"exit": exit, "config_id": name, "given_back": given_back}
-    )
+        update={
+            "exit": exit, "config_id": name, "given_back": given_back, "harness_reason": reason
+        }
+    )  # fmt: skip
     return g.decide(record, ExitClass(kind, reset), findings, disk, relay_faults)  # type: ignore[arg-type]
 
 
@@ -110,6 +113,31 @@ def test_a_run_that_is_given_back_is_made_again_after_a_pause(exit: str) -> None
     """Whatever ailed the provider, it gets some time to pass."""
     pause = PauseLane(T + timedelta(minutes=30))
     assert decide(governor(), exit, given_back="the provider failed") == [pause, FREE]
+
+
+@pytest.mark.parametrize(
+    ("in_a_row", "minutes"), [(1, 30), (2, 60), (3, 120), (4, 240), (5, 360), (6, 360), (99, 360)]
+)
+def test_without_an_answer_the_pauses_grow_and_never_end(in_a_row: int, minutes: int) -> None:
+    """They count from the end of the run, whenever it is decided."""
+    record = factories.run_record().model_copy(
+        update={"exit": "harness_error", "config_id": "one", "harness_reason": "no_answer: x"}
+    )
+    found = governor().decide(record, ExitClass("error", None), 0, 100.0, unanswered=in_a_row)
+    assert found == [PauseLane(record.ended_at + timedelta(minutes=minutes)), FREE]
+
+
+@pytest.mark.parametrize("reason", ["no_answer: x", "secret_text: x"])
+def test_what_no_fault_of_ours_ended_is_none_of_the_faults_in_a_row(reason: str) -> None:
+    g = governor()
+    for each in (None, reason, None, reason, reason):
+        assert not any(isinstance(a, HaltLane) for a in decide(g, "harness_error", reason=each))
+    assert decide(g, "harness_error")[1:] == [HaltLane("3 harness errors in a row")]
+
+
+def test_a_request_that_the_service_calls_wrong_stops_the_lane_at_once() -> None:
+    found = decide(governor(), "harness_error", reason="service_refused: 404 from the service")
+    assert found == [HaltLane("404 from the service"), FREE]
 
 
 def test_the_relay_may_fail_twice_in_one_job_and_then_a_person_looks() -> None:

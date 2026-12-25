@@ -6,10 +6,13 @@ from __future__ import annotations
 import inspect
 import json
 import re
+import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from tests.e2e.scenarios import FIXTURES, SCENARIOS
 from tests.unit.test_normalize import FAILED, INTERNAL, USED_UP, WRONG, copied, relayed
@@ -18,7 +21,9 @@ from tryout.agents.fake import FakeAdapter
 from tryout.agents.opencode import LIMITS, MODEL, OpenCodeAdapter
 from tryout.campaign import ending
 from tryout.campaign.ending import Ending
+from tryout.grade.failure import NOT_GRADED
 from tryout.sandbox import collect
+from tryout.sandbox.relay import Outcome
 from tryout.schema import AgentConfig
 from tryout.secrets import redact
 
@@ -48,7 +53,7 @@ ENDED = {
     "out-of-budget": "out_of_budget",
     "cut-by-budget": "out_of_budget",
     "out-of-time": "timeout",
-    "held-out-of-time": "timeout",
+    "held-out-of-time": "provider_failed",  # it had no room when the run's time was up
     "subagent-out-of-time": "timeout",
     "cut-in-a-line": "over_limit",
 }
@@ -57,7 +62,10 @@ ENDED = {
 @pytest.mark.parametrize("name", SCENARIOS)
 def test_how_a_recorded_run_ended(name: str) -> None:
     found = read(FIXTURES / name)
-    assert found == Ending(ENDED.get(name, "ok"), reset_at=found.reset_at)  # type: ignore[arg-type]
+    given_back = ending.OUTAGE if ENDED.get(name) == "provider_failed" else None
+    assert found == Ending(  # type: ignore[arg-type]
+        ENDED.get(name, "ok"), given_back=given_back, reset_at=found.reset_at
+    )
     # Only a used-up allowance tells when it goes on. The other had no room for an hour.
     assert (found.reset_at is not None) == (ENDED.get(name) == "rate_limited")
 
@@ -142,13 +150,45 @@ def test_a_run_whose_log_is_not_complete_waits_for_a_person_and_not_for_a_retry(
     assert read(tmp_path / "fix") == Ending("provider_failed")
 
 
-@pytest.mark.parametrize("ended", [{"timed_out": True}, {"oom": True}])
-def test_a_run_that_reached_its_own_limit_is_never_given_back(
-    tmp_path: Path, ended: dict[str, bool]
+def test_a_run_that_reached_its_own_limit_is_never_given_back(tmp_path: Path) -> None:
+    relayed(tmp_path, ANSWERED, FAILED, ANSWERED)
+    assert read(meta(tmp_path / "fix", timed_out=True)) == Ending("timeout")
+    relayed(tmp_path / "memory", ANSWERED, FAILED)
+    assert read(meta(tmp_path / "memory" / "fix", oom=True)) == Ending("oom")
+
+
+def test_an_outage_that_lasts_until_the_time_is_up_is_not_the_agents_limit(tmp_path: Path) -> None:
+    """It asks again and again, so its time goes by and nothing comes."""
+    relayed(tmp_path, ANSWERED, FAILED, FAILED)
+    folder = meta(tmp_path / "fix", timed_out=True)
+    assert read(folder) == Ending("provider_failed", given_back=ending.OUTAGE)
+    assert read(folder, retried=True) == Ending("provider_failed")
+
+
+OUTCOMES = st.fixed_dictionaries(
+    {
+        "outcome": st.sampled_from([o for o in get_args(Outcome) if o not in ("answered", "cut")]),
+        "tries": st.integers(0, 2),
+        "upstream_status": st.sampled_from([0, 200, 400, 404, 408, 429, 500]),
+        "reason": st.sampled_from(["", "no-connection", "broken-reply", "agent-gone", "filter"]),
+    }
+)
+
+
+@given(
+    entries=st.lists(OUTCOMES, max_size=6),
+    ended=st.sampled_from([{}, {"timed_out": True}, {"oom": True}, {"exit": 1}, {"void_reason": (
+        "workspace_too_large: the final workspace was over 5 bytes and is not kept"
+    )}]),
+)  # fmt: skip
+@settings(max_examples=150, deadline=None)
+def test_no_run_without_an_answer_of_the_model_is_ever_graded(
+    entries: list[dict[str, Any]], ended: dict[str, Any]
 ) -> None:
-    relayed(tmp_path, ANSWERED, FAILED)
-    found = read(meta(tmp_path / "fix", **ended))
-    assert found == Ending("timeout" if "timed_out" in ended else "oom")
+    with tempfile.TemporaryDirectory() as tmp:
+        relayed(Path(tmp), *entries)
+        found = read(meta(Path(tmp) / "fix", **ended))
+    assert found.exit in NOT_GRADED and found.given_back is None
 
 
 def test_a_request_that_the_provider_refuses_is_the_agents_result(tmp_path: Path) -> None:
@@ -181,10 +221,10 @@ def test_a_model_other_than_the_one_that_was_asked_for_voids_the_run(tmp_path: P
     fault = read(tmp_path / "fix").fault
     assert fault is not None and fault.startswith("model_mismatch: ")
     # Before the first reply no model is named, and nothing can be wrong with it.
-    relayed(tmp_path / "early", WRONG)
+    relayed(tmp_path / "early", FAILED)
     early = tmp_path / "early" / "fix"
     (early / "exports" / "0.out").write_text("")
-    assert read(early, pin="another").exit == "request_rejected"
+    assert str(read(early, pin="another").fault).startswith("no_answer: ")
 
 
 def test_a_connection_that_should_not_have_been_possible_voids_the_run(tmp_path: Path) -> None:
