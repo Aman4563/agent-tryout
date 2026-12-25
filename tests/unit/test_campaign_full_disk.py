@@ -392,7 +392,7 @@ def test_such_runs_stop_nothing_however_many_there_are_and_each_row_is_told_once
     scene: Scene, shown: bool
 ) -> None:
     """Twelve of one job are more than it can have, and three of our own faults would stop it. The
-    other jobs come after ten of them, so there are two rows: ten, and then two."""
+    other jobs come after three of them, so there are two rows: three, and then nine."""
     lost = [dip(scene, left) for left in LOST.values()]
     if not shown:
         lost = [recorded("fix", void_reason=UNSAVED, disk_full=True), quota]
@@ -404,9 +404,11 @@ def test_such_runs_stop_nothing_however_many_there_are_and_each_row_is_told_once
     assert record(nth(1)).ended_at + 10 * MINUTE < first <= record(nth(3)).ended_at
     # The second row comes after runs that had room, so it is news, if it lasts for more than ten
     # minutes from its first lost run on. The one with a quota lasts for ten and no more.
-    second = [record(nth(12)).ended_at]
+    second = [record(nth(5 if shown else 6)).ended_at]
     assert record(nth(12)).ended_at - record(nth(11)).ended_at == (14 if shown else 10) * MINUTE
-    assert more == (second if shown else [])
+    # With its longer runs, the second row is broken by the wait for another day. So it is news once
+    # more, after that.
+    assert more == second + ([record(nth(12)).ended_at] if shown else [])
 
 
 def test_a_sleep_while_it_waits_for_room_is_none_of_the_run(scene: Scene, disk: FullDisk) -> None:

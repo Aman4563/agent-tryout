@@ -5,6 +5,7 @@ none shows the key."""
 from __future__ import annotations
 
 import secrets
+import sys
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -75,6 +76,7 @@ def doctor(campaign_id: str) -> list[Check]:
         look("as it began", partial(_as_it_began, setup))
         look("sandbox", partial(_sandbox, next(iter(manifest.images(setup).values()))))
     look("power", _power)
+    look("notices", _notices)
     return found
 
 
@@ -270,3 +272,15 @@ def _power() -> str:
     if machine.on_battery():
         raise _Warning("The computer runs on its battery. Plug it in for a campaign.")
     return "The computer is plugged in."
+
+
+def _notices() -> str:
+    """One is sent, as macOS may hide them until they are allowed. Nothing tells whether it was
+    seen, so this check does not fail."""
+    machine.notify("This is a test of the notices of a campaign. Nothing is wrong.")
+    if sys.platform != "darwin":
+        return "Notices are shown on a Mac alone."
+    return (
+        "A test notice was sent. If none appeared, allow them in System Settings > Notifications, "
+        "for Script Editor."
+    )

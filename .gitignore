@@ -10,6 +10,8 @@ dist/
 # Python and tool caches
 __pycache__/
 *.py[cod]
+# What the Finder leaves in a folder that somebody opens
+.DS_Store
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

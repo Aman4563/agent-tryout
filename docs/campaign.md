@@ -20,13 +20,15 @@ this takes days, and the runner does it alone. `NAME` is that of the campaign's 
 `campaigns/NAME/days/` has a page for every day with a run or a standstill: what ran, what stood still
 and why. Notices on the screen say the same while you are there: when the campaign has stood still for
 ten minutes, and when the runner ends. So expect one on every day, when the allowance is used up. What
-lasts is told once, and what was over and comes back is told again. Room on the disk and the model's
+lasts is told once, and what was over and comes back is told again, as is what a runner that you
+start again stands still for. Room on the disk and the model's
 service can come and go all day, so there are at most two notices a day for each such reason.
 
 ## Start, stop, go on
 
 - **Start:** `./scripts/campaign.sh NAME`, on a Mac that is plugged in. It first looks at all that the
-  campaign needs, as `uv run tryout doctor NAME` does, and stops with what is missing. When the day's
+  campaign needs, as `uv run tryout doctor NAME` does, and stops with what is missing. It also sends
+  one test notice. If none appears, allow them in System Settings > Notifications, for Script Editor. When the day's
   allowance is used up, the runner says when it goes on (at 00:05 UTC) and waits.
 - **Leave the window and the computer's lid open, and the charger in.** The runner keeps the Mac from
   falling asleep by itself, and nothing can keep it awake with a closed lid. A run that is lost to a
@@ -54,10 +56,14 @@ service can come and go all day, so there are at most two notices a day for each
   No such run is a result, no job is lost to it, and the runner tries again after half an hour. If there
   is no answer at all, it waits for one, two and four hours next, then for six each time, and there is a
   notice after three such runs in a row, then one a day.
-- **A job never gets through:** after ten runs it waits behind all others, and the page of the day says
-  what ended its runs, and after how many answers. If that is mostly the same, the agent may ask for
-  something that the service cannot do. Nothing ends such a job but you: when no other is left, stop the
-  runner with Ctrl-C and build the report. It says that it is not final, and how many runs are missing.
+- **A job does not get through:** after three runs without a result it waits behind all others.
+  `status` names it, and the page of the day says what ended its runs, and after how many answers. If
+  most of them ended with an error of the service after some answers, while other jobs got through, the
+  agent may ask for something that the service cannot do. Otherwise the next run may well give a
+  result. Faults of this tool still give a job up after ten runs. The service, a sleep and a full disk
+  never do: when no other job is left and each has had ten runs, `status` says so. Then you can stop the
+  runner with Ctrl-C and build the report. It says that it is not final, and how many runs are
+  missing.
 - **A fault of this tool spoils a task:** `uv run tryout freeze --drop TASK --harness-fault "why"`. It is
   run no more and the report names it; the frozen list itself never changes. Commit `tasks/drops.jsonl`.
 

@@ -7,5 +7,6 @@ fault_pause_minutes: 5  # after a fault of ours, which may pass
 max_harness_errors: 3  # in a row on one lane, then the lane halts
 max_relay_faults: 2  # of one job; at one more the lane halts
 max_attempts: 3  # of one job, then it is dropped and written down
-max_runs: 10  # of one job: so many faults of ours drop it, so many of any kind put it behind the rest
+max_runs: 10  # of one job: so many faults of ours drop it
+behind_after: 3  # runs of one job without a result, of any kind, put it behind the others
 max_pause_hours: 24

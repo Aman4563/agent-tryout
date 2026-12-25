@@ -113,9 +113,9 @@ def test_after_an_outage_every_job_has_a_result_that_the_model_gave(
 def test_it_asks_again_after_half_an_hour_and_then_less_and_less_often(scene: Scene) -> None:
     down_for(scene, timedelta(hours=30))
     scene.run()
-    attempts = [run for run in runs() if run.run_id.startswith("click-1.hosted.s1.")]
-    waited = [(later.started_at - run.ended_at) / HOUR for run, later in pairwise(attempts)]
-    assert waited == [0.5, 1, 2, 4, 6, 6, 6, 6]
+    # Whichever job's run it is: after three of one job, the next one is another's.
+    waited = [(later.started_at - run.ended_at) / HOUR for run, later in pairwise(runs())]
+    assert waited[:8] == [0.5, 1, 2, 4, 6, 6, 6, 6]
 
 
 def test_an_answer_starts_the_count_again(scene: Scene) -> None:
@@ -133,13 +133,14 @@ def test_a_fault_of_ours_in_between_starts_it_again_only_if_the_model_had_answer
         FIRST: DOWN,
         nth(2): relay_says(ANSWERED, void_reason=reason),
         nth(3): DOWN,
-        nth(4): cut_off(recorded("fix", void_reason="relay_log_incomplete: x")),
-        nth(5): DOWN,
+        # The first job's fourth run would come after the other jobs.
+        ALL[1]: cut_off(recorded("fix", void_reason="relay_log_incomplete: x")),
+        nth(2, ALL[1]): DOWN,
     }
     assert scene.run() == "finished"
-    assert record(nth(4)).started_at - record(nth(3)).ended_at == HOUR / 2
+    assert record(ALL[1]).started_at - record(nth(3)).ended_at == HOUR / 2
     # Of a log that is not whole there is no telling, so it changes nothing.
-    assert record(nth(6)).started_at - record(nth(5)).ended_at == HOUR
+    assert record(nth(3, ALL[1])).started_at - record(nth(2, ALL[1])).ended_at == HOUR
 
 
 # --- What counts as no answer ---
@@ -175,7 +176,8 @@ def test_a_service_that_has_no_room_from_the_first_request_on_is_the_same(scene:
                     nth(3): relay_says({**NO_ROOM, "retry_after_s": 3 * 3600}, exit=1)}  # fmt: skip
     assert scene.run() == "finished"
     assert [record(nth(n)).exit for n in (1, 2, 3)] == ["rate_limited"] * 3
-    waited = [record(nth(n + 1)).started_at - record(nth(n)).ended_at for n in (1, 2, 3)]
+    # The run after its third is another job's.
+    waited = [later.started_at - run.ended_at for run, later in pairwise(runs()[:4])]
     # Where it says itself when it has room again, that counts.
     assert waited == [HOUR / 2, HOUR, 3 * HOUR]
 
@@ -188,11 +190,10 @@ def test_so_does_one_that_the_service_ended_later_however_often(scene: Scene) ->
     assert scene.run() == "finished"
     cut_off = [record(nth(n)) for n in (2, 3, 4, 5)]
     assert all(run.exit == "provider_failed" and run.given_back is not None for run in cut_off)
-    assert scene.graded == [nth(6), *ALL[1:]]
+    assert scene.graded == [*ALL[1:], nth(6)]  # after three runs, the others came first
     # It gets the same time to pass after each of them.
-    assert [record(nth(n + 1)).started_at - record(nth(n)).ended_at for n in (2, 3, 4, 5)] == [
-        HOUR / 2
-    ] * 4
+    waited = [later.started_at - run.ended_at for run, later in pairwise(runs()) if run.given_back]
+    assert waited == [HOUR / 2] * 4
 
 
 @pytest.mark.parametrize(
@@ -230,8 +231,9 @@ def test_an_agent_that_asked_nothing_is_a_fault_of_ours(scene: Scene) -> None:
 
 def test_an_outage_is_none_of_our_faults_in_a_row_and_does_not_end_the_row(scene: Scene) -> None:
     ours = recorded("fix", void_reason="proxy_not_stopped: x")
-    scene.leaves = {nth(1): ours, nth(2): DOWN, nth(3): ours, nth(4): DOWN, nth(5): ours}
-    assert scene.run() == "stopped" and scene.names()[-1] == nth(5)
+    # The first job's fourth run would come after the other jobs, so the row goes on with those.
+    scene.leaves = {nth(1): ours, nth(2): DOWN, nth(3): ours, ALL[1]: DOWN, nth(2, ALL[1]): ours}
+    assert scene.run() == "stopped" and scene.names()[-1] == nth(2, ALL[1])
 
 
 # --- The time limit ---

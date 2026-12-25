@@ -148,9 +148,9 @@ def leave_out(conn: sqlite3.Connection, task_ids: set[str]) -> int:
 def claim_next(
     conn: sqlite3.Connection, lane: str, now: datetime, limits: Limits | None = None
 ) -> Job | None:
-    """Take the lane's next job, every first sample before any second one. One that has had all the
-    runs that a job can have, and is not given up as they cost it nothing, comes after all others:
-    it might never get its result. Such jobs take turns. None if there is no job, or the lane is
+    """Take the lane's next job, every first sample before any second one. One that has had
+    ``behind_after`` runs without a result comes after all others: it might never get one. Such
+    jobs take turns. None if there is no job, or the lane is
     halted or still paused."""
     now, limits = _utc(now), limits or Limits()
     with _writing(conn):
@@ -162,7 +162,7 @@ def claim_next(
         row = conn.execute(
             "SELECT * FROM jobs WHERE lane = ? AND state IN ('queued', 'retry')"
             ' ORDER BY MAX(runs, ?), sample, "order" LIMIT 1',
-            (lane, limits.max_runs - 1),
+            (lane, limits.behind_after - 1),
         ).fetchone()
         if row is None:
             return None

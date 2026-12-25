@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 from tests.unit.prs import recipe
-from tryout import config
+from tryout import config, store
 from tryout.env.recipe import Recipe, deps_key, load_recipe, matches_any
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -195,3 +195,17 @@ def test_the_click_version_step_refuses_another_project(tmp_path: Path, name: st
     assert done.returncode == 1 and "is not click" in done.stderr
     assert "planted" not in done.stdout
     assert {p.name for p in tmp_path.iterdir()} == {"pyproject.toml", "pathlib.py"}
+
+
+def test_a_virtual_environment_beside_the_fix_is_not_packed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "REPO_ROOT", ROOT)
+    loaded = load_recipe("click")
+    assert {".venv", "venv", ".tox"} <= set(loaded.ignore_globs)
+    # Neither the name of the image nor a frozen task depends on what is left out.
+    files = {"pyproject.toml": b"a", "uv.lock": b"b"}
+    assert deps_key(loaded, files) == deps_key(
+        loaded.model_copy(update={"ignore_globs": []}), files
+    )
+    assert store.verify_frozen() == []

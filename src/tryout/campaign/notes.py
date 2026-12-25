@@ -87,17 +87,17 @@ def only_left(open_: list[Job]) -> bool:
 
 def _behind(runs: list[RunRecord]) -> list[list[RunRecord]]:
     """The runs of each job that waits behind the others by now, as the folders say."""
-    most, dropped = load_limits().max_runs, freeze.dropped()
+    limits, dropped = load_limits(), freeze.dropped()
     jobs: dict[tuple[int, str, str], list[RunRecord]] = {}
     for run in sorted(runs, key=lambda run: run.attempt):
         jobs.setdefault((run.sample, run.task_id, run.config_id), []).append(run)
     return [
         tried
         for (_, task, _), tried in sorted(jobs.items())
-        if tried[-1].attempt >= most
+        if tried[-1].attempt >= limits.behind_after
         and task not in dropped
         and all(map(not_graded, tried))
-        and tried[-1].attempt - sum(map(ending.is_free, tried)) < most
+        and tried[-1].attempt - sum(map(ending.is_free, tried)) < limits.max_runs
     ]
 
 
@@ -120,7 +120,9 @@ def _ends(tried: list[RunRecord]) -> list[str]:
     ]
     if rest := sum(count for _, count in ends.most_common()[_ENDS:]):
         lines.append(f"| {rest} | | each something else |")
-    return [*lines, "", words.THE_SAME]
+    # Only an error of the service after some answers can be of the agent's making.
+    after_answers = sum(run.given_back is not None for run in tried)
+    return [*lines, "", words.THE_SAME if 2 * after_answers > number else words.NOT_ITS_DOING]
 
 
 def _line(still: Still, day: date) -> str:

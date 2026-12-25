@@ -4,7 +4,8 @@ It is kept in a file beside the queue, so that ``status`` and the page of the da
 the runner waits, and also when it is gone. What lasts for more than ten minutes is told on the
 screen too: once, for as long as it lasts. If it is over and comes back, that is news again, also if
 nothing was done in between: whoever has just started Docker does not look whether it stays. Only a
-row of short standstills, each of ten minutes at most, is told once for each reason.
+row of short standstills, each of ten minutes at most, is told once for each reason. A runner that
+is started again, and stands still for the same after ten minutes, tells it again.
 
 Some things come and go by themselves, or with every run: room on the disk, and the model's service
 if it is crowded or fails. Each of them is told twice a day at most.
@@ -200,7 +201,7 @@ class Stills:
                 away = seen[-1].ended
         if away is not None and since - away >= NEWS:
             del self._kept.told[reason]
-        elif over is not None:
+        elif away is not None:
             self._back = clock.now()
 
     @staticmethod

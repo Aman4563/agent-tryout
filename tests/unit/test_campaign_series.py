@@ -151,5 +151,5 @@ def test_thirteen_days_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     )
     # A page is written again when a standstill of its day is over. It stays one of its day.
     old = (days / "2026-12-26.md").read_text()
-    assert old.endswith("\n4 of 22 jobs have their result.\n")
+    assert "\n4 of 22 jobs have their result.\n" in old  # tables of jobs may follow
     assert status(world.CAMPAIGN).startswith("Campaign small: 22 of 22 jobs have their result.")

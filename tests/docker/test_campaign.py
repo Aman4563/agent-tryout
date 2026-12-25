@@ -35,6 +35,7 @@ from tryout.campaign import doctor, loop, machine, manifest, run
 from tryout.campaign.loop import run_campaign
 from tryout.campaign.setup import Keys
 from tryout.cli import app
+from tryout.env.recipe import load_recipe
 from tryout.queue import db
 from tryout.sandbox import allowance, docker
 from tryout.sandbox.container import AgentSandbox, RelaySetup
@@ -44,6 +45,7 @@ from tryout.secrets import cloudflare
 pytestmark = pytest.mark.docker
 
 NAME = "e2e-toy"
+CLICK_LEAVES_OUT = load_recipe("click").ignore_globs
 KEPT = {
     "run.json", "meta.json", "native.ndjson", "stderr.log", "trajectory.jsonl", "agent.diff",
     "proxy.jsonl", "session", "exports", "grading.json",
@@ -107,12 +109,19 @@ def toy(
     _, validation = toy_task(toy_sha, root, monkeypatch)
     store.write_validation(validation.model_copy(update={"image_digest": image}))
 
-    def build(*configs: dict[str, Any], samples: int = 1, **changes: Any) -> Toy:
+    def build(
+        *configs: dict[str, Any],
+        samples: int = 1,
+        left_out: list[str] | None = None,
+        **changes: Any,
+    ) -> Toy:
         hashes = {"toy-1": store.task_hash("toy-1")}
         # The clock and the disk are real ones here, and room is waited for without an end.
         at_once = {"fault_pause_minutes": 0, "disk_floor_gb": 0}
+        globs = [*RECIPE.ignore_globs, *(left_out or [])]
+        recipe = RECIPE.model_copy(update={"ignore_globs": globs})
         world.around(
-            root, RECIPE, hashes, *configs, name=NAME, samples=samples, limits=at_once, **changes
+            root, recipe, hashes, *configs, name=NAME, samples=samples, limits=at_once, **changes
         )
         return Toy(root, cache, image)
 
@@ -185,6 +194,29 @@ def test_an_agent_cannot_have_its_run_made_again(toy: Callable[..., Toy]) -> Non
         assert record.exit == "over_limit"
         assert record.harness_reason == f"tree_refused: a collected tree was refused ({code})"
         assert campaign.grading(name).verdict == "not_solved"
+    assert campaign.left() == []
+
+
+def test_a_virtual_environment_beside_the_right_fix_does_not_cost_it(
+    toy: Callable[..., Toy],
+) -> None:
+    """``python -m venv`` makes a link to the image's Python, out of the workspace. In the folders
+    that click's recipe leaves out it is never packed. Anywhere else such a link is refused."""
+    kept = {"dot-venv": ".venv", "venv": "venv", "tox": ".tox/py"}
+    refused = {"other-venv": "gold-venv:env", "link-out": "gold-link-out"}
+    configs = [{**agent(f"gold-venv:{folder}"), "id": name} for name, folder in kept.items()]
+    configs += [{**agent(mode), "id": name} for name, mode in refused.items()]
+    campaign = toy(*configs, left_out=CLICK_LEAVES_OUT)
+    assert campaign.run() == "finished", campaign.said
+    for name in kept:
+        run_id = f"toy-1.{name}.s1.a1"
+        assert campaign.record(run_id).exit == "ok", name
+        assert campaign.grading(run_id).verdict == "solved", name
+    for name in refused:
+        record = campaign.record(f"toy-1.{name}.s1.a1")
+        assert record.exit == "over_limit", name
+        assert record.harness_reason == "tree_refused: a collected tree was refused (link_escapes)"
+        assert campaign.grading(record.run_id).verdict == "not_solved", name
     assert campaign.left() == []
 
 
