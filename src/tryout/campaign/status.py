@@ -68,11 +68,14 @@ def status(campaign_id: str) -> str:
     floor = load_limits().disk_floor_gb
     if waits and still is not None:
         lines.append(words.stands_still(still.reason, still.todo, still.since))
+        # Not if it is a quota that is used up.
+        if still.reason in words.ROOM and (free := machine.disk_free_gb()) < floor:
+            lines[-1] += f" {words.free_now(free)}"
     if full and not (waits and still is not None and still.reason == words.FULL):
         lines.append(words.is_full(floor, mine))
     for lane in open_:
         if lane.state == "halted":
-            why = words.stopped(lane.reason or "", campaign_id, floor)
+            why = words.stopped(lane.reason or "", campaign_id)
             lines.append(f"{lane.lane} waits for you. {why}")
         elif not waits and _waits(lane) and lane.until is not None:
             lines.append(f"{lane.lane} goes on at {words.when(lane.until)}: {lane.reason}.")

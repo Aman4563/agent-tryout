@@ -9,7 +9,7 @@ this takes days, and the runner does it alone. `NAME` is that of the campaign's 
 
 - **"A runner has been at work since …"**: all is well, also if the campaign stands still. Then the
   last line says why, since when, and when it goes on by itself. You may have to start Docker Desktop,
-  or to make room on a full disk. It says so.
+  or to make room on the disk. It says so.
 - **"No runner is at work."**: it says how the last one ended. Start it again, as below. Nothing is lost.
   It is always so after a restart of the computer, as the runner does not start by itself.
 - **"… waits for you."**: do what the line says, then start it with `--resume`.
@@ -38,11 +38,14 @@ allowance is used up.
 ## When something is wrong
 
 - **Docker or the network is gone:** the runner waits, however long it takes, and goes on by itself.
-- **The disk is full** (less than 1 GB is free): it waits in the same way, until 20 GB are free. Make
-  room before you stop it or restart the computer: a run that has just ended may be in its memory
-  alone, and would be made again. So is one whose agent was at work while the disk was full.
-- **Less than 20 GB are free, and the disk was not full:** no run begins. If that lasts for ten
-  minutes, the campaign stops and waits for you. Make room, and add `--resume`.
+- **Less than 20 GB of the disk are free:** no run begins. The runner waits in the same way until you
+  have made room. `status` says how much is free.
+- **The disk is full** (less than 1 GB is free): the same, until 20 GB are free. Make room before you
+  stop the runner or restart the computer: a run that has just ended may be in its memory alone, and
+  would be made again. So is one whose agent was at work while the disk was full.
+- **Docker's own disk is full, though the Mac has room:** the campaign stops after three failed runs in
+  a row; raise the disk usage limit in the settings of Docker Desktop (to lower it deletes all images),
+  and add `--resume`.
 - **Anything else that fails** is tried again for ten minutes. Then the runner ends and says why.
 - **The model's service is down:** there is nothing to do. The runner tries again after half an hour,
   then after one, two and four hours, then every six, for as long as it takes. No such run is a result

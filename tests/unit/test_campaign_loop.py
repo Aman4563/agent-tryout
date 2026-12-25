@@ -257,20 +257,19 @@ def test_without_the_secret_scanner_nothing_is_begun(
     assert scene.plans == []
 
 
-def test_a_full_disk_waits_for_a_person(scene: Scene) -> None:
+def test_too_little_room_for_the_next_run_needs_room_and_no_other_help(scene: Scene) -> None:
     def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
         recorded("fix")(plan, use, staging)
         scene.disk = 12.0
+        scene.time.later(lambda: setattr(scene, "disk", 20.0), hours=30)
 
     scene.leaves = {FIRST: left}
-    assert scene.run() == "stopped"
-    # The run that filled it counts.
-    assert scene.jobs()[FIRST] == "done" and scene.names() == [FIRST]
-    assert scene.told("20 GB", "--resume")
-    # Said to go on, it looks again before it starts anything.
-    assert scene.run(resume=True) == "stopped" and scene.names() == [FIRST]
-    scene.disk = 50.0
-    assert scene.run(resume=True) == "finished"
+    assert scene.run() == "finished"
+    # The run that filled it counts, and nothing else began before there was room.
+    assert scene.names() == ALL and set(scene.jobs().values()) == {"done"}
+    assert record(ALL[1]).started_at - record(FIRST).ended_at == timedelta(hours=30)
+    assert scene.told("Too little of the disk is free. Make room until 20 GB are free")
+    assert not any("--resume" in text for text in scene.said + scene.notices)
 
 
 def test_no_run_starts_that_could_not_end_in_time(scene: Scene) -> None:

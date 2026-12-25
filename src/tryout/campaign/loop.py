@@ -326,10 +326,6 @@ class Runner:
                 self._wait(lane, start)
             elif not self._computer_is_ready(lane):
                 return "time"
-            elif not self.patience.for_room(self._too_late):
-                if self._too_late():
-                    return "time"
-                self._halt_all(words.DISK)
             else:
                 self._next(lane)
             self.patience.works()
@@ -419,7 +415,9 @@ class Runner:
         if not self.patience.for_docker(self._too_late):
             return False
         # A scripted agent needs no network.
-        return not self._cost(lane.lane) or self.patience.for_network(self._too_late)
+        if self._cost(lane.lane) and not self.patience.for_network(self._too_late):
+            return False
+        return self.patience.for_room(self._too_late)
 
     # --- From a kept run to a settled job ---
 
@@ -590,8 +588,8 @@ class Runner:
             )
         else:
             halted = sorted({lane.reason or "" for lane in lanes if lane.state == "halted"})
-            floor, reason = self.limits.disk_floor_gb, ", and ".join(halted)
-            why = " ".join(words.stopped(each, self.id, floor) for each in halted)
+            reason = ", and ".join(halted)
+            why = " ".join(words.stopped(each, self.id) for each in halted)
             text = f"The campaign waits for you. {why} {self.have()}."
         self.journal.step("ends", end)
         if end == "finished":

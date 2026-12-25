@@ -36,7 +36,7 @@ disk are none of the attempts or runs that a job can have.
   free. A start looks first whether the folder of every finished run is there. If one is missing, as
   in the wrong worktree, it is refused, as the queue alone is no result.
 - Waiting: for the next day's allowance, for a model that answers nothing, for Docker, for the
-  network or for room on a full disk. The first two are a pause in the queue, so *after a crash* the
+  network or for room on the disk. The first two are a pause in the queue, so *after a crash* the
   next start waits as well, or goes on if the time has come. No pause is longer than a day
   (``max_pause_hours``), whatever the clock showed when it was stored. How long an outage has
   lasted, and so how long its pauses are, is counted from the folders of the runs. The others are

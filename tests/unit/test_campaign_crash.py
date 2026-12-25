@@ -398,11 +398,14 @@ def test_killed_while_it_waits_for_the_next_day(small: World, hours: int) -> Non
     small.check(FIRST, AGAIN, SECOND, not_graded=(FIRST,))
 
 
-def test_killed_while_docker_is_away(small: World) -> None:
-    def away(scene: Scene) -> None:
-        scene.docker = False
-
-    assert small.start(away, dies("after", clock, "sleep")) is None
+@pytest.mark.parametrize(("what", "there"), [("docker", False), ("disk", 12.0)])
+def test_killed_while_it_waits_for_docker_or_for_room(
+    small: World, what: str, there: object
+) -> None:
+    """A quarter of an hour after it is missed."""
+    assert small.start(
+        lambda scene: setattr(scene, what, there), dies("after", clock, "sleep", nth=30)
+    ) is None  # fmt: skip
     told = small.start()
     assert told is not None and told["end"] == "finished"
     small.check(FIRST, SECOND)

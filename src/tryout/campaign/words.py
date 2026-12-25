@@ -4,6 +4,7 @@ and what to do about it."""
 from __future__ import annotations
 
 import errno
+import math
 import re
 import signal
 import sqlite3
@@ -66,7 +67,6 @@ OURS = "this tool or this computer failed a run, and some time may help"
 UNGRADED = "a run could not be graded"
 LEFTOVERS = "what a run left behind cannot be removed"
 KEY_FOUND = "a key was found in what a run left"
-DISK = "too little of the disk is free"
 
 # Why nothing goes on for now, and what there is to do about it.
 DOCKER = "Docker does not answer"
@@ -74,7 +74,8 @@ START_DOCKER = "Start Docker Desktop: the campaign goes on by itself as soon as 
 NETWORK = "the model's service cannot be reached"
 WHEN_IT_IS_BACK = "The campaign goes on by itself as soon as the network is back."
 FULL = "the disk is full"
-MAKE_ROOM = "Make some room within ten minutes, and the campaign goes on by itself."
+LITTLE_ROOM = "too little of the disk is free"
+ROOM = (FULL, LITTLE_ROOM)
 FAILS = "a step fails on this computer"
 TRIED_AGAIN = "It is tried again for ten minutes."
 GONE = "no runner was at work, as after a crash or a power cut"
@@ -162,16 +163,17 @@ def on_waking_up(how: timedelta) -> str:
     )
 
 
-def little_room(floor_gb: float) -> str:
-    return f"less than {floor_gb:g} GB of the disk are free"
-
-
 def make_room(floor_gb: float) -> str:
-    """What to do about a full disk. A run begins only with so much free, so less would not do."""
+    """What to do about too little room, or none at all. A run begins only with so much free."""
     return (
         f"Make room until {floor_gb:g} GB are free, and the campaign goes on by itself. Nothing is "
         "lost meanwhile."
     )
+
+
+def free_now(gb: float) -> str:
+    """Rounded down, or 19.96 GB would seem to be the 20 that it waits for."""
+    return f"Free now: {math.floor(gb * 10) / 10:g} GB."
 
 
 def is_full(floor_gb: float, at_work: bool) -> str:
@@ -245,7 +247,7 @@ def _refused(status: int, campaign: str) -> str:
     )
 
 
-def stopped(reason: str, campaign: str, floor_gb: float) -> str:
+def stopped(reason: str, campaign: str) -> str:
     """Why nothing goes on without a person, and what that person can do."""
     log = config.LOGS / f"{campaign}.jsonl"
     then = f"Then go on with `uv run tryout run {campaign} --resume`."
@@ -258,8 +260,6 @@ def stopped(reason: str, campaign: str, floor_gb: float) -> str:
         )
     if status is not None:
         return f"{_refused(int(status[0]), campaign)} {then}"
-    if reason == DISK:
-        return f"Less than {floor_gb:g} GB of the disk are free. Make some room. {then}"
     if reason == KEY_FOUND:
         return (
             "In what a run left, there was a key. It is removed from there, but it should never "

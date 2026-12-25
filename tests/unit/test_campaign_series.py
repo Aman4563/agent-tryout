@@ -47,9 +47,9 @@ TOLD = [
     (on(27, 7, 30), DAY),
     (on(28, 0, 15), "Docker does not answer. Start Docker Desktop"),
     (on(28, 1, 30), DAY),
-    # On the 29th the disk was full for seven minutes.
+    # On the 29th there was too little room for seven minutes.
     (on(29, 0, 42), DAY),
-    (on(30, 0, 15), "Less than 20 GB of the disk are free. `uv run tryout status small` says what"),
+    (on(30, 0, 15), "too little of the disk is free. Make room until 20 GB are free"),
     (on(30, 9, 30), DAY),
     # On the 31st there was no power, and the owner found that out by looking.
     (on(31, 8, 20), DAY),
@@ -101,12 +101,9 @@ def test_thirteen_days_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     then(on(29, 0), disk(12))
     then(on(29, 0, 12), disk(90))
     then(on(30, 0), disk(12))
-    assert scene.run() == "stopped"
-
-    time.at = on(30, 9)  # the owner makes some room, and goes on
-    scene.disk = 90
+    then(on(30, 9), disk(90))  # the owner makes some room
     with pytest.raises(PowerCut):
-        scene.run(resume=True)
+        scene.run()
 
     time.at = on(31, 8)
     then(on(33, 12), pressed)
@@ -150,7 +147,7 @@ def test_thirteen_days_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         for day in still.days():
             assert f": {still.reason}." in (days / f"{day.isoformat()}.md").read_text()
     assert (
-        "- 00:15 to 09:00: too little of the disk is free." in (days / "2026-12-30.md").read_text()
+        "- 00:05 to 09:00: too little of the disk is free." in (days / "2026-12-30.md").read_text()
     )
     # A page is written again when a standstill of its day is over. It stays one of its day.
     old = (days / "2026-12-26.md").read_text()

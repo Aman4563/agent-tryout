@@ -111,6 +111,19 @@ def test_a_docker_that_comes_and_goes_is_told_too(
     assert 2 <= len(scene.notices) <= 3 and "Finished" in scene.notices[-1]
 
 
+def test_docker_that_is_gone_after_every_run_is_told_every_time(scene: Scene) -> None:
+    """Somebody has to start it each time. Only room on the disk comes and goes by itself."""
+
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        recorded("fix")(plan, use, staging)
+        scene.docker = False
+        scene.time.later(lambda: setattr(scene, "docker", True), minutes=20)
+
+    scene.service = lambda: left
+    assert scene.run() == "finished"
+    assert sum("Docker does not answer" in text for text in scene.notices) == 3
+
+
 def test_the_wait_for_the_next_day_is_told_with_its_end(scene: Scene) -> None:
     seen: list[str] = []
     scene.leaves = dict.fromkeys(ALL, FULL_DAY)
@@ -396,15 +409,6 @@ def test_too_little_room_for_a_run_may_become_enough(scene: Scene, minutes: int)
     scene.disk = 12.0
     scene.time.later(lambda: setattr(scene, "disk", 50.0), minutes=minutes)
     assert scene.run() == "finished" and len(scene.notices) == 1
-
-
-def test_too_little_room_for_a_run_waits_for_a_person_after_ten_minutes(scene: Scene) -> None:
-    began = scene.time.now()
-    scene.disk = 12.0
-    assert scene.run() == "stopped" and scene.plans == []
-    assert timedelta(minutes=10) <= scene.heard[0] - began <= timedelta(minutes=11)
-    assert len(scene.notices) == 1 and "20 GB" in scene.notices[0]
-    assert "20 GB" in status(world.CAMPAIGN) and here(scene.heard[0]) in status(world.CAMPAIGN)
 
 
 def test_a_notice_that_cannot_be_shown_is_no_error(monkeypatch: pytest.MonkeyPatch) -> None:

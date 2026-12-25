@@ -2,17 +2,16 @@
 of it lasts for long without a word.
 
 - A pause has its end, by the clock on the wall.
-- Docker and the network are waited for as long as it takes, and so is room on a full disk. That
-  comes first, whatever else is missing: without it nothing can be kept, and Docker shuts down. The
-  wait is over once there is room for a run again, so that whoever makes it bit by bit hears of one
-  standstill and not of many.
+- Docker, the network and room for a run are waited for as long as it takes. A full disk comes
+  first, whatever else is missing: without any room nothing can be kept, and Docker shuts down. That
+  wait too is over once there is room for a run again, so that whoever makes it bit by bit hears of
+  one standstill and not of many.
 - A step that fails for want of room is tried again every few minutes, for as long as it takes too.
 - What fails for another reason is tried again for ten minutes: Docker may be slow, or a file
   locked. Then a person has to look."""
 
 from __future__ import annotations
 
-import math
 import sqlite3
 import subprocess
 from collections.abc import Callable
@@ -52,6 +51,7 @@ class Patience:
         self.stills = stills
         self._floor_gb = max(floor_gb, machine.FULL_GB)
         self._full_disk: Lack = (words.FULL, words.make_room(self._floor_gb))
+        self._little_room: Lack = (words.LITTLE_ROOM, words.make_room(self._floor_gb))
         self._enough = clock.awake()  # when there was last room for a run
         self._missing: Lack | None = None  # what it stands still for
         self._quota = False  # it is room, but the disk doesn't show that
@@ -68,10 +68,8 @@ class Patience:
         return self._for(lambda: None if machine.network_answers() else network, too_late)
 
     def for_room(self, too_late: Callable[[], bool]) -> bool:
-        """Wait until enough of the disk is free for a run, for ten minutes. If the disk was full,
-        that is waited for before all else, and without an end."""
-        little = words.little_room(self._floor_gb), words.MAKE_ROOM
-        return self._for(lambda: None if self._has_room() else little, too_late, longest_s=LONG_S)
+        """Wait until enough of the disk is free for a run."""
+        return self._for(lambda: None if self._has_room() else self._little_room, too_late)
 
     def _has_room(self) -> bool:
         enough = machine.disk_free_gb() >= self._floor_gb
@@ -83,22 +81,15 @@ class Patience:
         """Whether the disk is full, or was, and there has been no room for a run since."""
         return not self._has_room() and machine.disk_was_full(self._enough)
 
-    def _for(
-        self,
-        lacks: Callable[[], Lack | None],
-        too_late: Callable[[], bool],
-        longest_s: float = math.inf,
-    ) -> bool:
+    def _for(self, lacks: Callable[[], Lack | None], too_late: Callable[[], bool]) -> bool:
         """Wait until nothing is missing, and before that for a full disk. False if it got too late
-        meanwhile, or if it takes longer than ``longest_s``, which a full disk may."""
+        meanwhile."""
         waits: Lack | None = None
-        since = 0.0
         while now := self._full_disk if self._too_full() else lacks():
             if now != waits:
-                waits, since = now, clock.awake()
+                waits = now
                 self._stand_still(now)
-            too_long = now != self._full_disk and clock.awake() - since >= longest_s
-            if too_late() or too_long:
+            if too_late():
                 self._missing = None
                 self.stills.end()
                 return False

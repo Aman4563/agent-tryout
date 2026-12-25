@@ -2,7 +2,8 @@
 
 It is kept in a file beside the queue, so that ``status`` and the page of the day can say it while
 the runner waits, and also when it is gone. What lasts for more than ten minutes is told on the
-screen too, once for each reason until a run is made again.
+screen too, once for each reason until a run is made again. Room on the disk can come and go with
+every run, so that is told twice a day at most.
 
 Nothing here raises. A campaign goes on if this cannot be written, as on a full disk, and the owner
 is told all the same. It is kept in memory then, and written as soon as it can be. A file that is
@@ -186,7 +187,8 @@ class Stills:
         if last is None or last.ended is not None or (last.until and now >= last.until):
             return
         self._sign()
-        news = last.reason not in self._kept.told
+        often = last.reason in words.ROOM and self._today(last.reason) >= 2
+        news = last.reason not in self._kept.told and not often
         if news and self._idle is not None and now - self._idle > NEWS:
             last.since = min(last.since, self._idle)
             self._idle = None
@@ -228,6 +230,11 @@ class Stills:
         self._save()
 
     # ---
+
+    def _today(self, reason: str) -> int:
+        """How often it has stood still for that on this day, for long and before this time."""
+        today, before = day_of(clock.now()), self._kept.stills[:-1]
+        return sum(still.reason == reason and today in still.days() for still in before)
 
     def _last(self) -> Still | None:
         return self._kept.stills[-1] if self._kept.stills else None

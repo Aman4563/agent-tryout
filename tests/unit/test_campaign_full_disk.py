@@ -1,5 +1,6 @@
-"""A full disk ends no campaign. The runner waits for as long as it takes, says so once, loses no
-result, and goes on by itself as soon as there is room."""
+"""A full disk ends no campaign, and nor does one with too little room for a run. The runner waits
+for as long as it takes, says so once, loses no result, and goes on by itself as soon as there is
+room."""
 
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from tests.unit.campaign_world import (
     relay_says,
     solved,
 )
+from tests.unit.test_campaign_loop import used
 from tests.unit.test_campaign_sleep import not_made, not_read, nth
 from tryout import config, store
 from tryout.campaign import loop, machine, run, stills
@@ -43,6 +45,7 @@ from tryout.spike import Plan
 FIRST, SECOND = ALL[:2]
 MINUTE = timedelta(minutes=1)
 FULL = "the disk is full"
+LITTLE = "too little of the disk is free"
 A_RUN = allowance.neurons(30_444, 72)
 
 
@@ -123,8 +126,17 @@ def nothing_was_lost(scene: Scene) -> None:
     assert not list(config.STAGING.glob("*"))
 
 
-@pytest.mark.parametrize("free", [0.0, 0.5], ids=["not a byte", "half a GB"])
-def test_full_from_the_first_step_for_an_hour(scene: Scene, disk: FullDisk, free: float) -> None:
+no_room_is_left = pytest.mark.parametrize(
+    ("free", "what"),
+    [(0.0, FULL), (0.5, FULL), (19.96, LITTLE)],
+    ids=["not a byte", "half a GB", "too little for a run"],
+)
+
+
+@no_room_is_left
+def test_no_room_from_the_first_step_on_for_an_hour(
+    scene: Scene, disk: FullDisk, free: float, what: str
+) -> None:
     began, seen = scene.time.now(), list[str]()
     full(scene, free, hours=1)
     looks(scene, seen, minutes=30)
@@ -132,10 +144,11 @@ def test_full_from_the_first_step_for_an_hour(scene: Scene, disk: FullDisk, free
     nothing_was_lost(scene)
     told, finished = scene.notices
     assert 10 * MINUTE <= scene.heard[0] - began <= 11 * MINUTE
-    assert FULL in told and here(began) in told and "20 GB" in told and "Finished" in finished
+    assert what in told and here(began) in told and "20 GB" in told and "Finished" in finished
     # Without a byte and without any file of an earlier start, nobody else can know since when.
-    assert FULL in seen[0].lower() and (here(began) in seen[0] or not free)
-    assert "- 09:00 to 10:00: the disk is full." in page(24)
+    assert what in seen[0].lower() and (here(began) in seen[0] or not free)
+    assert "Make room until 20 GB are free" in seen[0]
+    assert f"- 09:00 to 10:00: {what}." in page(24)
 
 
 @pytest.mark.parametrize(
@@ -174,9 +187,9 @@ def test_full_in_the_middle_of_saving_a_run(scene: Scene, disk: FullDisk, place:
     assert scene.told("The disk is full. Make room until 20 GB are free")
 
 
-@pytest.mark.parametrize("free", [0.0, 0.5], ids=["not a byte", "half a GB"])
-def test_full_for_ever_is_waited_for_and_told_sparingly(
-    scene: Scene, disk: FullDisk, free: float
+@no_room_is_left
+def test_no_room_for_ever_is_waited_for_and_told_sparingly(
+    scene: Scene, disk: FullDisk, free: float, what: str
 ) -> None:
     def pressed() -> NoReturn:
         raise KeyboardInterrupt
@@ -189,8 +202,8 @@ def test_full_for_ever_is_waited_for_and_told_sparingly(
         scene.run()
     assert scene.time.now() - began == timedelta(days=10), "it was still waiting"
     a_day = Counter(at.date() for at in scene.heard)
-    assert max(a_day.values()) <= 2 and FULL in scene.notices[0]
-    assert "A runner has been at work" in seen[0] and FULL in seen[0]
+    assert max(a_day.values()) <= 2 and what in scene.notices[0]
+    assert "A runner has been at work" in seen[0] and what in seen[0]
     assert here(began + 20 * MINUTE) in seen[0]
     scene.disk = 90.0
     assert scene.run() == "finished"
@@ -508,15 +521,68 @@ def test_whoever_makes_room_bit_by_bit_is_waited_for(scene: Scene) -> None:
     assert scene.told("The disk is full.") and scene.told("The campaign goes on.")
 
 
-def test_too_little_room_for_a_run_is_waited_for_without_an_end_only_once_it_was_none(
-    scene: Scene,
-) -> None:
-    scene.disk = 12.0
-    scene.time.later(lambda: setattr(scene, "disk", 0.4), minutes=8)
-    scene.time.later(lambda: setattr(scene, "disk", 12.0), minutes=20)
-    scene.time.later(lambda: setattr(scene, "disk", 90.0), hours=5)
+def test_a_disk_that_fills_slowly_is_told_as_what_it_is(scene: Scene) -> None:
+    """Too little room for a run comes first. And ``status`` says how far the owner is with it."""
+    seen: list[str] = []
+    scene.disk = 19.96  # which is not yet 20
+    for hours, free in ((2, 0.4), (4, 5.0), (6, 90.0)):
+        looks(scene, seen, hours=hours - 1)
+        scene.time.later(lambda free=free: setattr(scene, "disk", free), hours=hours)
     assert scene.run() == "finished"
     nothing_was_lost(scene)
+    first, second, finished = scene.notices
+    assert LITTLE in first and FULL in second and "Finished" in finished
+    assert "- 09:00 to 11:00: too little of the disk is free." in page(24)
+    assert "- 11:00 to 15:00: the disk is full." in page(24)
+    for said, what, free in zip(seen, (LITTLE, FULL, FULL), ("19.9", "0.4", "5"), strict=True):
+        assert what in said and "until 20 GB are free" in said and f"Free now: {free} GB." in said
+
+
+@pytest.mark.parametrize(("free", "what"), [(0.4, FULL), (19.5, LITTLE)])
+def test_room_that_comes_and_goes_with_every_run_is_told_twice_a_day_at_most(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free: float, what: str
+) -> None:
+    scene = a_scene(tmp_path, monkeypatch, samples=6)  # twelve jobs, and four have room in a day
+
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        used(250_000, 8_000)(plan, use, staging)
+        full(scene, free, hours=1)
+
+    scene.service = lambda: left
+    assert scene.run() == "finished"
+    told = [at for at, text in zip(scene.heard, scene.notices, strict=True) if what in text]
+    # Each day anew: nobody has to remember what was said the day before.
+    assert Counter(at.day for at in told) == {24: 2, 25: 2, 26: 2}
+    assert page(25).count(what) == 4, "the page has all of them"
+
+
+def test_a_third_want_of_room_on_one_day_is_told_on_the_next(scene: Scene) -> None:
+    """Or it could last for days without a word."""
+    hours, ended = [72, 1, 1], list[datetime]()
+
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        recorded("fix")(plan, use, staging)
+        ended.append(scene.time.now())
+        if hours:
+            full(scene, 19.5, hours=hours.pop())
+
+    scene.service = lambda: left
+    assert scene.run() == "finished"
+    cost_no_job_a_try()
+    told = [at for at, text in zip(scene.heard, scene.notices, strict=True) if LITTLE in text]
+    assert [at.day for at in told] == [24, 24, 25] and (told[2].hour, told[2].minute) == (0, 0)
+    assert here(ended[2]) in scene.notices[2]
+
+
+def test_a_quota_shows_no_room_that_would_seem_to_be_enough(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[str] = []
+    over = scene.time.now() + timedelta(hours=2)
+    step_fails(monkeypatch, db, "claim_next", queue_full(), lambda: scene.time.now() < over)
+    looks(scene, seen, hours=1)
+    assert scene.run() == "finished"
+    assert FULL in seen[0] and "Free now" not in seen[0]
 
 
 def test_the_time_that_the_owner_gave_is_up_on_a_full_disk_too(
@@ -526,6 +592,16 @@ def test_the_time_that_the_owner_gave_is_up_on_a_full_disk_too(
     disk.fills = lambda write: "/days" in write  # the first run is settled
     assert scene.run(until=until) == "time" and scene.names() == [FIRST]
     assert scene.disk == 0 and scene.time.now() < until
+    assert "in the time that you gave" in status(world.CAMPAIGN)
+    scene.disk = 90.0
+    assert scene.run() == "finished"
+    nothing_was_lost(scene)
+
+
+def test_and_so_it_is_with_too_little_room_for_a_run(scene: Scene) -> None:
+    until = scene.time.now() + 90 * MINUTE
+    scene.time.later(lambda: setattr(scene, "disk", 12.0), minutes=5)  # in the first run
+    assert scene.run(until=until) == "time" and scene.names() == [FIRST]
     assert "in the time that you gave" in status(world.CAMPAIGN)
     scene.disk = 90.0
     assert scene.run() == "finished"
