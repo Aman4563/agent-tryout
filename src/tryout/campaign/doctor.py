@@ -100,7 +100,7 @@ def next_step(campaign_id: str) -> str:
             f"Campaign {who.campaign} is at work, and there can be only one at a time. Start this "
             f"one when it has ended, with `{run}`."
         )
-    open_ = [lane for lane in lanes if lane.done + lane.dropped < lane.total]
+    open_ = [lane for lane in lanes if words.is_open(lane)]
     if lanes and not open_:
         return (
             "The campaign is finished. Build its report with `uv run tryout report --campaign "

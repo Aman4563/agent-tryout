@@ -307,7 +307,7 @@ class Runner:
     def work(self) -> End:
         while True:
             _leave_out_dropped(self.conn, self.setup.campaign, self.say)
-            unfinished = [s for s in db.lane_status(self.conn) if s.done + s.dropped < s.total]
+            unfinished = [s for s in db.lane_status(self.conn) if words.is_open(s)]
             lanes = [lane for lane in unfinished if lane.state != "halted"]
             if not lanes:
                 return "stopped" if unfinished else "finished"
@@ -327,8 +327,8 @@ class Runner:
                 self._wait(lane, start)
             elif not self._computer_is_ready(lane):
                 return "time"
-            else:
-                self._next(lane)
+            elif not _leave_out_dropped(self.conn, self.setup.campaign, self.say):
+                self._next(lane)  # or it was dropped while the runner waited: look again
             self.patience.works()
 
     def _next(self, lane: LaneStatus) -> None:

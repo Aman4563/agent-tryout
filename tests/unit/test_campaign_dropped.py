@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from tests.unit import campaign_world as world
 from tests.unit import factories
 from tests.unit.campaign_world import Scene, recorded, solved
+from tests.unit.test_campaign_full_disk import UNSAVED
 from tryout import config, freeze, store
 from tryout.campaign import manifest, stills
 from tryout.campaign.lock import alone
@@ -219,3 +220,36 @@ def test_why_the_campaign_stands_still_stays_the_first_thing_said(scene: Scene) 
         kept.begin("Docker does not answer", "Start Docker Desktop.")
         said = status(world.CAMPAIGN)
     assert said.index("Docker does not answer") < said.index(SAID)
+
+
+@pytest.mark.parametrize("what", ["docker", "network", "disk"])
+def test_a_task_that_is_dropped_while_the_runner_waits_gets_no_run(scene: Scene, what: str) -> None:
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        recorded("fix")(plan, use, staging)
+        good = getattr(scene, what)
+        gone = 12.0 if what == "disk" else False
+        scene.time.later(lambda: setattr(scene, what, gone), minutes=0.5)
+        scene.time.later(lambda: freeze.drop_task(TASKS[1], "a fault of ours"), hours=1)
+        scene.time.later(lambda: setattr(scene, what, good), hours=2)
+
+    def a_minute(run: RunRecord) -> Grading:
+        scene.time.pass_(minutes=1)  # so that it is gone before the next claim
+        return solved(run)
+
+    first = f"{TASKS[0]}.hosted.s1.a1"
+    scene.leaves, scene.grades = {first: left}, {first: a_minute}
+    assert scene.run() == "finished"
+    assert not [name for name in scene.names() if name.startswith(f"{TASKS[1]}.")]
+    assert len(scene.names()) == 6
+
+
+def test_the_report_calls_no_lost_run_of_a_dropped_task_unsolved(scene: Scene) -> None:
+    full = recorded("fix", void_reason=UNSAVED, disk_full=True)
+    names = [ITS_RUN.replace(".a1", f".a{n}") for n in (1, 2, 3)]
+    scene.leaves = {names[0]: full, names[1]: full, names[2]: and_drop(full)}
+    assert scene.run() == "finished"
+    built = CliRunner().invoke(app, ["report", "--campaign", world.CAMPAIGN, "--out", "report"])
+    assert built.exit_code == 0, built.output
+    written = (config.REPO_ROOT / "report" / "README.md").read_text()
+    lost = "runs left out: 3, not counted, as they say nothing about the agent: 3 |"
+    assert lost in written

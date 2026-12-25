@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 
 from tryout import config
 from tryout.grade.gates import shown
-from tryout.queue.db import Job
+from tryout.queue.db import Job, LaneStatus
 from tryout.queue.governor import (
     ASLEEP,
     DISK_FULL,
@@ -352,6 +352,12 @@ def _refused(status: int, campaign: str) -> str:
     )
 
 
+def is_open(lane: LaneStatus) -> bool:
+    """Whether it has jobs left, or a key was found that a person has to hear of, if in its last
+    run."""
+    return lane.done + lane.dropped < lane.total or lane.reason == KEY_FOUND
+
+
 def stopped(reason: str, campaign: str) -> str:
     """Why nothing goes on without a person, and what that person can do."""
     log = config.LOGS / f"{campaign}.jsonl"
@@ -367,9 +373,9 @@ def stopped(reason: str, campaign: str) -> str:
         return f"{_refused(int(status[0]), campaign)} {then}"
     if reason == KEY_FOUND:
         return (
-            "In what a run left, there was a key. It is removed from there, but it should never "
-            f"have got that far. Publish nothing from runs/{campaign} before somebody knows how. "
-            + look
+            f"In what a run left, there was a key: publish nothing from runs/{campaign} before "
+            "somebody knows how it got there. It is removed from there, but it should never have "
+            f"got that far. {look}"
         )
     if reason == UNGRADED:
         return (

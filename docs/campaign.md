@@ -8,8 +8,8 @@ this takes days, and the runner does it alone. `NAME` is that of the campaign's 
 `uv run tryout status NAME` says it, also while the runner is at work. Look for one of these lines:
 
 - **"A runner has been at work since …"**: all is well, also if the campaign stands still. Then the
-  last line says why, since when, and when it goes on by itself. You may have to start Docker Desktop,
-  or to make room on the disk. It says so.
+  line "The campaign has stood still since …" says why, since when, and when it goes on by itself.
+  You may have to start Docker Desktop, or to make room on the disk. It says so.
 - **"No runner is at work."**: it says how the last one ended. Start it again, as below. Nothing is lost.
   It is always so after a restart of the computer, as the runner does not start by itself.
 - **"… waits for you."**: do what the line says, then start it with `--resume`.
