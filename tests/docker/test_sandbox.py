@@ -520,6 +520,36 @@ def test_a_tunnel_the_far_end_never_closes_is_in_the_log(
         docker.run(["rm", "-f", name], check=False)
 
 
+def test_an_agent_cannot_bring_the_proxy_down(make_sandbox: SandboxFactory, tmp_path: Path) -> None:
+    """One that did not end by itself is a fault of ours, and the run would be made again. Some
+    8,000 requests that nobody finishes were enough for that."""
+    box = make_sandbox()
+    flood = """import resource, socket
+most = resource.getrlimit(resource.RLIMIT_NOFILE)[1]
+resource.setrlimit(resource.RLIMIT_NOFILE, (most, most))
+proxy, held = (socket.gethostbyname("egress"), 3128), []
+for _ in range(10000):
+    try:
+        held.append(socket.create_connection(proxy, timeout=10))
+    except OSError as error:
+        print(error)
+        break
+    try:
+        held[-1].sendall(b"CONNECT " + b"x" * 16000)
+    except OSError:
+        pass  # turned down
+print(len(held))"""
+    with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
+        box.exec_agent(["python3", "-c", flood], out, err, None, timeout_s=120)
+    said = (tmp_path / "out").read_text().split()
+    print(f"\nthe proxy was asked for {' '.join(said)} connections at once")
+    assert box.remove_agent() is True and box.stop_proxy() is True
+    assert said == ["10000"]
+    log = read_proxy_log(box.proxy_log())
+    assert {entry.reason for entry in log} == {"bad-request", "too-many-connections"}
+    assert len(log) > 9000 and {entry.decision for entry in log} == {"deny"}
+
+
 def test_agent_has_no_ipv6_address_but_loopback(make_sandbox: SandboxFactory) -> None:
     box = make_sandbox()
     lines = sh(box, "cat /proc/net/if_inet6", check=True).stdout.decode().splitlines()

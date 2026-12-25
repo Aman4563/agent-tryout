@@ -580,3 +580,45 @@ def test_bytes_are_counted_when_forwarded_not_when_the_far_end_reads_them() -> N
         return count.total
 
     assert asyncio.run(scenario()) == 5
+
+
+# --- An agent cannot bring the proxy down ---
+
+
+def test_no_more_connections_are_held_than_there_is_memory_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A request that is not finished is held for half a minute, and some 8,000 of them took more
+    memory than the proxy has. One that dies is a fault of ours: the run would be made again."""
+    monkeypatch.setattr(egress, "MAX_CONNECTIONS", 3)
+
+    Stream = tuple[asyncio.StreamReader, asyncio.StreamWriter]
+
+    async def client(proxy_port: int, up_port: int) -> bytes:
+        async def begin() -> Stream:
+            reader, writer = await asyncio.open_connection("127.0.0.1", proxy_port)
+            writer.write(b"CONNECT evil.example.com:443 HTTP/1.1\r\n")
+            return reader, writer
+
+        async def answer(stream: Stream, rest: bytes = b"") -> bytes:
+            reader, writer = stream
+            writer.write(rest)
+            said = await reader.read()
+            writer.close()
+            return said.split(b"\r\n")[0] + b"\n"
+
+        held = [await begin() for _ in range(3)]
+        said = await answer(await asyncio.open_connection("127.0.0.1", proxy_port))
+        said += await answer(held.pop(), b"\r\n")
+        held.append(await begin())  # there is room for one again
+        for stream in held:
+            said += await answer(stream, b"\r\n")
+        return said
+
+    reply, log = asyncio.run(_with_proxy(frozenset(), frozenset({443}), "enforce", client))
+    assert reply.decode().splitlines() == [
+        "HTTP/1.1 503 Service Unavailable", *["HTTP/1.1 403 Forbidden"] * 4,
+    ]  # fmt: skip
+    assert [(entry.host, entry.decision, entry.reason) for entry in log] == [
+        ("", "deny", "too-many-connections"), *[("evil.example.com", "deny", "not-listed")] * 4,
+    ]  # fmt: skip
