@@ -135,6 +135,21 @@ def test_a_disk_that_fills_quickly_is_looked_at_at_once(
     assert len(stage.lines("asked")) == 2
 
 
+@pytest.mark.parametrize("left", [97, 99], ids=["filled", "as before"])
+def test_a_disk_that_the_agent_fills_with_its_last_act_is_looked_at_too(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch, left: int
+) -> None:
+    """Or our own files would find no room, and that would be a fault of ours."""
+    monkeypatch.setattr(disk, "_GLANCE_S", 60.0)  # the agent ends before the first one
+    real, free = shutil.disk_usage(stage.folder), [100 * GIB]
+    monkeypatch.setattr(
+        disk.shutil, "disk_usage", lambda _: real._replace(free=free.pop() if free else left * GIB)
+    )
+    result = stage.play("exit 0", f"echo {3 * GIB} 9 {3 * GIB} 9")
+    assert result.exit_code == 0 and result.capped == ("workspace" if left == 97 else None)
+    assert stage.lines("asked") == (["0 0"] if left == 97 else [])
+
+
 @pytest.mark.parametrize("error", [KeyboardInterrupt, OSError])
 def test_the_watch_ends_however_its_run_does(
     stage: Stage, monkeypatch: pytest.MonkeyPatch, error: type[BaseException]

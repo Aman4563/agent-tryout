@@ -9,7 +9,7 @@ is a root that may read every file and change none, without a network, and it kn
 First it asks the file system, which knows how much it holds. Only if that has grown by so much
 that the workspace may be over a cap are the files counted, and no further than to the cap.
 
-A look that fails or hangs decides nothing, and nothing waits for it.
+A look that fails or hangs decides nothing, and the agent's time limit does not wait for it.
 """
 
 from __future__ import annotations
@@ -67,7 +67,8 @@ class Watch:
         self._thread.start()
 
     def stop(self, *, count: bool = False) -> None:
-        """``count``: once more, whatever the file system says, before it ends."""
+        """``count``: once more, whatever the file system says, before it ends. That is done too if
+        the computer's disk has filled since the last look: it may be the agent's last act."""
         self._count_at_the_end = count
         self._ending.set()
         self._thread.join(timeout=2 * _ANSWER_S + 2 * _END_S)
@@ -81,7 +82,7 @@ class Watch:
                 if filled or time.monotonic() >= next_look:
                     self._look()
                     free, next_look = now_free, time.monotonic() + config.DISK_LOOK_S
-            if self._count_at_the_end:
+            if self._count_at_the_end or free - _free() > config.MAX_WORKSPACE_BYTES:
                 self._may = (0, 0)
                 self._look()
         finally:
