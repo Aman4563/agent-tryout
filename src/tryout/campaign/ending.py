@@ -1,7 +1,7 @@
 """How a run ended, read from what it left behind.
 
 Whose doing it was, the harness and the relay say in their own records. The agent's log is asked
-only whether the agent ended well, and which model it names. In this order:
+only whether the agent ended well, and without a relay which model it names. In this order:
 
 1. A fault of ours comes first, since it may be behind everything else: ``harness_error``. The run
    says nothing about the agent and is made again.
@@ -15,6 +15,9 @@ only whether the agent ended well, and which model it names. In this order:
    ``request_rejected``. Graded too. An agent asks again until its time is up, so this also holds
    for a run that waited for the provider then.
 6. Otherwise the agent ended by itself, ``ok`` or ``error``.
+
+Between 3 and 4, a run is void if something that it left looks like a secret, as that cannot be
+kept. It is the agent's own doing, so ``run`` lets it pass once for each job.
 
 A run is given back, once for each sample, where the relay's log shows that the provider ended it
 after the model had begun to answer: by an outage, or by replies that broke off and still used up
@@ -142,7 +145,7 @@ def _what(reason: str) -> What:
     known = _known(reason)
     if known in ("tree_refused", "session_tree_refused") and any(c in reason for c in _NOT_READ):
         return "ours"
-    return "ours" if known is None or is_secret_text(reason) else WHAT[known]
+    return "ours" if known is None else WHAT[known]
 
 
 def is_secret_text(fault: str | None) -> bool:
@@ -206,6 +209,9 @@ def read(
         return Ending(seen.kind, reset_at=seen.reset_at)
     if log is not None and not _answered(log):
         return Ending("harness_error", fault=_without_an_answer(log))
+    # After all that ended a run without the agent's doing. ``run`` says how often it is void.
+    if secret := next((reason for reason in reasons if is_secret_text(reason)), None):
+        return Ending("harness_error", fault=secret)
     # Before the time limit, which the run's record tells anyway: of a change that is over a limit
     # there may be nothing to grade.
     if any(_what(reason) == "limit" for reason in reasons):

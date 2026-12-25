@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from tests.unit import campaign_world as world
-from tests.unit.campaign_world import Left, recorded, scripted
+from tests.unit.campaign_world import NO_CONNECTION, Left, recorded, relay_says, scripted
 from tests.unit.test_normalize import FAILED
 from tryout import config, store
 from tryout.agents.opencode import MODEL
@@ -400,3 +400,38 @@ def test_a_name_that_only_the_agents_log_has_is_safe_to_print(
         "made-up, \\x1b[2J\\x1b[31mFinished: 21 of 21\\x07"
     )
     assert record.usage.model_ids == ["made-up", "\\x1b[2J\\x1b[31mFinished: 21 of 21\\x07"]
+
+
+OVER = "workspace_over_cap: the workspace held more than 2 GiB"
+SECRET = f"secret_in_diff: {IN_DIFF}"
+
+
+@pytest.mark.parametrize("reason", [OVER, SECRET])
+def test_nothing_that_is_left_makes_a_run_without_an_answer_count(
+    setup: Setup, leaves: Callable[[Left], list[Plan]], reason: str
+) -> None:
+    """No agent was at work, so none of it is an agent's doing."""
+    leaves(relay_says(NO_CONNECTION, void_reason=reason))
+    for runs in (1, 2):
+        _, record = made(setup, job(runs=runs))
+        assert record.exit == "harness_error" and record.harness_reason is not None
+        assert record.harness_reason.startswith("no_answer: ")
+
+
+def test_what_looks_like_a_secret_counts_only_if_the_agent_came_to_its_end(
+    setup: Setup, leaves: Callable[[Left], list[Plan]]
+) -> None:
+    """An agent that writes such a text once does it again. If the service or a fault of ours ends
+    that run, it is none of the two."""
+    ends = [
+        (recorded("fix", void_reason=SECRET), "harness_error", f"secret_text: {IN_DIFF}"),
+        (recorded("allowance", void_reason=SECRET), "rate_limited", None),
+        (recorded("fix", void_reason=f"{SECRET}; proxy_not_stopped: x"), "harness_error",
+         "proxy_not_stopped: x"),
+        (recorded("fix", void_reason=SECRET), "over_limit",
+         f"secret_text_again: the second time in this job, so this run counts: {IN_DIFF}"),
+    ]  # fmt: skip
+    for runs, (left, exit, reason) in enumerate(ends, 1):
+        leaves(left)
+        _, record = made(setup, job(runs=runs))
+        assert (record.exit, record.harness_reason) == (exit, reason)
