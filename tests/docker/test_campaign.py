@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
@@ -34,6 +35,7 @@ from tryout.campaign import doctor, loop, machine, manifest, run
 from tryout.campaign.loop import run_campaign
 from tryout.campaign.setup import Keys
 from tryout.cli import app
+from tryout.queue import db
 from tryout.sandbox import allowance, docker
 from tryout.sandbox.container import AgentSandbox, RelaySetup
 from tryout.schema import Grading, RunRecord
@@ -105,9 +107,9 @@ def toy(
     _, validation = toy_task(toy_sha, root, monkeypatch)
     store.write_validation(validation.model_copy(update={"image_digest": image}))
 
-    def build(*configs: dict[str, Any], samples: int = 1) -> Toy:
+    def build(*configs: dict[str, Any], samples: int = 1, **changes: Any) -> Toy:
         hashes = {"toy-1": store.task_hash("toy-1")}
-        world.around(root, RECIPE, hashes, *configs, name=NAME, samples=samples)
+        world.around(root, RECIPE, hashes, *configs, name=NAME, samples=samples, **changes)
         return Toy(root, cache, image)
 
     return build
@@ -130,14 +132,47 @@ def test_e2e_fake_gold_resolves_noop_fails(toy: Callable[..., Toy]) -> None:
 def test_fake_agent_print_token_is_redacted(
     toy: Callable[..., Toy], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """It prints its token, and its own log in its HOME has it too."""
+    """It prints its token, and its own log in its HOME has it too. Another agent writes it into
+    the workspace. That is no result, and after three times a person has to look."""
+    given: list[str] = []  # the containers that get the token
+    real = docker.run
+
+    def seen(args: list[str], **more: Any) -> Any:
+        assert FAKE_OAUTH not in " ".join(args), "every program here could read it there"
+        if FAKE_OAUTH in str(more.get("env_extra")):
+            given.append(args[args.index("--name") + 1])
+        return real(args, **more)
+
+    monkeypatch.setattr(docker, "run", seen)
     monkeypatch.setattr(loop, "read_keys", lambda setup: Keys(None, {TOKEN_ENV: FAKE_OAUTH}))
-    campaign = toy(agent("print-token"))
-    assert campaign.run() == "finished", campaign.said
-    [name] = campaign.runs()
-    assert b"[REDACTED:secret]" in (campaign.folder(name) / "native.ndjson").read_bytes()
-    assert campaign.grading(name).failure_mode == "no_change"
+    campaign = toy(agent("print-token"), agent("leak-text"))
+    assert campaign.run() == "stopped", campaign.said
+    printed = "toy-1.fake-print-token.s1.a1"
+    leaked = [f"toy-1.fake-leak-text.s1.a{n}" for n in (1, 2, 3)]
+    assert campaign.runs() == [*leaked, printed]
+    assert b"[REDACTED:secret]" in (campaign.folder(printed) / "native.ndjson").read_bytes()
+    assert campaign.grading(printed).failure_mode == "no_change"
+    for name in leaked:
+        assert (campaign.record(name).harness_reason or "").startswith("secret_in_diff: ")
     assert campaign.files_with(FAKE_OAUTH) == []
+    # No other container has it, and so none of the grader's.
+    assert given == [f"agent-{name}" for name in (printed, *leaked)]
+
+
+def test_model_mismatch_voids_run(toy: Callable[..., Toy]) -> None:
+    """The agent's log names another model than the campaign is about."""
+    other = {**agent("noop"), "id": "fake-model", "model": "report-model:x-2"}
+    campaign = toy(other, model_pins={"fake-model": "x-1"})
+    assert campaign.run() == "stopped", campaign.said
+    names = [f"toy-1.fake-model.s1.a{n}" for n in (1, 2, 3)]
+    assert campaign.runs() == names
+    for name in names:
+        record = campaign.record(name)
+        assert record.exit == "harness_error"
+        assert (record.harness_reason or "").startswith("model_mismatch: ")
+        assert not (campaign.folder(name) / "grading.json").exists()
+    with closing(db.init_db(config.QUEUE_DIR / f"{NAME}.sqlite")) as conn:
+        assert [row["state"] for row in conn.execute("SELECT state FROM jobs")] == ["retry"]
 
 
 def test_docker_restart_marks_harness_error_and_requeues(
