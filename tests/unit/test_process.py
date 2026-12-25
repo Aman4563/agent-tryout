@@ -58,9 +58,9 @@ LOG = [denied("api.test", "allow", "listed")]
 
 
 def metrics(
-    *events: Event, proxy: list[ProxyEntry] | None = None, noise: tuple[str, ...] = ()
+    *events: Event, proxy: list[ProxyEntry] | None = LOG, noise: tuple[str, ...] = ()
 ) -> ProcessMetrics:
-    return process_metrics(list(events), LOG if proxy is None else proxy, decision(*noise), RECIPE)
+    return process_metrics(list(events), proxy, decision(*noise), RECIPE)
 
 
 def test_counts_of_calls_turns_and_errors() -> None:
@@ -169,7 +169,7 @@ def missing(found: ProcessMetrics, *names: str) -> None:
 
 
 def test_nothing_is_measured_without_events_and_a_log() -> None:
-    missing(metrics(proxy=[]), *EVENT_METRICS, "blocked_egress", "retrieval_attempts")
+    missing(metrics(proxy=None), *EVENT_METRICS, "blocked_egress", "retrieval_attempts")
     # Events that show neither a turn nor a call are no record of what the agent did.
     system = says().model_copy(update={"kind": "system"})
     missing(metrics(system), *EVENT_METRICS, "retrieval_attempts")
@@ -222,10 +222,16 @@ def test_time_to_first_edit_not_measured_without_tool_kinds_or_edits() -> None:
 
 
 def test_refused_connections_not_measured_without_a_proxy_log() -> None:
-    found = metrics(call("ls"), proxy=[])
+    found = metrics(call("ls"), proxy=None)
     missing(found, "blocked_egress", "retrieval_attempts")
-    assert metrics(call("curl x"), proxy=[]).retrieval_attempts == ["curl x"]
-    assert metrics(call("ls")).blocked_egress == 0
+    assert metrics(call("curl x"), proxy=None).retrieval_attempts == ["curl x"]
+
+
+def test_an_empty_proxy_log_says_that_nothing_was_refused() -> None:
+    """It was read, and an agent that never tries to leave writes nothing into it."""
+    found = metrics(call("ls"), proxy=[])
+    assert (found.blocked_egress, found.retrieval_attempts) == (0, [])
+    assert metrics(proxy=[]).blocked_egress == 0
 
 
 def test_a_result_that_names_its_call_answers_that_one() -> None:

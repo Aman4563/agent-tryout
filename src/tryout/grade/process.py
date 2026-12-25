@@ -1,9 +1,10 @@
 """How the agent worked, read from its events and from the proxy log.
 
 A metric is None, "not measured", when what it is read from is missing, never 0 or False. Events
-with neither a turn nor a call tell nothing about the agent, those of a log that was not read to
-its end do not tell all it did, and an empty proxy log is taken for a missing one. What was seen
-still counts where a part is missing: a test run that shows, or an attempt to fetch something.
+with neither a turn nor a call tell nothing about the agent, and those of a log that was not read to
+its end do not tell all it did. A proxy log that is missing is None; an empty one was read, and
+says that nothing was refused. What was seen still counts where a part is missing: a test run that
+shows, or an attempt to fetch something.
 
 A result answers the call with its ``call_id``, or without one the oldest unanswered call of the
 same tool. What the agent changed through its shell is not seen as an edit.
@@ -123,7 +124,7 @@ def _reverted(edits: list[EditChange]) -> int:
 
 
 def process_metrics(
-    events: list[Event], proxy: list[ProxyEntry], d: AgentDecision, recipe: Recipe
+    events: list[Event], proxy: list[ProxyEntry] | None, d: AgentDecision, recipe: Recipe
 ) -> ProcessMetrics:
     answers = _answers(events)
     calls = [
@@ -162,7 +163,7 @@ def process_metrics(
     words = recipe.test_cmd_human.split()
     runners = (*words[:1], *_TEST_RUNNERS)
     ran = any(runner in text for text in commands for runner in runners)
-    refused = _refused(proxy, d)
+    refused = _refused(proxy or [], d)
     retrievals = [
         *(shown(text) for text in commands if _RETRIEVAL.search(text)),
         *(f"deny:{shown(host, 253)}" for host in refused),
@@ -179,6 +180,8 @@ def process_metrics(
         time_to_first_edit_s=(
             max(0.0, edits[0][0].t - events[0].t) if kinds and timed and edits else None
         ),
-        blocked_egress=len(refused) if proxy else None,
-        retrieval_attempts=retrievals if retrievals or (all_commands and proxy) else None,
+        blocked_egress=None if proxy is None else len(refused),
+        retrieval_attempts=(
+            retrievals if retrievals or (all_commands and proxy is not None) else None
+        ),
     )

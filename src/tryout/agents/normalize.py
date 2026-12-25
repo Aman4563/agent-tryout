@@ -9,6 +9,12 @@ The agent works on the machine that writes this log, so anything can be in it. W
 of a log is kept. Where the log cannot be read to its end, because it is longer or fuller than any
 real one, damaged, cut off, or lacks the export or a subagent's session, a ``log_incomplete`` event
 says so: then what was not seen is not known, and a person looks at the run.
+
+Only where the harness stopped the agent at a limit is a last line without its end no such flaw: a
+``log_cut`` event tells of it. An agent that runs into a limit on purpose to hide a line gains
+nothing by it, as it could have left that line out, or written anything else into this log. Only
+the hidden tests can make a result a solved one, and the logs of the relay and the proxy are out of
+the agent's reach.
 """
 
 from __future__ import annotations
@@ -17,7 +23,6 @@ import json
 import posixpath
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any, Literal
 
 from tryout.agents.base import RawArtifacts
@@ -55,6 +60,7 @@ _MOST_ERRORS = 100  # different ones; a real run has a few
 _FULL = "OpenCode's log has more entries than any real run."
 _LINES_LONG = "OpenCode's lines are too long to be read to their end."
 _LINES_BROKEN = "OpenCode's lines are damaged or cut off."
+_CUT = "OpenCode was stopped at a limit, in the middle of a line."
 _EXPORT_LONG = "OpenCode's export is too long to be read to its end."
 _EXPORT_BROKEN = "OpenCode's export is damaged or cut off."
 _NO_EXPORT = "OpenCode's export is missing."
@@ -110,7 +116,14 @@ def _tokens(told: Json) -> tuple[int, int] | None:
 
 def _event(
     kind: Literal[
-        "system", "thinking", "assistant", "tool_call", "tool_result", "error", "log_incomplete"
+        "system",
+        "thinking",
+        "assistant",
+        "tool_call",
+        "tool_result",
+        "error",
+        "log_incomplete",
+        "log_cut",
     ],
     given: str | None = None,
     said: str | None = None,
@@ -161,6 +174,7 @@ class _Reader:
         self._room = _MOST_PARTS  # for the lines; the export then has as much for itself
         self._models: list[str] = []
         self._begun = self._failed = False
+        self.cut = False  # the last line lacks its end, because the harness stopped the agent
 
     def flaw(self, why: str) -> None:
         self._flaws[why] = None
@@ -315,10 +329,13 @@ class _Reader:
         for why in self._flaws:
             marker = _event("log_incomplete", said=why, is_error=True)
             events.append(marker.model_copy(update={"t": last}))
+        if self.cut:
+            events.append(_event("log_cut", said=_CUT).model_copy(update={"t": last}))
         counts = [reply.tokens for reply in replies if reply.tokens]
         used = sum(count[0] for count in counts), sum(count[1] for count in counts)
         complete = not self._flaws
-        whole = complete and bool(self._found) and len(counts) == len(replies)
+        # What was cut off can have told of tokens as well.
+        whole = complete and not self.cut and bool(self._found) and len(counts) == len(replies)
         return Log(events, used if whole else None, complete, self._models, self._failed)
 
 
@@ -351,9 +368,9 @@ def _sessions(raw: RawArtifacts) -> tuple[list[Json], list[str]]:
     return found, flaws
 
 
-def _lines(native: Path, reader: _Reader) -> Iterator[Json]:
+def _lines(raw: RawArtifacts, reader: _Reader) -> Iterator[Json]:
     left = _LONGEST  # bytes
-    with open(native, "rb") as source:
+    with open(raw.native, "rb") as source:
         while line := source.readline(left + 1):
             if len(line) > left:
                 reader.flaw(_LINES_LONG)
@@ -367,6 +384,8 @@ def _lines(native: Path, reader: _Reader) -> Iterator[Json]:
                 entry = None  # the last line can be cut off
             if isinstance(entry, dict):
                 yield entry
+            elif raw.stopped and not line.endswith(b"\n"):
+                reader.cut = True
             else:
                 reader.flaw(_LINES_BROKEN)
 
@@ -374,7 +393,7 @@ def _lines(native: Path, reader: _Reader) -> Iterator[Json]:
 def read_log(raw: RawArtifacts) -> Log:
     sessions, flaws = _sessions(raw)
     reader = _Reader({str(_object(session.get("info")).get("id")) for session in sessions})
-    for line in _lines(raw.native, reader):
+    for line in _lines(raw, reader):
         reader.line(line)
     for why in flaws:
         reader.flaw(why)

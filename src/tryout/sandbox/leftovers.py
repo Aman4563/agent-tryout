@@ -3,8 +3,9 @@
 A run that is killed, or whose computer loses power, cleans up nothing: its containers stay, one
 with the key in its settings, and so does output that was never cleared of secrets. Every run
 therefore holds a lock on a file of its own for as long as it lives, which the system gives up
-for a run that dies. A file that nobody holds names a run to look for by its label. Nothing
-without such a file is touched: other programs may label their containers the same way.
+for a run that dies, and so does everything that a grading starts. A file that nobody holds names
+a run to look for by its label. Nothing without such a file is touched: other programs may label
+their containers the same way.
 
 A run that was stopped removes what it started but leaves its file, because docker may still be
 creating what it was asked for: the next start looks once more, and then removes the file.
@@ -24,7 +25,10 @@ from pathlib import Path
 from tryout import config
 from tryout.sandbox import docker
 
-_RUN = re.compile(r"[a-z0-9][a-z0-9-]*")
+# The name of a run: a campaign's has several parts, "click-1.small.s1.a1", with one dot between
+# them. "." and ".." are none: they would stand for every run, or for the whole cache.
+_PART = r"[a-z0-9][a-z0-9-]*"
+_RUN = re.compile(rf"{_PART}(?:\.{_PART})*")
 
 
 def _file(run_id: str) -> Path:
@@ -49,7 +53,10 @@ def _locked(path: Path, flags: int) -> int | None:
 
 @contextmanager
 def held(run_id: str) -> Iterator[None]:
-    """Mark a run as going on for the block."""
+    """Mark a run as going on for the block. ValueError for a name that ``sweep`` would not take
+    for a run: what it left would never be found."""
+    if not _RUN.fullmatch(run_id):
+        raise ValueError(f"{run_id!r} cannot name a run")
     path = _file(run_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     while (opened := _locked(path, os.O_CREAT)) is None:
@@ -69,7 +76,6 @@ def sweep() -> None:
     """Remove what dead runs left, and say what that was. What can't be removed is named, and
     looked for again the next time."""
     for path in sorted(config.CACHE.glob("runs/*.lock")):
-        # Only a run's name: "." or ".." would stand for all of them, or for the whole cache.
         if not _RUN.fullmatch(path.stem) or (opened := _locked(path, 0)) is None:
             continue
         try:

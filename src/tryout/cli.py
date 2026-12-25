@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import signal
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from types import FrameType
@@ -33,27 +36,67 @@ app = typer.Typer(
 _PASSTHROUGH = {"allow_extra_args": True, "ignore_unknown_options": True}
 
 
-def _not_implemented(name: str) -> None:
-    typer.echo(f"tryout {name}: not implemented yet", err=True)
-    raise typer.Exit(2)
+@app.command("freeze")
+def freeze_command(
+    repo: Annotated[str | None, typer.Option("--repo", help="Recipe name, e.g. click.")] = None,
+    quota: Annotated[int | None, typer.Option("--quota", min=1, help="Tasks wanted.")] = None,
+    drop: Annotated[str | None, typer.Option("--drop", help="A frozen task to leave out.")] = None,
+    harness_fault: Annotated[
+        str | None,
+        typer.Option("--harness-fault", help="With --drop: the fault of this tool."),
+    ] = None,
+) -> None:
+    """Fix a repo's list of tasks, with their hashes, before the first run."""
+    from tryout import freeze
+
+    try:
+        if drop is not None and repo is None and quota is None:
+            _drop(drop, harness_fault)
+        elif drop is None and harness_fault is None and repo is not None and quota is not None:
+            _freeze(repo, quota)
+        else:
+            raise freeze.FreezeError(
+                'Give --repo and --quota, or --drop and --harness-fault "why". Nothing was written.'
+            )
+    except freeze.FreezeError as error:
+        typer.echo(f"tryout freeze: {error}", err=True)
+        raise typer.Exit(2) from None
+    except (OSError, ValueError) as error:
+        typer.echo(f"tryout freeze: {error}", err=True)
+        raise typer.Exit(1) from None
 
 
-def _stub(name: str, summary: str) -> None:
-    def command(ctx: typer.Context) -> None:
-        _not_implemented(name)
+def _freeze(slug: str, quota: int) -> None:
+    from tryout import freeze
 
-    command.__doc__ = summary
-    app.command(name, context_settings=_PASSTHROUGH)(command)
+    frozen = freeze.freeze(slug, quota)
+    count = len(frozen.task_ids)
+    tasks, are = ("task", "is") if count == 1 else ("tasks", "are")
+    typer.echo(f"{count} {tasks} of {slug} {are} frozen: {', '.join(frozen.task_ids)}.")
+    if frozen.shortfall:
+        checked, why = freeze.left_out(slug)
+        are = "is" if frozen.shortfall == 1 else "are"
+        typer.echo(
+            f"{frozen.shortfall} {are} missing to the quota of {quota}. Of {checked} checked, "
+            f"{', '.join(why)}. None is taken from anywhere else."
+        )
+    typer.echo(f"sha256 {freeze.frozen_hash()}")
+    typer.echo("Commit tasks/frozen.json before the first run.")
 
 
-for _name, _summary in (
-    ("freeze", "Freeze a repo's validated tasks and record their hashes."),
-    ("run", "Run a campaign's queued jobs in sandboxed containers."),
-    ("grade", "Grade finished runs against the hidden tests."),
-    ("status", "Show lanes, progress and ETA for a campaign."),
-    ("doctor", "Check the machine and setup before a campaign night."),
-):
-    _stub(_name, _summary)
+def _drop(task_id: str, fault: str | None) -> None:
+    from tryout import freeze
+
+    if fault is None:
+        raise freeze.FreezeError(
+            "A frozen task is left out only for a fault of this tool, never for how an agent did "
+            'on it. Say what the fault is with --harness-fault "why". Nothing was written.'
+        )
+    freeze.drop_task(task_id, fault)
+    typer.echo(
+        f"{task_id} is dropped: no campaign runs it any more, and the report names it. Commit "
+        "tasks/drops.jsonl; tasks/frozen.json stays as it is."
+    )
 
 
 @app.command("mine")
@@ -417,7 +460,7 @@ def _ending_as_on_ctrl_c() -> Iterator[None]:
     def interrupt(number: int, frame: FrameType | None) -> None:
         for each in signals:
             signal.signal(each, signal.SIG_IGN)
-        raise KeyboardInterrupt
+        raise KeyboardInterrupt(number)  # a campaign says which one it was
 
     before = {each: signal.getsignal(each) for each in signals}
     for each in signals:
@@ -428,6 +471,132 @@ def _ending_as_on_ctrl_c() -> Iterator[None]:
     finally:
         for each in signals:
             signal.signal(each, before[each])
+
+
+CampaignName = Annotated[str, typer.Argument(help="Its name, as in campaigns/NAME.yaml.")]
+
+
+@contextmanager
+def _in_plain_words(command: str, campaign: str) -> Iterator[None]:
+    """Whatever goes wrong is told in a sentence. The exit code is 2 for something that is
+    refused, 130 after Ctrl-C and 1 for the rest."""
+    from tryout.campaign.journal import Journal
+    from tryout.campaign.patience import GaveUp
+    from tryout.campaign.setup import Refused
+    from tryout.sandbox.allowance import LedgerError
+
+    try:
+        with _ending_as_on_ctrl_c():
+            yield
+    except typer.Exit:
+        raise
+    except (Refused, LedgerError, GaveUp) as error:
+        _tell(f"tryout {command}: {error}", err=True)
+        raise typer.Exit(2 if isinstance(error, Refused) else 1) from None
+    except KeyboardInterrupt:  # what that means was said where it happened
+        raise typer.Exit(130) from None
+    except Exception as error:
+        journal = Journal(campaign, _now_and, {})
+        journal.step("crashed", traceback.format_exc())
+        _tell(
+            f"tryout {command}: it stopped by a mistake of its own, {type(error).__name__}: "
+            f"{error}. Every finished run is kept. Start it again with the same command; if it "
+            f"stops here once more, the last line of {journal.path} has the details.",
+            err=True,
+        )
+        raise typer.Exit(1) from None
+
+
+def _tell(text: str, err: bool = False) -> None:
+    """A campaign does not depend on anybody listening: its window may be closed."""
+    with contextlib.suppress(OSError):
+        typer.echo(text, err=err)
+
+
+def _now_and(text: str) -> None:
+    _tell(f"{datetime.now():%-d %b %H:%M}  {text}")
+
+
+def _next_time(text: str) -> datetime:
+    """The next time that the clock here shows ``text``."""
+    try:
+        at = datetime.strptime(text, "%H:%M")
+    except ValueError:
+        raise typer.BadParameter("give a time like 07:30") from None
+    now = datetime.now().astimezone()
+    then = now.replace(hour=at.hour, minute=at.minute, second=0, microsecond=0)
+    return then if then > now else then + timedelta(days=1)
+
+
+@app.command("run")
+def run_command(
+    campaign: CampaignName,
+    until: Annotated[
+        str | None,
+        typer.Option("--until", metavar="HH:MM", help="Begin no run that might not end by then."),
+    ] = None,
+    resume: Annotated[
+        bool, typer.Option("--resume", help="Go on after the campaign stopped and asked for you.")
+    ] = False,
+    enqueue_only: Annotated[
+        bool, typer.Option("--enqueue-only", help="Only put the jobs in the queue, and end.")
+    ] = False,
+    amend_manifest: Annotated[
+        bool,
+        typer.Option("--amend-manifest", help="Accept that something changed since the first run."),
+    ] = False,
+    reason: Annotated[
+        str | None, typer.Option("--reason", help="Why it changed. The report shows it.")
+    ] = None,
+) -> None:
+    """Run a campaign until it is finished, for days if it has to. Stop it with Ctrl-C at any
+    time: the same command goes on where it was."""
+    from tryout.campaign.loop import run_campaign
+
+    if amend_manifest != bool(reason and reason.strip()):
+        raise typer.BadParameter("--amend-manifest and --reason go together")
+    ends = _next_time(until) if until else None
+    with _in_plain_words("run", campaign):
+        end = run_campaign(campaign, ends, enqueue_only, resume=resume, amend=reason, say=_now_and)
+        if end == "stopped":
+            raise typer.Exit(1)
+
+
+@app.command("grade")
+def grade_command(campaign: CampaignName) -> None:
+    """Grade the runs that have no result yet, and begin none. `run` does this by itself."""
+    from tryout.campaign.loop import grade_campaign
+
+    with _in_plain_words("grade", campaign):
+        if left := grade_campaign(campaign, say=_now_and):
+            typer.echo(f"Not graded: {', '.join(left)}. The log says why.")
+            raise typer.Exit(1)
+        typer.echo("Every run that is to have a result has one.")
+
+
+@app.command("status")
+def status_command(campaign: CampaignName) -> None:
+    """Show how far a campaign is, and what it waits for."""
+    from tryout.campaign.status import status
+
+    with _in_plain_words("status", campaign):
+        typer.echo(status(campaign))
+
+
+@app.command("doctor")
+def doctor_command(campaign: CampaignName) -> None:
+    """Check that everything a campaign needs is there, before it is started for days."""
+    from tryout.campaign.doctor import doctor, next_step
+
+    with _in_plain_words("doctor", campaign):
+        found = doctor(campaign)
+        width = max(len(check.name) for check in found)
+        for check in found:
+            typer.echo(f"{check.mark:<7}  {check.name:<{width}}  {check.said}")
+        if any(check.mark == "wrong" for check in found):
+            typer.echo('\nNot ready. Put right what is marked "wrong", then look again.')
+            raise typer.Exit(1)
+        typer.echo(f"\n{next_step(campaign)}")
 
 
 class SpikePrompt(StrEnum):

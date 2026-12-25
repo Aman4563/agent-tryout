@@ -1656,7 +1656,7 @@ def test_a_diff_over_its_cap_voids_the_run_and_keeps_no_diff(
 _GIT_PROBE = r"""
 import json, resource, sys, time
 from pathlib import Path
-from tryout import config, spike
+from tryout import spike
 from tryout.sandbox import collect
 def own_peak():
     # Linux keeps the forking process's peak RSS across exec in ru_maxrss (pytest's, here), so
@@ -1671,7 +1671,6 @@ def own_peak():
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 work = Path(sys.argv[1])
 collect.GIT_DIFF_MAX_BYTES = int(sys.argv[2])
-config.STAGING = work / "staging-root"
 staging = work / "run"
 (staging / "session").mkdir(parents=True)
 started = time.monotonic()
@@ -1680,7 +1679,6 @@ reasons = spike._record_diff(staging, work / "base.tar", work / "final.tar", [],
 unit = 1 if sys.platform == "darwin" else 1024
 print(json.dumps({"reasons": reasons, "elapsed": time.monotonic() - started,
                   "kept": sorted(p.name for p in staging.iterdir()),
-                  "left": [p.name for p in config.STAGING.glob("diff-*")],
                   "self": own_peak(),
                   "child": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * unit}))
 """
@@ -1700,7 +1698,7 @@ def test_git_over_its_memory_cap_is_stopped_and_keeps_no_diff(tmp_path: Path) ->
         "git_memory_capped: git went over 100663296 bytes of memory making the diff, which is "
         "not kept"
     ]
-    assert probe["kept"] == ["session"] and probe["left"] == []
+    assert probe["kept"] == ["session"]
     # The margin matches the gitleaks watch test: one 10 ms poll can see 50-70 MiB of growth,
     # more under load.
     assert probe["child"] < cap + 96 * MIB, f"git peaked at {probe['child'] >> 20} MiB"

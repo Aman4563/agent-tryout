@@ -1,7 +1,7 @@
 # agent-tryout: which coding agent fits your codebase?
 
-> **In development.** The task miner, the test environments, the sandbox and the grader work today. No
-> agent has been measured with it yet, so there are no results here.
+> **In development.** The task miner, the test environments, the sandbox, the grader and the runner of
+> a campaign work today. No agent has been measured with it yet, so there are no results here.
 
 agent-tryout turns a repository's own merged pull requests into tasks for command-line coding agents:
 the agent gets the issue and the code from before the fix, and the pull request's tests, which it
@@ -77,6 +77,15 @@ The first repository is [pallets/click](https://github.com/pallets/click).
   run nor saw a failure, the exit code and the agent's log tell how it ended. This was
   built on [18 logs of the real OpenCode, with replies from a
   script](tests/fixtures/cli/opencode/1.19.6/scripted/README.md).
+- **The task list is fixed before the first run.** `tryout freeze` writes the hash of every task to
+  [`tasks/frozen.json`](tasks/frozen.json), so that tasks cannot be chosen after seeing results. The 7
+  click tasks are frozen, 8 short of the 15 wanted. The first campaign is
+  [`campaigns/click-1.yaml`](campaigns/click-1.yaml): three passes over them.
+- **Campaigns.** `tryout run` gives every task to the agent several times and grades each run. It works
+  alone, for days if the model's free allowance is used up, and can be stopped at any moment: tests
+  kill it in every state it can be in, start it again, and find each job with one result and nothing
+  left behind. So far that was with a scripted agent, and with OpenCode and a scripted model. [How to
+  run one](docs/campaign.md)
 - **Statistics.** Solve rates, cost per solved run and task-by-task comparisons, with intervals. In a
   simulation the usual bootstrap interval held the true rate in as few as 49% of cases with 7 tasks,
   not 95%, so a wider one is there too. Two agents are never told apart on fewer than 6 tasks with a
@@ -86,8 +95,8 @@ The first repository is [pallets/click](https://github.com/pallets/click).
 
 ## What does not exist yet
 
-- Running agents on the mined tasks, and so any result. The report is built and tested on made-up
-  runs only. The commands `freeze`, `run`, `grade`, `status` and `doctor` are listed but only say so.
+- Any result: no agent has run on the mined tasks. The report is built and tested on made-up runs
+  only.
 - A run with a real model. OpenCode has only worked with a scripted one. Claude Code and Grok need a
   paid subscription and are left out for now.
 - A second repository.
@@ -138,7 +147,10 @@ uv run pytest tests/docker/test_spike_fake.py -m docker
 # Send OpenCode through it, with replies from a script. It is downloaded first; no account needed
 uv run pytest tests/docker/test_opencode.py -m docker
 
-# The unit tests (about five minutes)
+# Run whole campaigns with both of them, kill one and go on
+uv run pytest tests/docker/test_campaign.py -m docker
+
+# The unit tests (several minutes)
 uv run pytest
 ```
 

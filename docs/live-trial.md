@@ -94,6 +94,9 @@ a folder with its name under `~/.cache/agent-tryout/staging`; delete it.
 
 ## After it
 
+If the run was as it should be, write `"mode": "container"` for `opencode` in `spike/decisions.json`, in
+place of `"untested"`, and commit that. Until then `uv run tryout run` refuses the agent.
+
 A trial on one mined task that is not part of the campaign decides the budget of a run: the small one
 (750,000 input and 24,000 output tokens), unless it cuts the trial off, and then the large one
 (1,500,000 and 40,000). That is settled before the campaign starts, and written into its manifest.

@@ -170,6 +170,7 @@ class Event(Strict):
         "error",
         # The log could not be read to its end; ``output`` says why. See ``log_complete``.
         "log_incomplete",
+        "log_cut",  # it ends in the middle of a line, as we stopped the agent. See ``log_cut``.
     ]
     tool: ToolKind | None
     raw_tool: str | None
@@ -190,6 +191,12 @@ def log_complete(events: Iterable[Event]) -> bool:
     return all(event.kind != "log_incomplete" for event in events)
 
 
+def log_cut(events: Iterable[Event]) -> bool:
+    """Whether the log behind ``events`` ends in the middle of a line, because we stopped the
+    agent at a limit. That alone doesn't make the run wait: the log was read as far as it goes."""
+    return any(event.kind == "log_cut" for event in events)
+
+
 class Usage(Strict):
     input_tokens: int | None
     output_tokens: int | None
@@ -200,6 +207,21 @@ class Usage(Strict):
     model_ids: list[str]
     duration_ms: int | None
     sources_agree: bool | None
+
+
+RunExit = Literal[
+    "ok",
+    "timeout",
+    "oom",
+    "out_of_budget",  # it used up its token budget
+    "over_limit",  # too much output, or a change or workspace over the size limits or not kept
+    "provider_failed",  # the model's service did, at the end of the run
+    "request_rejected",  # the provider took a request of the agent for a wrong one
+    "error",
+    "rate_limited",
+    "auth_failed",
+    "harness_error",  # a fault of ours, never a limit that the agent ran into
+]
 
 
 class RunRecord(Strict):
@@ -218,20 +240,14 @@ class RunRecord(Strict):
     started_at: datetime
     ended_at: datetime
     wall_s: float
-    exit: Literal[
-        "ok",
-        "timeout",
-        "oom",
-        "out_of_budget",  # it used up its token budget
-        "over_limit",  # too much output, or a change or workspace over the size limits
-        "error",
-        "rate_limited",
-        "auth_failed",
-        "harness_error",  # a fault of ours, never a limit that the agent ran into
-    ]
+    exit: RunExit
     exit_code: int | None
     harness_reason: str | None
     timed_out: bool
+    log_cut: bool = False  # the agent's log lacks its last line's end; see ``log_cut``
+    # Why the provider's faults, and not the agent, ended the run. Then it says nothing about the
+    # agent and is made again, however often that happens. ``exit`` still tells how it ended.
+    given_back: str | None = None
     usage: Usage
     synthetic: bool
     tool_sha: str
@@ -317,9 +333,11 @@ FailureMode = Literal[
     "out_of_memory",
     "out_of_budget",
     "over_limit",
+    "request_rejected",
     "tests_hung",
     "harness_error",
     "rate_limited",
+    "given_back",  # the provider ended the run, and it was made again
     "gate_fail",
     "timeout",
     "no_change",
@@ -375,6 +393,8 @@ class Manifest(Strict):
     configs: list[AgentConfig]
     frozen_hash: str
     bootstrap_seed: int
+    engine: dict[str, int]  # the processors and the bytes of memory that Docker may use
+    campaign_file: str  # a hash of the campaign, without what only plans the time
     amendments: list[dict[str, str]]
 
 

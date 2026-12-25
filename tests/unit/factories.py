@@ -209,5 +209,7 @@ def manifest() -> Manifest:
         configs=[agent_config()],
         frozen_hash="d" * 64,
         bootstrap_seed=4563,
+        engine={"processors": 8, "memory_bytes": 16_000_000_000},
+        campaign_file="e" * 64,
         amendments=[],
     )

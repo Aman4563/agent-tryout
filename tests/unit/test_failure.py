@@ -49,6 +49,10 @@ def outcome(
     )
 
 
+def given_back(exit: str) -> RunRecord:
+    return run(exit).model_copy(update={"given_back": "the provider failed"})
+
+
 EVERYTHING = dict(gates=True, diff_empty=True, collection_error=True, p2p_failed=True)
 
 
@@ -80,6 +84,13 @@ EVERYTHING = dict(gates=True, diff_empty=True, collection_error=True, p2p_failed
         (run("over_limit"), outcome(collection_error=True), "over_limit"),
         (run("over_limit"), None, "over_limit"),
         (run("timeout", True), outcome("unread"), "unread"),
+        # A failure of the service is no result, whatever the change is good for.
+        (run("provider_failed"), outcome("solved"), "given_back"),
+        (run("provider_failed", True), None, "given_back"),
+        (run("request_rejected"), outcome(p2p_failed=True), "request_rejected"),
+        (run("request_rejected", True), outcome(), "timeout"),
+        (given_back("provider_failed"), None, "given_back"),
+        (given_back("out_of_budget"), outcome("solved"), "given_back"),
     ],
 )
 def test_failure_mode_order(record: RunRecord, graded: Outcome | None, mode: str) -> None:
@@ -142,9 +153,11 @@ def test_a_reading_settles_the_reason_too(monkeypatch: pytest.MonkeyPatch, tmp_p
 def test_a_run_that_says_nothing_about_the_agent_is_not_graded(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    for exit in ("harness_error", "rate_limited", "auth_failed"):
+    for exit in ("harness_error", "rate_limited", "auth_failed", "provider_failed"):
         with pytest.raises(ValueError, match=f"{exit} is never graded"):
             graded(monkeypatch, tmp_path, outcome("solved"), run(exit))
+    with pytest.raises(ValueError, match="given back is never graded"):
+        graded(monkeypatch, tmp_path, outcome("solved"), given_back("out_of_budget"))
 
 
 def test_the_grading_tells_that_looks_disagreed(

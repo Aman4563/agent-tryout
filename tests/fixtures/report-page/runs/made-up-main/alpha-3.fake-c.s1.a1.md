@@ -11,6 +11,7 @@
 | What | Value |
 | --- | --- |
 | outcome | not graded |
+| not counted, because | made up |
 | exit | harness_error |
 | time | 89 s |
 | cost reported | $0.00 |

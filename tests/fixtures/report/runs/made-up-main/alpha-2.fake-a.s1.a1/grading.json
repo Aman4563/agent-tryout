@@ -26,6 +26,7 @@
     "blocked_egress": null,
     "retrieval_attempts": null
   },
+  "log_complete": true,
   "unstable": false,
   "refused_because": null,
   "set_aside_failed": []

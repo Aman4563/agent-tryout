@@ -346,7 +346,7 @@ def test_headline_excludes_nonheadline_items(repo: Path) -> None:
         "beta-9",
         "dropped job",
         "out of attempts",
-        "made-up amendment",
+        "| amendment | 2026-11-02 | made-up amendment |",
     ):
         assert item in excluded
 
@@ -516,6 +516,46 @@ def test_a_rate_limited_run_has_its_own_line(repo: Path) -> None:
     (folder / "grading.json").unlink()
     modes = build(repo).failure_modes["fake-a"]
     assert (modes["rate_limited"], modes["harness_error"], modes["resolved"]) == (1, 0, 7)
+
+
+GIVEN_BACK = "the model's service failed at the end of the run"
+
+
+def test_a_run_that_was_given_back_is_told_with_its_reason(repo: Path) -> None:
+    name = "alpha-1.fake-a.s1.a2"
+    folder = add_run(repo, name, {}, attempt=2, exit="provider_failed", given_back=GIVEN_BACK)
+    (folder / "grading.json").unlink()
+    data = build(repo)
+    assert data.failure_modes["fake-a"]["given_back"] == 1
+    assert data.groups["pooled"]["fake-a"].runs == 8, "as without it"
+    text = (repo / "report" / "README.md").read_text()
+    assert "| run again (not counted) | 1 | 0 | 0 | 0 |" in text
+    assert f"| run made again | {name} | {GIVEN_BACK} |" in text.split("## Excluded")[1]
+    page = (repo / "report" / MAIN / f"{name}.md").read_text()
+    assert f"| not counted, because | {GIVEN_BACK} |" in page
+
+
+def test_a_fault_of_ours_is_told_on_the_runs_page(repo: Path) -> None:
+    name = "alpha-1.fake-a.s1.a2"
+    why = "relay_failed: the relay did not stop cleanly"
+    folder = add_run(repo, name, {}, attempt=2, exit="harness_error", harness_reason=why)
+    (folder / "grading.json").unlink()
+    build(repo)
+    page = (repo / "report" / MAIN / f"{name}.md").read_text()
+    assert "| not counted, because | relay\\_failed: the relay did not stop cleanly |" in page
+
+
+def test_a_run_that_counts_without_its_change_says_why(repo: Path) -> None:
+    why = "secret_text_again: the second time in this job, so this run counts: made up"
+    folder = repo / MAIN / RUN_A
+    edit_json(folder / "run.json", lambda data: data.update(exit="over_limit", harness_reason=why))
+    untested = NOT_SOLVED | {"failure_mode": "over_limit", "f2p_passed": 0, "p2p_failed": None}
+    edit_json(folder / "grading.json", lambda data: data.update(untested))
+    build(repo)
+    page = (repo / "report" / MAIN / f"{RUN_A}.md").read_text()
+    assert f"| ended so, because | {why.replace('_', chr(92) + '_')} |" in page
+    other = (repo / "report" / MAIN / "alpha-2.fake-a.s1.a1.md").read_text()
+    assert "ended so, because" not in other
 
 
 def test_every_failure_mode_has_a_line(built: tuple[Path, ReportData]) -> None:
@@ -809,18 +849,6 @@ def headline_table_row(root: Path, config_id: str, section: str) -> str:
     return next(line for line in text.splitlines() if line.startswith(f"| {config_id} |"))
 
 
-def test_the_project_readme_lists_the_commands_that_do_nothing_yet() -> None:
-    text = (Path(__file__).resolve().parents[2] / "README.md").read_text()
-    said = text.split("## What does not exist yet")[1].split("\n## ")[0]
-    stubs = [
-        name
-        for name in ("freeze", "run", "grade", "report", "status", "doctor")
-        if "not implemented yet" in CliRunner().invoke(app, [name]).output
-    ]
-    listed = said.split("The commands")[1].split("are listed")[0]
-    assert re.findall(r"`(\w+)`", listed) == stubs
-
-
 def test_tests_that_were_not_run_are_not_shown_as_none_failing(repo: Path) -> None:
     """A change too large to collect: nothing ran, which is not the same as nothing failed."""
     path = repo / MAIN / RUN_A / "grading.json"
@@ -867,6 +895,21 @@ def test_a_log_that_was_not_read_to_its_end_is_said_to_be_one(repo: Path) -> Non
     page = (repo / "report" / MAIN / f"{RUN_A}.md").read_text()
     assert "| agent log read to its end | no |" in page
     assert "this list may be incomplete" in page
+
+
+def test_a_log_that_we_cut_off_is_not_taken_for_whole(repo: Path) -> None:
+    folder = repo / MAIN / RUN_A
+    path = folder / "trajectory.jsonl"
+    last = json.loads(path.read_text().splitlines()[-1])
+    with path.open("a") as log:
+        log.write(json.dumps(last | {"kind": "log_cut", "tool": None}) + "\n")
+    edit_json(folder / "run.json", lambda data: data.update(log_cut=True))
+    build(repo)
+    page = (repo / "report" / MAIN / f"{RUN_A}.md").read_text()
+    assert "| agent log's last line | cut off when we stopped the agent |" in page
+    assert "its last step may be missing here" in page
+    other = (repo / "report" / MAIN / "alpha-1.fake-b.s1.a1.md").read_text()
+    assert "last line" not in other and "may be missing" not in other
 
 
 def test_a_dropped_job_does_not_leave_the_report_unfinished_for_ever(repo: Path) -> None:

@@ -18,6 +18,8 @@
   "exit_code": 0,
   "harness_reason": null,
   "timed_out": true,
+  "log_cut": false,
+  "given_back": null,
   "usage": {
     "input_tokens": 100000,
     "output_tokens": 20000,

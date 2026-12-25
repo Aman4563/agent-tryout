@@ -20,6 +20,10 @@ def _clipped(value: Any) -> tuple[str | None, str | None]:
     return (None, None) if value is None else clip(str(value))
 
 
+def _told(raw: RawArtifacts) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in raw.native.read_text(encoding="utf-8").splitlines()]
+
+
 class FakeAdapter:
     name = "fake"
     synthetic = True
@@ -79,8 +83,7 @@ class FakeAdapter:
     def normalize(self, raw: RawArtifacts) -> Iterator[Event]:
         """The script's own events. A result names the tool of the call it answers."""
         calls: dict[str, tuple[ToolKind, str]] = {}
-        for line in raw.native.read_text(encoding="utf-8").splitlines():
-            event = json.loads(line)
+        for event in _told(raw):
             kind = event["type"]
             if kind == "user":
                 continue
@@ -99,7 +102,20 @@ class FakeAdapter:
             )  # fmt: skip
 
     def usage(self, raw: RawArtifacts) -> Usage:
-        raise NotImplementedError("fake: usage parsing is not built yet")
+        """What the script makes up. It uses no model, so nothing checks it."""
+        told = _told(raw)
+        used = [event["usage"] for event in told if "usage" in event]
+        return Usage(
+            input_tokens=sum(use["input_tokens"] for use in used) if used else None,
+            output_tokens=sum(use["output_tokens"] for use in used) if used else None,
+            cache_read_tokens=None,
+            cache_write_tokens=None,
+            cost_usd=0.0,
+            cost_source="free",
+            model_ids=list(dict.fromkeys(event["model"] for event in told if "model" in event)),
+            duration_ms=None if raw.wall_s is None else round(raw.wall_s * 1000),
+            sources_agree=None,
+        )
 
     def classify_exit(self, raw: RawArtifacts, exit_code: int | None) -> ExitClass:
-        raise NotImplementedError("fake: exit classification is not built yet")
+        return ExitClass("ok" if exit_code == 0 else "error", None)

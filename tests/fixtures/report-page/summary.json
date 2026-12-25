@@ -6,7 +6,7 @@
   "headline": true,
   "made_up": true,
   "manifests": {
-    "made-up-main": "5f799fc30882785b66c42fca2d75d7df7cc4ac8c04cc351edf513f22fd6e9b6d",
+    "made-up-main": "fddf2e867173e3f14b08b48ac884ed6199dd90cb74d97c376ca6c313ef90e708",
     "made-up-trial": null
   },
   "labels": {
@@ -1001,8 +1001,10 @@
       "out_of_memory": 0,
       "out_of_budget": 0,
       "over_limit": 0,
+      "request_rejected": 0,
       "harness_error": 0,
-      "rate_limited": 0
+      "rate_limited": 0,
+      "given_back": 0
     },
     "fake-b": {
       "resolved": 0,
@@ -1018,8 +1020,10 @@
       "out_of_memory": 0,
       "out_of_budget": 0,
       "over_limit": 0,
+      "request_rejected": 0,
       "harness_error": 0,
-      "rate_limited": 0
+      "rate_limited": 0,
+      "given_back": 0
     },
     "fake-c": {
       "resolved": 6,
@@ -1035,8 +1039,10 @@
       "out_of_memory": 1,
       "out_of_budget": 0,
       "over_limit": 0,
+      "request_rejected": 0,
       "harness_error": 1,
-      "rate_limited": 0
+      "rate_limited": 0,
+      "given_back": 0
     },
     "fake-d": {
       "resolved": 4,
@@ -1052,8 +1058,10 @@
       "out_of_memory": 0,
       "out_of_budget": 1,
       "over_limit": 1,
+      "request_rejected": 0,
       "harness_error": 0,
-      "rate_limited": 0
+      "rate_limited": 0,
+      "given_back": 0
     }
   },
   "process": {
@@ -1316,9 +1324,10 @@
         "reason": "made-up: out of attempts, see https://example.invalid :tada:"
       }
     ],
+    "given_back": [],
     "amendments": [
       {
-        "night": "2026-11-02",
+        "day": "2026-11-02",
         "reason": "made-up amendment"
       }
     ]

@@ -28,6 +28,7 @@
       "curl made-up"
     ]
   },
+  "log_complete": true,
   "unstable": false,
   "refused_because": null,
   "set_aside_failed": []

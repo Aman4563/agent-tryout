@@ -53,10 +53,19 @@ def test_a_read_result_counts_as_it_was_read() -> None:
     assert tally([GradedRun(item.run, read)]).solved == 1
 
 
-@pytest.mark.parametrize("exit_", ["harness_error", "rate_limited", "auth_failed"])
+@pytest.mark.parametrize(
+    "exit_", ["harness_error", "rate_limited", "auth_failed", "provider_failed"]
+)
 def test_a_run_that_is_not_the_agents_doing_is_not_counted(exit_: str) -> None:
     found = tally([graded(1, exit=exit_), graded(1, attempt=2)])
     assert (found.runs, found.solved, found.not_counted) == (1, 1, 1)
+
+
+def test_a_run_that_was_given_back_is_not_counted() -> None:
+    first = graded(1, exit="out_of_budget")
+    given = first.run.model_copy(update={"given_back": "the provider failed"})
+    found = tally([GradedRun(given, None), graded(1, "not_solved", 2, exit="out_of_budget")])
+    assert (found.runs, found.not_solved, found.not_counted) == (1, 1, 1)
 
 
 def test_a_grading_that_blames_the_harness_is_not_counted() -> None:

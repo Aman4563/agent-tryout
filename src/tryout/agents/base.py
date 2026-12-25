@@ -110,23 +110,35 @@ class RawArtifacts:
     exports: dict[str, Path]
     relay: Path | None = None  # the log of the run's relay, which the agent cannot write to
     wall_s: float | None = None  # how long the run took, by the harness's own clock
+    stopped: bool = False  # by the harness: the agent's last line may be cut off
 
     @classmethod
     def of(cls, run: Path) -> RawArtifacts:
-        """What ``run_spike`` keeps in a run's folder."""
+        """What ``run_once`` keeps in a run's folder."""
         exports = {path.stem: path for path in sorted((run / "exports").glob("*.out"))}
         relay = run / "relay.jsonl"
         kept = relay if relay.is_file() else None
-        wall = _wall_s(run / "meta.json")
-        return cls(run / "native.ndjson", run / "stderr.log", None, exports, kept, wall)
+        meta = _meta(run / "meta.json")
+        stopped = meta.get("timed_out") is True or meta.get("unwritten") is True
+        stopped = stopped or meta.get("capped") is not None
+        return cls(
+            run / "native.ndjson", run / "stderr.log", None, exports, kept, _wall_s(meta), stopped
+        )
 
 
-def _wall_s(meta: Path) -> float | None:
+def _meta(path: Path) -> dict[str, Any]:
     try:
-        wall = json.loads(meta.read_text(encoding="utf-8"))["wall_s"]
-    except (OSError, ValueError, LookupError, TypeError, RecursionError):
+        found = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def _wall_s(meta: dict[str, Any]) -> float | None:
+    wall = meta.get("wall_s")
+    if isinstance(wall, bool) or not isinstance(wall, int | float):
         return None
-    return float(wall) if type(wall) in (int, float) and 0 <= wall < 1e9 else None
+    return float(wall) if 0 <= wall < 1e9 else None
 
 
 @dataclass(frozen=True)

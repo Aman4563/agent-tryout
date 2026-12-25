@@ -62,9 +62,14 @@
   ],
   "frozen_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
   "bootstrap_seed": 4563,
+  "engine": {
+    "processors": 0,
+    "memory_bytes": 0
+  },
+  "campaign_file": "0000000000000000000000000000000000000000000000000000000000000000",
   "amendments": [
     {
-      "night": "2026-11-02",
+      "day": "2026-11-02",
       "reason": "made-up amendment"
     }
   ]

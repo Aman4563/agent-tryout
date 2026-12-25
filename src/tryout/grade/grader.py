@@ -25,11 +25,11 @@ from tryout.agents.base import AgentDecision
 from tryout.env.recipe import Recipe
 from tryout.env.testrun import PatchError, TestRun, apply_patches, run_tests
 from tryout.grade.apply import FilteredDiff, HarnessVoid, Trees, filter_diff
-from tryout.grade.failure import NOT_GRADED, failure_mode
+from tryout.grade.failure import failure_mode, not_graded
 from tryout.grade.gates import gate_hits, shown
 from tryout.grade.process import process_metrics
 from tryout.mine.split import parse_diff_files
-from tryout.sandbox import docker
+from tryout.sandbox import docker, leftovers
 from tryout.sandbox.collect import tar_workspace
 from tryout.sandbox.egress import ProxyEntry
 from tryout.sandbox.workspace import populate
@@ -246,8 +246,7 @@ def _judge(
     )
 
 
-def _fresh_volume(task: TaskSpec, recipe: Recipe, image: str) -> str:
-    name = "tryout-ws-grade-" + secrets.token_hex(6)
+def _fresh_volume(name: str, task: TaskSpec, recipe: Recipe, image: str) -> str:
     docker.volume_create(name, labels={"tryout.run": name})
     try:
         populate(name, task.repo, task.base_sha, recipe.prepare, image, recipe.env)
@@ -286,9 +285,10 @@ def grade_outcome(
     names = {
         path for file in parse_diff_files(hidden) for path in (file.path, file.old_path) if path
     }
-    with tempfile.TemporaryDirectory() as tmp:
+    name = "tryout-ws-grade-" + secrets.token_hex(6)
+    with tempfile.TemporaryDirectory() as tmp, leftovers.held(name):
         trees = Trees(Path(tmp))
-        volume = _fresh_volume(task, recipe, image)
+        volume = _fresh_volume(name, task, recipe, image)
         try:
             # The workspace as every agent finds it, packed as it was for ``agent.diff``.
             pack = Path(tmp) / "workspace.tar"
@@ -319,6 +319,7 @@ def grade_outcome(
             return _judge(filtered, events, recipe, v, run_once, untouched)
         finally:
             _remove(volume)
+            leftovers.forget(name)
 
 
 def _nothing_collected(
@@ -327,7 +328,7 @@ def _nothing_collected(
     run_dir: Path,
     d: AgentDecision,
     run: RunRecord,
-    proxy: list[ProxyEntry],
+    proxy: list[ProxyEntry] | None,
 ) -> Grading:
     """A run whose change was too large to collect: not solved, with no test run. What the
     events show still counts, if there are any."""
@@ -363,7 +364,7 @@ def grade(
     run_dir: Path,
     d: AgentDecision,
     run: RunRecord,
-    proxy: list[ProxyEntry],
+    proxy: list[ProxyEntry] | None,
     timeout_s: int = GRADE_TIMEOUT_S,
 ) -> Grading:
     """The whole record of one run: the verdict on its change, how the agent worked, and the one
@@ -371,8 +372,9 @@ def grade(
 
     A run that says nothing about the agent is not to be graded: a ValueError.
     """
-    if run.exit in NOT_GRADED:
-        raise ValueError(f"{run.run_id}: a run that ended {run.exit} is never graded")
+    if not_graded(run):
+        how = run.exit if run.given_back is None else f"{run.exit} and was given back"
+        raise ValueError(f"{run.run_id}: a run that ended {how} is never graded")
     if run.exit == "over_limit" and not (run_dir / "agent.diff").is_file():
         return _nothing_collected(v, recipe, run_dir, d, run, proxy)
     o = grade_outcome(task, v, recipe, image, run_dir, timeout_s)

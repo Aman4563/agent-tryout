@@ -23,7 +23,7 @@ from tryout.stats.passk import Interval
 if TYPE_CHECKING:
     from tryout.report.build import Item, Source
 
-# The ways an agent's own run can end, in the order of the chart; the last two are not its own.
+# The ways an agent's own run can end, in the order of the chart; the last three are not its own.
 FAILURE_MODES = (
     "resolved",
     "unread",
@@ -38,8 +38,10 @@ FAILURE_MODES = (
     "out_of_memory",
     "out_of_budget",
     "over_limit",
+    "request_rejected",
     "harness_error",
     "rate_limited",
+    "given_back",
 )
 # The chart's parts, one colour each. The table beside it has every ending on its own line.
 _CHART = (
@@ -50,6 +52,7 @@ _CHART = (
     ("stopped by a limit", ("timeout", "out_of_memory", "out_of_budget", "over_limit")),
     ("no change", ("no_change",)),
     ("fails the tests", ("tests_hung", "build_break", "regression", "incomplete")),
+    ("request refused", ("request_rejected",)),
 )
 _MODE_NAMES = {
     "resolved": "solved",
@@ -58,12 +61,14 @@ _MODE_NAMES = {
     "out_of_memory": "out of memory",
     "out_of_budget": "out of budget",
     "over_limit": "over a size limit",
+    "request_rejected": "the model's service refused a request",
     "tests_hung": "tests never ended",
     "gate_fail": "gate fired",
     "no_change": "no change",
     "build_break": "does not build",
     "harness_error": "harness error (not counted)",
     "rate_limited": "rate limited (not counted)",
+    "given_back": "run again (not counted)",
 }
 _VERDICTS = {
     "solved": "solved",
@@ -631,11 +636,12 @@ def _index(source: Source, data: ReportData, out: Path, command: str, pages: lis
             ("config", data.excluded.configs),
             ("task", data.excluded.tasks),
             ("dropped job", data.excluded.jobs),
+            ("run made again", data.excluded.given_back),
         )
         for item in items
     ]
     out_rows += [
-        ["amendment", esc(a.get("night", "")), esc(a.get("reason", ""))]
+        ["amendment", esc(a.get("day", "")), esc(a.get("reason", ""))]
         for a in data.excluded.amendments
     ]
     text += table(["Kind", "Which", "Why"], out_rows) if out_rows else "Nothing.\n"
@@ -706,13 +712,14 @@ def _timeline(folder: Path) -> str:
     if not path.is_file():
         return "No trajectory was kept.\n"
     rows: list[list[str]] = []
-    more = unfinished = False
+    more = unfinished = cut = False
     with open(path, "rb") as lines:
         for line in lines:
             if not line.strip():
                 continue
             event = Event.model_validate_json(line)
-            unfinished = unfinished or str(event.kind) == "log_incomplete"
+            unfinished = unfinished or event.kind == "log_incomplete"
+            cut = cut or event.kind == "log_cut"
             if event.kind not in ("tool_call", "tool_result", "error"):
                 continue
             if len(rows) == MAX_EVENT_ROWS:
@@ -733,6 +740,11 @@ def _timeline(folder: Path) -> str:
     text = table(["t (s)", "Tool", "Raw tool", "Input", "Exit or error"], rows)
     if unfinished:
         text += "\nThe agent's log was not read to its end, so this list may be incomplete.\n"
+    if cut:
+        text += (
+            "\nThe agent was stopped in the middle of a line of its log, so its last step may be "
+            "missing here.\n"
+        )
     return text + (f"\nOnly the first {MAX_EVENT_ROWS} rows are shown.\n" if more else "")
 
 
@@ -789,8 +801,12 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
         for name in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
     ]
     facts += [["image", code(run.image_digest)], ["version of this tool", code(run.tool_sha)]]
+    if run.log_cut:
+        facts.append(["agent log's last line", "cut off when we stopped the agent"])
     if grading is None:
         facts.insert(0, ["outcome", "not graded"])
+        if why := run.given_back or run.harness_reason:
+            facts.insert(1, ["not counted, because", esc(why)])
     else:
         failed = grading.p2p_failed
         facts = [
@@ -806,6 +822,8 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
             ["why a person should look", "; ".join(code(r) for r in grading.review) or "-"],
             *facts,
         ]
+        if run.harness_reason is not None:  # the run counts, but its change could not be tested
+            facts.insert(2, ["ended so, because", esc(run.harness_reason)])
         if grading.refused_because is not None:
             facts.append(["turned down because", code(grading.refused_because)])
         aside = grading.set_aside_failed

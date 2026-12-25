@@ -1,9 +1,15 @@
 import contextlib
+import errno
 import io
+import itertools
 import os
+import posixpath
 import secrets as pysecrets
 import subprocess
+import sys
 import tarfile
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -52,8 +58,8 @@ BASE = make_tar({"./a.txt": b"one\n", "./.gitignore": b"*.log\nsecret/\n"})
 
 
 def test_diff_trees_ignores_dotgit_and_forces_ignored_files(staging: Path) -> None:
-    # Collection already drops the agent's .git (tar --exclude=.git), so the host never
-    # reads it; ignored files are still collected by forced adds.
+    # Collection already leaves out the agent's .git, so the host never reads it; ignored
+    # files are still collected by forced adds.
     final = make_tar(
         {
             "./a.txt": b"one\ntwo\n",
@@ -66,7 +72,34 @@ def test_diff_trees_ignores_dotgit_and_forces_ignored_files(staging: Path) -> No
     assert "+two" in diff
     assert "new.log" in diff and "+hidden by gitignore" in diff
     assert "secret/x.py" in diff
-    assert list(staging.iterdir()) == [], "diff_trees must clean up after itself"
+    assert not staging.exists(), "all of it happens beside the diff"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_both_trees_are_unpacked_beside_the_diff_and_leave_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """That is the run's own folder. If the run is killed in the middle, the next start removes
+    it, and with it what the agent left."""
+    run = tmp_path / "run"
+    run.mkdir()
+    seen: list[tuple[Path, list[str]]] = []
+    real = collect._scan_changed
+
+    def scan(git: collect.HostGit, tree: Path, work: Path, *rest: Any) -> None:
+        seen.append((work.parent, sorted(path.name for path in tree.iterdir())))
+        if fails:
+            raise RuntimeError("made up")
+        real(git, tree, work, *rest)
+
+    monkeypatch.setattr(collect, "_scan_changed", scan)
+    final = make_tar({"./a.txt": b"two\n"})
+    try:
+        write_diff(BASE, final, run / "agent.diff", secrets=[], ids=[])
+    except RuntimeError:
+        assert fails
+    assert seen == [(run, ["a.txt"])]
+    assert [path.name for path in run.iterdir()] == ([] if fails else ["agent.diff"])
 
 
 def test_diff_trees_deletion_and_no_change() -> None:
@@ -283,13 +316,275 @@ def test_rejects_tree_over_member_cap(monkeypatch: pytest.MonkeyPatch) -> None:
         diff_trees(make_tar({"./a.txt": b"x"}), many, secrets=[], ids=[])
 
 
+def refusal(final: bytes) -> str:
+    with pytest.raises(UnsafeTreeError) as told:
+        diff_trees(BASE, final, secrets=[], ids=[])
+    return told.value.code
+
+
+# On Linux, where an agent works, a name can be any bytes. No Mac takes these.
+@pytest.mark.parametrize("name", [b"f\xff.txt", b"d\xff/f.txt", b"\xed\xa0\x80.txt", b"\xc0\xaf"])
+def test_a_name_that_is_not_utf_8_is_refused_on_every_disk(name: bytes) -> None:
+    text = "./" + os.fsdecode(name)
+    assert refusal(make_tar({"./a.txt": b"one\n", text: b"x"})) == "name_not_utf8"
+    assert refusal(make_tar({"./a.txt": b"one\n"}, links={text: "a.txt"})) == "name_not_utf8"
+
+
+# The ways in which a disk or a file system may write .gitmodules, which may not be a link.
+GITMODULES = [".gitmodules", "sub/.gitmodules", ".GitModules", ".gitmodules.", ".gitmodules:x",
+              ".g\u200citmodules", "GITMOD~1", "gi7eba~1", "x\\.gitmodules"]  # fmt: skip
+GIT_FOLDERS = [".git:x", ".git::$INDEX_ALLOCATION/x", "git~1:x", "x\\.git", ".git\\x"]
+
+
+@pytest.mark.parametrize("name", GITMODULES)
+def test_a_link_that_git_does_not_take_is_refused(name: str) -> None:
+    final = make_tar({"./a.txt": b"one\n"}, links={f"./{name}": "a.txt"})
+    assert refusal(final) == "refused_by_git"
+
+
+@pytest.mark.parametrize("name", GIT_FOLDERS)
+def test_a_name_that_git_does_not_take_is_refused(name: str) -> None:
+    assert refusal(make_tar({"./a.txt": b"one\n", f"./{name}": b"x"})) == "refused_by_git"
+
+
+def test_a_file_that_was_closed_to_everybody_is_in_the_diff() -> None:
+    """The packing container reads it. Here its mode is not taken over: git could not read it."""
+    final = make_tar({"./a.txt": b"one\ntwo\n", "./.gitignore": b"*.log\nsecret/\n"}, mode=0)
+    diff = diff_trees(BASE, final, secrets=[], ids=[])
+    assert "+two" in diff and "mode" not in diff
+
+
+def test_git_says_what_it_refuses_in_one_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    assert collect.HostGit(Path("x"), Path("y"))._env()["LC_ALL"] == "C"
+
+
+@pytest.mark.parametrize("code", [errno.EILSEQ, errno.ENAMETOOLONG])
+def test_a_name_that_this_disk_does_not_take_is_refused(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """A Mac takes fewer characters than Linux, and shorter paths."""
+
+    def full(*_: Any, **__: Any) -> None:
+        raise OSError(code, os.strerror(code), "./made-up")
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", full)
+    assert refusal(BASE) == "refused_by_disk"
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EIO, errno.EMFILE])
+def test_a_disk_that_fails_is_no_fault_of_the_tree(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    def full(*_: Any, **__: Any) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", full)
+    with pytest.raises(OSError, match=os.strerror(code)):
+        diff_trees(BASE, BASE, secrets=[], ids=[])
+
+
+def test_a_path_that_no_program_could_open_is_refused_before_it_is_taken_apart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Folders in folders, thousands of them, would keep the checks busy for an hour."""
+    looked: list[str] = []
+    real = collect.is_git_metadata_name
+    monkeypatch.setattr(
+        collect, "is_git_metadata_name", lambda part: looked.append(part) or real(part)
+    )
+    for depth in (3000, collect._MAX_DEPTH + 1):  # Python cannot remove so many either
+        assert refusal(make_tar({"./" + "d/" * depth + "f": b"x"})) == "path_too_long"
+    assert refusal(make_tar({"./a.txt": b"one\n"}, links={"./l": "t" * 5000})) == "path_too_long"
+    assert len(looked) < 100
+
+
+def test_a_git_that_fails_for_another_reason_is_no_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = collect.HostGit.run
+    adds = 0
+
+    def run(self: collect.HostGit, *args: str) -> bytes:
+        nonlocal adds
+        adds += args[0] == "add"
+        if adds == 2:
+            raise subprocess.CalledProcessError(128, "git", stderr=b"fatal: no space left\n")
+        return real(self, *args)
+
+    monkeypatch.setattr(collect.HostGit, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        diff_trees(BASE, BASE, secrets=[], ids=[])
+
+
+def test_the_workspace_is_packed_by_a_root_that_may_read_everything_and_no_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that the agent closed to its own user must not keep its work from being collected.
+    So the packing container has the one right to read, on a workspace that it cannot write."""
+    seen: list[list[str]] = []
+
+    def stream(argv: list[str], dest: Path, **_: Any) -> Path:
+        seen.append(argv)
+        return dest
+
+    monkeypatch.setattr(collect, "stream_to_file", stream)
+    collect.tar_workspace("vol", "image", ["*.pyc"], tmp_path / "x.tar")
+    (argv,) = seen
+    options, command = argv[: argv.index("image")], argv[argv.index("image") + 1 :]
+    pairs = list(itertools.pairwise(options))
+    assert ("--user", "0:0") in pairs
+    assert [value for flag, value in pairs if flag == "--cap-drop"] == ["ALL"]
+    assert [value for flag, value in pairs if flag == "--cap-add"] == ["DAC_READ_SEARCH"]
+    assert ("-v", "vol:/workspace:ro") in pairs and ("--network", "none") in pairs
+    assert "--read-only" in options and ("--security-opt", "no-new-privileges") in pairs
+    assert command[:2] == ["sh", "-c"] and "*.pyc" in command
+
+
+def docker_that_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str) -> None:
+    folder = tmp_path / "bin"
+    folder.mkdir()
+    (folder / "docker").write_text(f'#!/bin/sh\n[ "$1" = run ] || exit 0\n{how}\n')
+    (folder / "docker").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{folder}{os.pathsep}{os.environ['PATH']}")
+
+
+@pytest.fixture
+def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The container's command runs on this folder instead, with the tar and find of this system."""
+    folder = tmp_path / "workspace"
+    folder.mkdir()
+    monkeypatch.setenv("COPYFILE_DISABLE", "1")  # or a Mac's tar adds files of its own
+    inside = 'while [ "$1" != image ]; do shift; done; shift'
+    docker_that_ends(tmp_path, monkeypatch, f"{inside}; cd '{folder}' && exec \"$@\"")
+    return folder
+
+
+def test_all_is_packed_but_git_and_what_the_recipe_leaves_out(
+    workspace: Path, tmp_path: Path
+) -> None:
+    left_out = [".git/HEAD", "sub/.git/HEAD", "a.pyc", "sub/b.pyc", "sub/__pycache__/c", "d/e/f"]
+    kept = ["-T", "--exclude=x", "sub/new\nline", "sub/.gitignore", "sub/a.pyc.txt", "e/f", " "]
+    kept.append("back\\101slash")  # as tar writes a capital A, if it reads names with escapes
+    for name in left_out + kept:
+        (workspace / name).parent.mkdir(parents=True, exist_ok=True)
+        (workspace / name).write_text(name)
+    (workspace / "empty").mkdir()
+    (workspace / "link").symlink_to("sub")
+    globs = ["*.pyc", "__pycache__", "d/e"]
+    packed = collect.tar_workspace("vol", "image", globs, tmp_path / "x.tar")
+    with tarfile.open(packed) as tar:
+        names = [posixpath.normpath(name) for name in tar.getnames()]
+        assert tar.extractfile("./sub/new\nline").read() == b"sub/new\nline"  # type: ignore[union-attr]
+    assert sorted(names) == sorted([".", "sub", "e", "d", "empty", "link", *kept])
+
+
+@pytest.fixture
+def deep(workspace: Path) -> Iterator[int]:
+    """Folders in folders, as deep as the longest path that this system can open goes."""
+    depth = 2_000 if sys.platform == "linux" else 500
+    place = os.open(workspace, os.O_RDONLY)
+    for _ in range(depth):
+        os.mkdir("d", dir_fd=place)
+        inner = os.open("d", os.O_RDONLY, dir_fd=place)
+        os.close(place)
+        place = inner
+    os.close(os.open("f", os.O_CREAT | os.O_WRONLY, dir_fd=place))
+    os.close(place)
+    yield depth
+    subprocess.run(["rm", "-rf", str(workspace)], check=True)  # Python has not so many levels
+
+
+def test_folders_in_folders_are_packed_as_quickly_as_any(
+    deep: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With names to leave out, tar compares each with every part of every path. A few thousand
+    folders took it over ten minutes, which would have been our fault, and one more try."""
+    monkeypatch.setattr(config, "COLLECT_TIMEOUT_S", 20.0)
+    packed = collect.tar_workspace("vol", "image", ["*.pyc", "__pycache__"], tmp_path / "x.tar")
+    with tarfile.open(packed) as tar:
+        assert "./" + "d/" * deep + "f" in tar.getnames()
+
+
+# No more than this is ever written: what outlives its parent here would fill the disk.
+COMPLAINS = "head -c 300000 /dev/zero >&2"
+
+
+@pytest.mark.parametrize("how", [COMPLAINS, f"{COMPLAINS}; exec sleep 30"])
+def test_a_tar_that_does_not_stop_complaining_has_given_up_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    """It has something to say of each socket, and an agent can make very many."""
+    monkeypatch.setattr(collect, "_MAX_ERR_BYTES", 100_000)
+    docker_that_ends(tmp_path, monkeypatch, how)
+    with pytest.raises(UnsafeTreeError) as told:
+        collect.tar_workspace("vol", "image", [], tmp_path / "x.tar")
+    assert told.value.code == "not_packed"
+
+
+def test_nothing_is_left_out_without_a_word(
+    workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What lists the files can fail in the middle, and tar alone would not know. It is told of a
+    file that is not there, which no agent can make."""
+    for name in ("a", "find gave up"):
+        (workspace / name).write_text("one")
+    find = tmp_path / "bin" / "find"
+    find.write_text("#!/bin/sh\nprintf './a\\0'\nexit 1\n")
+    find.chmod(0o755)
+    with pytest.raises(UnsafeTreeError) as told:
+        collect.tar_workspace("vol", "image", [], tmp_path / "x.tar")
+    assert told.value.code == "not_packed"
+
+
+@pytest.mark.parametrize("code", [1, 2, 139])
+def test_a_workspace_that_tar_gives_up_on_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """It could pack the same workspace before the agent came, and nobody else was in it. 139 is
+    a crash, as folders in folders can bring about."""
+    docker_that_ends(tmp_path, monkeypatch, f"echo 'tar: ./x: no' >&2; exit {code}")
+    with pytest.raises(UnsafeTreeError, match="no") as told:
+        collect.tar_workspace("vol", "image", [], tmp_path / "x.tar")
+    assert told.value.code == "not_packed" and not (tmp_path / "x.tar").exists()
+
+
+@pytest.mark.parametrize("how", ["exit 125", "exit 137", "exit 143", "kill -KILL $$"])
+def test_a_docker_that_fails_while_it_packs_is_no_fault_of_the_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: str
+) -> None:
+    docker_that_ends(tmp_path, monkeypatch, how)
+    with pytest.raises(CollectError):
+        collect.tar_workspace("vol", "image", [], tmp_path / "x.tar")
+
+
+@pytest.mark.parametrize("keep_partial", [False, True])
+def test_a_file_that_cannot_be_written_ends_the_command_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep_partial: bool
+) -> None:
+    """Its reader had ended, and the command hung until its time was up."""
+
+    def full(sink: object, data: bytes) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(collect, "write_all", full)
+    began = time.monotonic()
+    with pytest.raises(CollectError, match="could not be written: No space left") as told:
+        collect.stream_to_file(
+            ["sh", "-c", f"head -c {4 << 20} /dev/zero; exec sleep 30"], tmp_path / "x",
+            max_bytes=1 << 30, timeout_s=30, keep_partial=keep_partial,
+        )  # fmt: skip
+    assert time.monotonic() - began < 10
+    assert type(told.value) is CollectError and told.value.exit_code is None
+    assert not (tmp_path / "x").exists()
+
+
 def test_stream_to_file_caps_bytes(tmp_path: Path) -> None:
     dest = tmp_path / "out.tar"
-    with pytest.raises(CollectError, match="exceeded 1000 bytes"):
+    with pytest.raises(collect.OutputCapped, match="exceeded 1000 bytes") as caught:
         collect.stream_to_file(
             ["sh", "-c", "head -c 5000 /dev/zero"], dest, max_bytes=1000, timeout_s=10
         )
     assert not dest.exists()
+    assert (caught.value.stream, caught.value.limit) == ("stdout", 1000)
 
 
 def test_stream_to_file_times_out(tmp_path: Path) -> None:

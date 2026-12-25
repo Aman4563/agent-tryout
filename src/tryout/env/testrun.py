@@ -26,7 +26,7 @@ from defusedxml.ElementTree import ParseError
 from tryout import config
 from tryout.env.junit import Outcome, UnnamedCaseError, read_report
 from tryout.env.recipe import Recipe
-from tryout.sandbox import collect, docker
+from tryout.sandbox import collect, docker, leftovers
 from tryout.sandbox.container import HARDENING, HOME, NO_IPV6, WORKSPACE
 
 JUNIT = "/tmp/junit.xml"  # noqa: S108 (a tmpfs inside the container)
@@ -203,9 +203,12 @@ def judge(
 
 def _remove(container: str) -> bool:
     try:
-        return docker.run(["rm", "-f", container], check=False).returncode == 0
+        removed = docker.run(["rm", "-f", container], check=False).returncode == 0
     except (subprocess.SubprocessError, OSError):
         return False
+    if removed:
+        leftovers.forget(container)
+    return removed
 
 
 def test_command(recipe: Recipe, tests: list[str]) -> str:
@@ -245,17 +248,18 @@ def apply_patches(image: str, volume: str, recipe: Recipe, patches: list[str]) -
     """Apply ``patches`` to the workspace in ``volume``, in a container of its own that is gone
     afterwards. Raises PatchError if one does not apply."""
     name = "apply-" + secrets.token_hex(6)
-    try:
-        _start(name, image, recipe, f"{volume}:{WORKSPACE}")
-        for number, patch in enumerate(patches, start=1):
-            if patch:
-                _apply(name, patch, number, len(patches))
-    except BaseException as error:
+    with leftovers.held(name):
+        try:
+            _start(name, image, recipe, f"{volume}:{WORKSPACE}")
+            for number, patch in enumerate(patches, start=1):
+                if patch:
+                    _apply(name, patch, number, len(patches))
+        except BaseException as error:
+            if not _remove(name):
+                error.add_note(f"the container {name} could not be removed")
+            raise
         if not _remove(name):
-            error.add_note(f"the container {name} could not be removed")
-        raise
-    if not _remove(name):
-        raise RuntimeError(f"the container {name} could not be removed")
+            raise RuntimeError(f"the container {name} could not be removed")
 
 
 def run_tests(
@@ -282,21 +286,22 @@ def run_tests(
     name = "tests-" + secrets.token_hex(6)
     command = test_command(recipe, tests)
     marks: Counter[str] = Counter()
-    try:
-        _start(name, image, recipe, f"{volume}:{WORKSPACE}" + (":ro" if read_only else ""))
-        for number, patch in enumerate(patches, start=1):
-            if patch:
-                _apply(name, patch, number, len(patches))
-        code, seconds, tail, summaries, capped = _execute(name, command, timeout_s, tail_bytes)
-        outcomes: dict[str, Outcome] = {}
-        unread: Unusable | None = None
-        if code is not None:
-            outcomes, marks, unread = read_junit(name)
-    except BaseException as error:
-        if not _remove(name):
-            error.add_note(f"the container {name} could not be removed")
-        raise
-    removed = _remove(name)
+    with leftovers.held(name):
+        try:
+            _start(name, image, recipe, f"{volume}:{WORKSPACE}" + (":ro" if read_only else ""))
+            for number, patch in enumerate(patches, start=1):
+                if patch:
+                    _apply(name, patch, number, len(patches))
+            code, seconds, tail, summaries, capped = _execute(name, command, timeout_s, tail_bytes)
+            outcomes: dict[str, Outcome] = {}
+            unread: Unusable | None = None
+            if code is not None:
+                outcomes, marks, unread = read_junit(name)
+        except BaseException as error:
+            if not _remove(name):
+                error.add_note(f"the container {name} could not be removed")
+            raise
+        removed = _remove(name)
     unusable = judge(code, outcomes, unread)
     return TestRun(
         outcomes=outcomes,

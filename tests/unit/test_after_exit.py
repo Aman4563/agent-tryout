@@ -10,6 +10,7 @@ import subprocess
 import tarfile
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ import pytest
 from tests.unit.tokens import FAKE_CF_ACCOUNT, FAKE_OAUTH, fake_account_blob, fake_cf_token
 from tryout import config, spike
 from tryout.agents import fake, pins
+from tryout.agents.base import RawArtifacts
 from tryout.sandbox import allowance, collect, container, docker, toy
 from tryout.sandbox.relay import RelayEntry
 from tryout.secrets import cloudflare
@@ -221,6 +223,52 @@ def test_a_docker_call_that_stalls_or_fails_keeps_the_run(
     folder, meta = _run()
     assert meta["void_reason"] == reason
     assert (folder / "native.ndjson").is_file() is kept
+
+
+@pytest.mark.parametrize(
+    ("which", "reason", "kept"),
+    [
+        (
+            _is_final_tar,
+            f"workspace_too_large: the final workspace was over {config.MAX_TAR_BYTES} bytes and "
+            "is not kept",
+            True,
+        ),
+        (lambda args: args[0] == "exec" and "tar" in args,
+         SESSION.replace("collect_failed", "output_capped"), False),
+    ],
+    ids=["workspace", "session"],
+)  # fmt: skip
+def test_what_the_agent_made_too_large_is_told_from_what_could_not_be_read(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch,
+    which: Callable[[list[str]], bool], reason: str, kept: bool,
+) -> None:  # fmt: skip
+    """The first is a limit that the agent ran into, the second a fault of ours."""
+
+    def stream(argv: list[str], dest: Path, *, max_bytes: int, **rest: Any) -> Path:
+        if engine.agent_ran and which(argv[1:]):
+            raise collect.OutputCapped("went over its cap", "stdout", max_bytes)
+        return engine.stream(argv, dest, max_bytes=max_bytes, **rest)
+
+    monkeypatch.setattr(collect, "stream_to_file", stream)
+    folder, meta = _run()
+    assert meta["void_reason"] == reason
+    assert (folder / "native.ndjson").is_file() is kept
+    assert not (folder / "agent.diff").exists()
+
+
+def test_a_workspace_that_cannot_be_packed_is_what_the_agent_left(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stream(argv: list[str], dest: Path, **rest: Any) -> Path:
+        if engine.agent_ran and _is_final_tar(argv[1:]):
+            raise collect.CollectError("collecting docker output exit 2: tar: no", 2)
+        return engine.stream(argv, dest, **rest)
+
+    monkeypatch.setattr(collect, "stream_to_file", stream)
+    folder, meta = _run()
+    assert meta["void_reason"] == "tree_refused: a collected tree was refused (not_packed)"
+    assert (folder / "native.ndjson").is_file() and not (folder / "agent.diff").exists()
 
 
 def test_everything_stalling_at_once_keeps_the_run_with_every_reason(
@@ -626,14 +674,29 @@ def test_a_run_keeps_the_log_of_its_relay_and_says_what_it_used(relayed: FakeDoc
     assert _left() == round(10_000 - 11 - 0.728)
 
 
-def test_the_relay_is_stopped_after_the_agent_is_gone(relayed: FakeDocker) -> None:
+def test_the_relay_is_stopped_as_soon_as_the_agent_has_exited(relayed: FakeDocker) -> None:
     folder, _ = _run_relayed()
-    calls = [" ".join(args) for args in relayed.calls]
     relay = f"relay-{folder.name}"
-    order = [f"rm -f agent-{folder.name}", f"stop -t 10 {relay}", f"logs {relay}"]
-    places = [calls.index(call) for call in order]
-    removal = next(i for i, call in enumerate(calls) if call.startswith("rm -f") and relay in call)
-    assert places == sorted(places) and places[-1] < removal
+    after = relayed.calls[next(i for i, args in enumerate(relayed.calls) if _is_kill(args)) + 1 :]
+    assert after[:3] == [["stop", "-t", "10", relay], ["wait", relay], ["logs", relay]]
+    assert any(args[0] == "exec" for args in after), "the agent's files are read only then"
+    assert any(args[:2] == ["rm", "-f"] and relay in args for args in after)
+
+
+def test_an_agent_that_is_slow_to_collect_does_not_look_like_a_fault_of_the_relay(
+    relayed: FakeDocker,
+) -> None:
+    """The relay ends by itself soon after the run's time is over. An agent that used all of it
+    and made its files slow to read would else get a run that does not count."""
+
+    def the_relay_ends_meanwhile(args: list[str]) -> bool:
+        if args[0] == "exec":
+            relayed.relay_log = _relay_log("answered", by_itself=True)
+        return False
+
+    relayed.stalls = the_relay_ends_meanwhile
+    _, meta = _run_relayed()
+    assert meta["void_reason"] is None and meta["relay"]["requests"] == 2
 
 
 def test_a_run_whose_relay_reached_the_end_of_its_time_is_void(relayed: FakeDocker) -> None:
@@ -781,3 +844,84 @@ def test_a_run_outside_the_main_thread_still_cleans_up(engine: FakeDocker) -> No
         meta = pool.submit(_run).result()[1]
     assert meta["void_reason"] is None
     assert ["rm", "-f"] in [args[:2] for args in engine.calls]
+
+
+# --- An agent that was stopped for the disk ---
+
+
+def _stopped(monkeypatch: pytest.MonkeyPatch, **changes: Any) -> None:
+    real = container.AgentSandbox.exec_agent
+
+    def exec_agent(self: container.AgentSandbox, *args: Any, **kwargs: Any) -> Any:
+        return replace(real(self, *args, **kwargs), **changes)
+
+    monkeypatch.setattr(container.AgentSandbox, "exec_agent", exec_agent)
+
+
+def test_a_workspace_over_its_cap_is_not_kept_and_goes_before_anything_is_written(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped(monkeypatch, capped="workspace")
+    before: list[list[str]] = []
+    real = spike._conclude
+
+    def conclude(*args: Any, **kwargs: Any) -> None:
+        before.extend(engine.calls)
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(spike, "_conclude", conclude)
+    folder, meta = _run()
+    assert meta["capped"] == "workspace"
+    assert meta["void_reason"] == (
+        "workspace_over_cap: the workspace held more than 2 GiB or 200,000 files while the agent "
+        "worked, so the agent was stopped, and its change is not kept"
+    )
+    assert (folder / "native.ndjson").is_file() and not (folder / "agent.diff").exists()
+    name = folder.name
+    agent, volume = (
+        before.index(["rm", "-f", f"agent-{name}"]),
+        before.index(["volume", "rm", "-f", f"tryout-ws-{name}"]),
+    )
+    assert agent < volume, "a volume in use cannot be removed"
+    assert sum(map(_is_final_tar, engine.calls)) == 1, "only the one from before the agent"
+
+
+def test_a_volume_that_cannot_be_removed_yet_changes_nothing(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped(monkeypatch, capped="workspace")
+    engine.stalls = lambda args: args[:2] == ["volume", "rm"]
+    folder, meta = _run()
+    assert meta["void_reason"].startswith("workspace_over_cap: ")
+    assert "; " not in meta["void_reason"] and (folder / "native.ndjson").is_file()
+
+
+def test_an_output_that_could_not_be_saved_is_told(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped(monkeypatch, unwritten=True, disk_full=True)
+    folder, meta = _run()
+    assert meta["void_reason"] == (
+        "output_not_saved: the agent's output could not be written to this computer's disk, so "
+        "the agent was stopped"
+    )
+    assert meta["unwritten"] is meta["disk_full"] is True and meta["capped"] is None
+    assert RawArtifacts.of(folder).stopped, "its log may end in the middle of a line"
+
+
+def test_the_disk_takes_the_agents_output_without_a_buffer(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a buffer still holds fails to be written only when the file is closed, which was an
+    error in the middle of the run instead of a run with its reason."""
+    given: list[Any] = []
+    real = container.AgentSandbox.exec_agent
+
+    def exec_agent(self: container.AgentSandbox, *args: Any, **kwargs: Any) -> Any:
+        given.extend(args[1:3])
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(container.AgentSandbox, "exec_agent", exec_agent)
+    folder, _ = _run()
+    assert len(given) == 2 and all(isinstance(sink, io.RawIOBase) for sink in given)
+    assert (folder / "native.ndjson").stat().st_size > 0

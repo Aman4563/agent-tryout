@@ -33,6 +33,7 @@ from tryout.grade.grader import (
     read_trajectory,
     report_problem,
 )
+from tryout.sandbox import leftovers
 from tryout.schema import Event, Grading, Reading, SetAside
 
 NEW, OLD, ASIDE = "tests.test_core::new", "tests.test_core::old", "tests.test_core::aside"
@@ -72,6 +73,7 @@ def without_index(patch: str) -> list[str]:
 @pytest.fixture
 def grade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Grade:
     monkeypatch.setattr(config, "REPO_ROOT", tmp_path / "root")
+    monkeypatch.setattr(config, "CACHE", tmp_path / "cache")
     monkeypatch.setattr(grader, "_fresh_volume", lambda *args: "volume")
     # What tar_workspace finds: the base commit, then what the patches should have made of it.
     packed: list[bytes] = []
@@ -407,6 +409,31 @@ def test_hidden_tests_that_do_not_fit_void_the_run_before_any_test(grade: Grade)
     store.write_task(task, "", broken)
     with pytest.raises(HarnessVoid, match="test-patch-apply"):
         grade(FIX, apply_error=AssertionError("nothing is applied"))
+
+
+def test_a_workspace_is_looked_for_at_the_next_start_until_it_is_gone(
+    grade: Grade, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The computer can lose power in the middle of the tests."""
+    locks = config.CACHE / "runs"
+    held: list[bool] = []
+
+    def remove(name: str) -> None:
+        [lock] = locks.iterdir()
+        held.append(lock.stem.startswith("tryout-ws-grade-"))
+        held.append(leftovers._locked(lock, 0) is None)
+
+    monkeypatch.setattr(grader, "_remove", remove)
+    grade(FIX, PASSES, PASSES)
+    assert held == [True, True] and list(locks.iterdir()) == []
+
+    def stuck(name: str) -> None:
+        raise RuntimeError("could not remove it")
+
+    monkeypatch.setattr(grader, "_remove", stuck)
+    with pytest.raises(RuntimeError, match="could not remove it"):
+        grade(FIX, PASSES, PASSES)
+    assert len(list(locks.iterdir())) == 1
 
 
 def test_a_run_without_its_records_is_void(tmp_path: Path) -> None:
