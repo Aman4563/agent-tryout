@@ -470,17 +470,20 @@ def test_docker_that_removes_nothing_on_a_full_disk_stops_no_lane(
     scene.leaves = {ALL[-1]: lambda *_: pressed()}
     with pytest.raises(KeyboardInterrupt):
         scene.run()
-    asked: list[str] = []
+    claims, asked = db.claim_next, list[datetime]()
 
-    def remove(run_id: str) -> list[str]:
-        asked.append(run_id)
-        if len(asked) == 2:  # the runner has just seen that there is room for a run
+    def claim(*args: Any) -> Any:
+        if not asked:  # the runner has just seen that there is room for a run
             full(scene, hours=1)
-        return ["volume"] if len(asked) == 1 or scene.disk < 1 else []
+        asked.append(scene.time.now())
+        return claims(*args)
 
-    monkeypatch.setattr(docker, "rm_by_label", remove)
+    monkeypatch.setattr(db, "claim_next", claim)
+    monkeypatch.setattr(
+        docker, "rm_by_label", lambda _: [] if asked and scene.disk > 1 else ["a volume"]
+    )
     scene.leaves = {}
-    assert scene.run() == "finished" and len(asked) > 2
+    assert scene.run() == "finished" and asked[1] - asked[0] == 60 * MINUTE
     assert scene.names() == [*ALL, f"{ALL[-1][:-1]}2"]
 
 

@@ -392,3 +392,17 @@ def test_a_claim_waits_for_another_writer(conn: sqlite3.Connection, tmp_path: Pa
     thread.join(timeout=60)
     [job] = results
     assert isinstance(job, Job), job
+
+
+def test_a_queue_that_has_no_room_says_so_and_is_as_before(conn: sqlite3.Connection) -> None:
+    """SQLite goes back by itself then. To do that once more is an error of its own, and would be
+    the one that is told."""
+    enqueue(conn, campaign(), LANES)
+    [pages] = conn.execute("PRAGMA page_count").fetchone()
+    conn.execute(f"PRAGMA max_page_count = {pages}")
+    with pytest.raises(sqlite3.OperationalError) as full:
+        enqueue(conn, campaign(tasks=500), LANES)
+    assert full.value.sqlite_errorcode == sqlite3.SQLITE_FULL
+    assert [lane.total for lane in lane_status(conn)] == [2]
+    conn.execute(f"PRAGMA max_page_count = {1000 * pages}")
+    assert enqueue(conn, campaign(tasks=500), LANES) == 498
