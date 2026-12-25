@@ -99,6 +99,10 @@ class SpikeError(RuntimeError):
     """The spike could not run, or its output failed the secret scan."""
 
 
+class KeyLeftError(SpikeError):
+    """A known secret was left after redaction, so all of the output is deleted. A bug of ours."""
+
+
 @dataclass(frozen=True)
 class Plan:
     """All that one run is made of. A spike runs on the toy repository, a campaign on a task; what
@@ -751,7 +755,8 @@ def _redact_and_scan(
     if any(f.kind in KNOWN_KINDS for f in left):
         shutil.rmtree(staging)
         counts = Counter(f.kind for f in left if f.kind in KNOWN_KINDS)
-        raise SpikeError(f"secret scan failed after redaction ({_tally(counts)}); output deleted")
+        what = f"secret scan failed after redaction ({_tally(counts)}); output deleted"
+        raise KeyLeftError(what)
     # Compared before anything left can end the run, so a meta-only reason never hides it.
     proxy_reasons: list[str] = []
     if _digest(proxy) != proxy_before:

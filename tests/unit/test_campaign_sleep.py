@@ -30,7 +30,7 @@ from tryout.campaign import clock, machine
 from tryout.campaign.status import status
 from tryout.sandbox import allowance, docker
 from tryout.schema import RunRecord
-from tryout.spike import Plan
+from tryout.spike import Plan, SpikeError
 
 FIRST = ALL[0]
 ENDED = "relay_ended: the relay reached the end of its time before the run did"
@@ -64,6 +64,15 @@ def record(run_id: str) -> RunRecord:
     return RunRecord.model_validate_json((folder / "run.json").read_bytes())
 
 
+def not_made(plan: Plan, use: allowance.Use, staging: Path) -> None:
+    raise SpikeError("docker did not answer")
+
+
+def not_read(plan: Plan, use: allowance.Use, staging: Path) -> None:
+    recorded("fix")(plan, use, staging)
+    (staging / "meta.json").write_text('{"argv": ')
+
+
 LOST: dict[str, Left] = {
     "the relay's time was up": relay_says(ANSWERED, by_itself=True, void_reason=ENDED),
     "it lost its model": relay_says(ANSWERED, ANSWERED, NO_CONNECTION, exit=1),
@@ -71,6 +80,8 @@ LOST: dict[str, Left] = {
     "it asked in vain until its time was up": relay_says(ANSWERED, ERROR, exit=143, timed_out=True),
     "docker was not back": recorded("fix", void_reason="proxy_not_stopped: it did not answer"),
     "the relay was gone": recorded("fix", void_reason="relay_log_incomplete: a line is damaged"),
+    "it could not be made": not_made,
+    "it could not be read": not_read,
 }
 
 
@@ -98,6 +109,15 @@ def test_it_stops_nothing_however_often_it_happens(scene: Scene) -> None:
     assert scene.run() == "finished"
     assert record(nth(13)).given_back is not None and record(nth(14)).exit == "ok"
     assert scene.jobs()[nth(14)] == "done"
+
+
+@pytest.mark.parametrize("left", [not_made, not_read])
+def test_sleeps_before_the_agent_starts_or_while_its_run_is_read_stop_nothing_either(
+    scene: Scene, left: Left
+) -> None:
+    """Without a sleep, the third such run in a row would have stopped the lane."""
+    scene.leaves = {nth(n): asleep(scene, left, hours=1) for n in range(1, 6)}
+    assert scene.run() == "finished" and scene.jobs()[nth(6)] == "done"
 
 
 def test_a_sleep_ends_no_row_of_faults_and_is_none_of_them(scene: Scene) -> None:

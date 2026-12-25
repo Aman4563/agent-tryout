@@ -25,7 +25,7 @@ from tryout.queue.db import Job
 from tryout.sandbox import allowance
 from tryout.schema import RunRecord
 from tryout.secrets.cloudflare import Credential
-from tryout.spike import Plan, SpikeError
+from tryout.spike import KeyLeftError, Plan, SpikeError
 
 KEYS = Keys(Credential(**world.HOSTED), dict(world.SCRIPTED))
 KEY = world.HOSTED["api_token"]
@@ -435,3 +435,18 @@ def test_what_looks_like_a_secret_counts_only_if_the_agent_came_to_its_end(
         leaves(left)
         _, record = made(setup, job(runs=runs))
         assert (record.exit, record.harness_reason) == (exit, reason)
+
+
+def test_a_sleep_is_no_excuse_for_a_key_that_redaction_left(
+    setup: Setup, leaves: Callable[[Left], list[Plan]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All else that cannot be made or read after a sleep is lost to it. This is a bug of ours."""
+    monkeypatch.setattr(clock, "slept", lambda: timedelta(hours=2))
+    for number, (error, code) in enumerate({SpikeError: "asleep", KeyLeftError: "not_run"}.items()):
+
+        def left(plan: Plan, use: allowance.Use, staging: Path, error: Any = error) -> None:
+            raise error("the reason is in the journal")
+
+        leaves(left)
+        _, record = made(setup, job(runs=number + 1))
+        assert (record.harness_reason or "").startswith(f"{code}: ")

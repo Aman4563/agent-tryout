@@ -27,7 +27,7 @@ from tryout.sandbox.container import RelaySetup
 from tryout.sandbox.workspace import populate
 from tryout.schema import Manifest, RunRecord, Usage, log_cut
 from tryout.secrets.redact import Redactor, scrub_tree
-from tryout.spike import DIFF, Plan, SpikeError, run_once
+from tryout.spike import DIFF, KeyLeftError, Plan, SpikeError, run_once
 
 _SECRET_LEFT = "secret_left: "  # noqa: S105 (a reason, not a secret)
 _FIRST, _AGAIN = f"{SECRET_TEXT}: ", f"{SECRET_TEXT}_again: "  # the second one counts
@@ -77,7 +77,10 @@ def make(job: Job, setup: Setup, keys: Keys, made_with: Manifest, journal: Journ
         except SpikeError as error:
             journal.step("not made", str(error), job)
             staging.mkdir(parents=True)
-            facts |= _ours(facts, "not_run: the run could not be made, for a reason of ours")
+            what = "not_run: the run could not be made, for a reason of ours"
+            # A sleep of the computer can be behind all of them but a key that was left.
+            slept = None if isinstance(error, KeyLeftError) else ending.asleep()
+            facts |= _ours(facts, slept or what)
         else:
             facts |= _told(staging, job, agent, setup, facts, keys, journal)
         record = RunRecord.model_validate(facts)
@@ -180,7 +183,7 @@ def _told(
         journal.step("not read", repr(error), job)
         shutil.rmtree(new)
         what = f"not_read: {type(error).__name__} while the run was read"
-        return _ours(facts, what)
+        return _ours(facts, ending.asleep() or what)
     if not clear:
         journal.step("a key was left", "everything but run.json is deleted", job)
         shutil.rmtree(staging)

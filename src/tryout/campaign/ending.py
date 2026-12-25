@@ -53,6 +53,9 @@ BROKEN_REPLIES = (
 )
 _RELAY_FAULT = "relay_failed: "
 _A_NAP = timedelta(minutes=1)  # too short to spoil a run, or no sleep at all
+# The relay of a run is stopped as soon as its agent has ended, and the agent's time stands still in
+# a sleep. So a relay whose own time was up tells of one, seen or not.
+_RELAY_ASLEEP = f"{ASLEEP}: the relay reached the end of its time, as after a sleep of the computer"
 
 
 @dataclass(frozen=True)
@@ -206,10 +209,11 @@ def read(
     log = _relay_log(raw)
     # Only the facts are kept of some runs. Then nothing but those can tell.
     seen = adapter.classify_exit(raw, meta["exit"]) if raw.native.is_file() else None
-    spoiled = Ending("harness_error", fault=_asleep()) if clock.slept() > _A_NAP else None
+    slept = asleep()
+    spoiled = Ending("harness_error", fault=slept) if slept else None
 
     if any(_known(reason) == "relay_ended" for reason in reasons):
-        return spoiled or Ending("harness_error", fault=_asleep())
+        return spoiled or Ending("harness_error", fault=_RELAY_ASLEEP)
     if spoiled and _broke_down(reasons, seen):
         return spoiled
     fault = _fault(folder, adapter, cfg, reasons, seen, log, pin, raw)
@@ -246,12 +250,12 @@ def read(
     return Ending(kind, given_back=None if retried or not log_complete(events) else cause)
 
 
-def _asleep() -> str:
-    """The relay of a run is stopped as soon as its agent has ended, and the agent's time stands
-    still in a sleep. So a relay whose own time was up tells of one, seen or not."""
-    if (slept := clock.slept()) > _A_NAP:
-        return f"{ASLEEP}: the computer slept for {words.how_long(slept)} during the run"
-    return f"{ASLEEP}: the relay reached the end of its time, as after a sleep of the computer"
+def asleep() -> str | None:
+    """What spoiled a run that went wrong on our side, if the computer slept in the middle of it."""
+    slept = clock.slept()
+    if slept <= _A_NAP:
+        return None
+    return f"{ASLEEP}: the computer slept for {words.how_long(slept)} during the run"
 
 
 def _broke_down(reasons: list[str], seen: ExitClass | None) -> bool:
