@@ -573,8 +573,8 @@ def test_a_file_that_cannot_be_written_ends_the_command_at_once(
     began = time.monotonic()
     with pytest.raises(CollectError, match="could not be written: No space left") as told:
         collect.stream_to_file(
-            ["cat", "/dev/zero"], tmp_path / "x", max_bytes=1 << 30, timeout_s=30,
-            keep_partial=keep_partial,
+            ["sh", "-c", f"head -c {4 << 20} /dev/zero; exec sleep 30"], tmp_path / "x",
+            max_bytes=1 << 30, timeout_s=30, keep_partial=keep_partial,
         )  # fmt: skip
     assert time.monotonic() - began < 10
     assert type(told.value) is CollectError and told.value.exit_code is None

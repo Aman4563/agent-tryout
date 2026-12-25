@@ -20,7 +20,7 @@ from tryout.sandbox.container import AgentSandbox, ExecResult
 
 GIB = 1 << 30
 SLEEPS = "exec sleep 60"
-WRITES = "exec cat /dev/zero"
+WRITES = f"head -c {4 << 20} /dev/zero; {SLEEPS}"  # with an end, whatever becomes of its parent
 DOCKER = """#!/bin/sh
 cd '{folder}' || exit 1
 case "$*" in
