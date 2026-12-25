@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 
 from tryout import config
 from tryout.grade.gates import shown
-from tryout.queue.governor import ASLEEP, NO_ANSWER, REFUSED
+from tryout.queue.governor import ASLEEP, NO_ANSWER, REFUSED, SECRET_TEXT
 from tryout.schema import FailureMode, RunExit, RunRecord
 
 ENDED: dict[RunExit, str] = {
@@ -21,7 +21,7 @@ ENDED: dict[RunExit, str] = {
     "timeout": "the agent used up its time",
     "oom": "the agent used up its memory",
     "out_of_budget": "the agent used up its tokens",
-    "over_limit": "the agent left more than the size limits allow",
+    "over_limit": "the agent left too much, or what cannot be kept",
     "provider_failed": "the model's service failed, and the agent got no further",
     "request_rejected": "the model's service refused a request of the agent as a wrong one",
     "rate_limited": "the model's service took no more requests",
@@ -34,6 +34,7 @@ _NO_FAULT = {
     NO_ANSWER: "the model's service gave no answer",
     REFUSED: "the model's service refused the first request",
     ASLEEP: "the run was lost to a sleep of this computer",
+    SECRET_TEXT: "the agent left what looks like a secret",
 }
 
 # Only for results: a run that ended in another way has none.
@@ -45,7 +46,7 @@ RESULTS: dict[FailureMode, str] = {
     "timeout": "not solved: it ran out of time",
     "out_of_memory": "not solved: it ran out of memory",
     "out_of_budget": "not solved: it ran out of tokens",
-    "over_limit": "not solved: it left more than the size limits allow",
+    "over_limit": "not solved: it left too much, or what cannot be kept",
     "provider_failed": "not solved: the model's service failed",
     "request_rejected": "not solved: the model's service refused a request",
     "no_change": "not solved: it changed nothing",

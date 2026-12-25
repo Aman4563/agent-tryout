@@ -4,8 +4,10 @@ Agent output is untrusted. So:
 - trees are streamed to files with a byte cap and a timeout, never buffered whole;
 - every tar member is checked before extraction: no git metadata under any spelling that
   a case-insensitive or Unicode-normalising filesystem (APFS) would treat as ``.git``, no
-  absolute or escaping paths or links, and caps on member count and total size; then
-  ``tarfile``'s ``data`` filter extracts;
+  absolute or escaping paths or links, no names that aren't UTF-8, and caps on member count and
+  total size; then ``tarfile``'s ``data`` filter extracts;
+- a name that this disk or git does not take is a refused tree too (``UnsafeTreeError``), which is
+  the agent's own doing. It must not look like a fault of ours, which gives a run another try;
 - the diff is computed on the host with the git directory *outside* the extracted tree
   (``--git-dir``/``--work-tree``), hooks and fsmonitor off, no global or system config and
   in-tree ``.gitattributes`` ignored. It never reads the agent's ``.git``, and forced adds
@@ -16,6 +18,7 @@ Agent output is untrusted. So:
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import os
 import posixpath
@@ -56,7 +59,15 @@ _POLL_S = 0.01
 
 
 class CollectError(RuntimeError):
-    """Reading a tree out of a container failed, timed out or went over its cap."""
+    """Reading a tree out of a container failed, timed out or went over its cap. ``exit_code`` is
+    set if the command ended by itself, ``complained`` if its stderr went over ours."""
+
+    def __init__(
+        self, message: str, exit_code: int | None = None, *, complained: bool = False
+    ) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+        self.complained = complained
 
 
 class OutputCapped(CollectError):
@@ -115,18 +126,26 @@ class AccountIdInTreeError(UnsafeTreeError):
 ACCOUNT_ID_IN_DIFF = "account_id_in_diff"
 
 
+def write_all(sink: BinaryIO, data: bytes) -> None:
+    """Without a buffer, a write on a disk that is almost full takes only a part."""
+    rest = memoryview(data)
+    while rest:
+        rest = rest[sink.write(rest) :]
+
+
 def stream_to_file(
     argv: list[str], dest: Path, *, max_bytes: int, timeout_s: float, keep_partial: bool = False
 ) -> Path:
     """Run ``argv`` and stream its stdout into ``dest``, at most ``max_bytes``, within
-    ``timeout_s``. A child whose stderr passes ``_MAX_ERR_BYTES`` is stopped too. On any failure
-    the partial file is removed and CollectError raised, OutputCapped if it was too much stdout.
-    But with ``keep_partial`` a stream over either cap keeps what it wrote (at most ``max_bytes``)
-    and raises OutputCapped, and a command that cannot start raises Popen's OSError or
-    ValueError."""
+    ``timeout_s``. A child whose stderr passes ``_MAX_ERR_BYTES`` is stopped too, and so is one
+    whose output cannot be written, as on a full disk. On any failure the partial file is removed
+    and CollectError raised, OutputCapped if it was too much stdout. But with ``keep_partial`` a
+    stream over either cap keeps what it wrote (at most ``max_bytes``) and raises OutputCapped, and
+    a command that cannot start raises Popen's OSError or ValueError."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     over_cap = threading.Event()
-    with open(dest, "wb") as out, tempfile.TemporaryFile() as err:
+    unwritten: list[OSError] = []
+    with open(dest, "wb", buffering=0) as out, tempfile.TemporaryFile() as err:
         try:
             proc = subprocess.Popen(
                 argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err
@@ -140,16 +159,20 @@ def stream_to_file(
 
         def pump() -> None:
             written = 0
-            while chunk := source.read(_CHUNK):
-                room = max_bytes - written
-                written += len(chunk)
-                if written > max_bytes:
-                    if keep_partial:
-                        out.write(chunk[:room])
-                    over_cap.set()
-                    proc.kill()
-                    return
-                out.write(chunk)
+            try:
+                while chunk := source.read(_CHUNK):
+                    room = max_bytes - written
+                    written += len(chunk)
+                    if written > max_bytes:
+                        if keep_partial:
+                            write_all(out, chunk[:room])
+                        over_cap.set()
+                        proc.kill()
+                        return
+                    write_all(out, chunk)
+            except OSError as error:
+                unwritten.append(error)
+                proc.kill()  # nobody would read on, and it would hang until its time is up
 
         reader = threading.Thread(target=pump, daemon=True)
         reader.start()
@@ -174,13 +197,15 @@ def stream_to_file(
     reason = None
     if timed_out:
         reason = f"timed out after {timeout_s:g} s"
+    elif unwritten:
+        reason = f"could not be written: {unwritten[0].strerror}"
     elif over_cap.is_set():
         reason = f"exceeded {max_bytes} bytes"
     elif err_over_cap:
         reason = f"stopped: stderr exceeded {_MAX_ERR_BYTES} bytes"
     elif proc.returncode != 0:
         reason = f"exit {proc.returncode}: {detail.decode('utf-8', 'replace').strip()}"
-    if keep_partial and not timed_out and (over_cap.is_set() or err_over_cap):
+    if keep_partial and not (timed_out or unwritten) and (over_cap.is_set() or err_over_cap):
         message = f"collecting {argv[0]} output {reason}; kept the first part"
         if over_cap.is_set():
             raise OutputCapped(message, "stdout", max_bytes)
@@ -190,15 +215,41 @@ def stream_to_file(
         message = f"collecting {argv[0]} output {reason}"
         if over_cap.is_set() and not timed_out:
             raise OutputCapped(message, "stdout", max_bytes)
-        raise CollectError(message)
+        by_itself = not (timed_out or err_over_cap or unwritten)
+        code = proc.returncode if by_itself else None
+        raise CollectError(message, code, complained=err_over_cap and not (timed_out or unwritten))
     return dest
+
+
+# find names what is to be packed, and tar packs that and no more. If tar had to leave names out by
+# itself, it would compare each of them with every part of every path, and some thousand folders in
+# one another would take it longer than it has. Should find fail, tar is told of a file that is not
+# there, so that it fails as well. The agent cannot make one: it is not in the workspace.
+_PACK = r"""
+export LC_ALL=C
+{ find . "$@" -print0 || printf '%s\0' '/find gave up'; } |
+    tar --null --no-recursion -cf - -T -
+"""
+# How tar ends that gives up on what it finds, or crashes on it (a segmentation fault). docker's own
+# failures have other numbers, and a program that was killed has 128 and more for its signal.
+_TAR_GAVE_UP = (1, 2, 139)
 
 
 def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) -> Path:
     """Stream the workspace (minus ``.git`` and ``ignore_globs``) from a read-only collector
-    container into ``dest``, capped at ``config.MAX_TAR_BYTES``."""
+    container into ``dest``, capped at ``config.MAX_TAR_BYTES``.
+
+    A glob is held against a name, or against the end of a path if it has a slash.
+
+    The collector is a root that may read every file, no more: an agent can close a file to its
+    own user (``chmod 000``), and must not keep its work from being collected with that. Should
+    tar give up on a workspace all the same, or not stop complaining of it, UnsafeTreeError: the
+    reason lies in there."""
     name = f"collect-{secrets.token_hex(6)}"
-    excludes = ["--exclude=.git", *(f"--exclude={glob}" for glob in ignore_globs)]
+    left_out: list[str] = []
+    for glob in (".git", *ignore_globs):
+        test = ["-path", f"*/{glob}"] if "/" in glob else ["-name", glob]
+        left_out += [*test, "-prune", "-o"]
     argv = [
         "docker",
         "run",
@@ -207,34 +258,30 @@ def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) 
         name,
         "--label",
         "tryout.collect=1",
-        "--network",
+        "--log-driver",  # or Docker keeps a copy of all that it packs, on its own disk
         "none",
-        "--read-only",
-        "--cap-drop",
-        "ALL",
-        "--security-opt",
-        "no-new-privileges",
-        "--user",
-        "1000:1000",
+        *docker.READS_ALL,
         "-v",
         f"{volume}:/workspace:ro",
         "-w",
         "/workspace",
         image,
+        "sh",
+        "-c",
+        _PACK,
         "tar",
-        *excludes,
-        "-cf",
-        "-",
-        ".",
+        *left_out,
     ]
     try:
         return stream_to_file(
             argv, dest, max_bytes=config.MAX_TAR_BYTES, timeout_s=config.COLLECT_TIMEOUT_S
         )
-    except CollectError:
+    except CollectError as exc:
         # A cleanup that stalls must not replace the CollectError the caller handles.
         with contextlib.suppress(subprocess.TimeoutExpired):
             docker.run(["rm", "-f", name], check=False)
+        if exc.exit_code in _TAR_GAVE_UP or exc.complained:
+            raise UnsafeTreeError(f"tar gave up on the workspace: {exc}", "not_packed") from exc
         raise
 
 
@@ -248,6 +295,22 @@ def is_git_metadata_name(component: str) -> bool:
         if folded == ".git" or folded == "git~1":
             return True
     return False
+
+
+# PATH_MAX of Linux, where the agent works: nobody can open a file by a longer name.
+_MAX_PATH = 4096
+# Folders in one another. The disk of a Mac takes no more, as a path has 1,024 bytes there. Others
+# do, but Python cannot remove a thousand of them, and that would look like a fault of ours.
+_MAX_DEPTH = 500
+
+
+def _is_utf8(name: str) -> bool:
+    """Linux takes any bytes for a name. tarfile keeps those that are not UTF-8 as surrogates."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _collision_key(name: str) -> str:
@@ -267,6 +330,11 @@ def _check_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
         total += max(member.size, 0)
         if total > config.MAX_TREE_BYTES:
             raise UnsafeTreeError(f"tree exceeds {config.MAX_TREE_BYTES} bytes", "tree_too_large")
+        long = max(len(member.name), len(member.linkname)) > _MAX_PATH
+        if long or member.name.count("/") > _MAX_DEPTH:
+            raise UnsafeTreeError(f"a path is too long: {member.name[:100]!r}...", "path_too_long")
+        if not _is_utf8(member.name):
+            raise UnsafeTreeError(f"a name is not UTF-8: {member.name!r}", "name_not_utf8")
         path = PurePosixPath(member.name)
         if path.is_absolute() or ".." in path.parts:
             raise UnsafeTreeError(f"member path escapes the tree: {member.name!r}", "path_escapes")
@@ -305,9 +373,14 @@ def _open_tar(source: Path | bytes) -> tarfile.TarFile:
 # tarfile's extraction filters had bypasses fixed in 3.12.11 (CVE-2025-4517 and others).
 MIN_PYTHON = (3, 12, 11)
 
+# What a disk says to a name that it can't hold. Which names those are is its own affair: a Mac
+# takes fewer characters than the Linux that the agent works on, and shorter paths.
+_NAME_REFUSED = (errno.EILSEQ, errno.ENAMETOOLONG)
+
 
 def extract_tree(source: Path | bytes, dest: Path) -> None:
-    """Check every member, then extract with tarfile's ``data`` filter."""
+    """Check every member, then extract with tarfile's ``data`` filter. A disk that fails, as one
+    that is full, raises its OSError."""
     if tuple(sys.version_info[:3]) < MIN_PYTHON:
         raise RuntimeError("extracting agent trees needs Python 3.12.11 or later")
     try:
@@ -318,6 +391,10 @@ def extract_tree(source: Path | bytes, dest: Path) -> None:
         raise UnsafeTreeError(f"tar filter refused a member: {exc}", "filter_refused") from exc
     except tarfile.TarError as exc:
         raise UnsafeTreeError(f"unreadable tree archive: {exc}", "unreadable_archive") from exc
+    except OSError as exc:
+        if exc.errno not in _NAME_REFUSED:
+            raise
+        raise UnsafeTreeError(f"this disk does not take a name: {exc}", "refused_by_disk") from exc
 
 
 def _over_budget() -> Exception:
@@ -367,6 +444,11 @@ class HostGit:
             "core.untrackedCache=false",
             "-c",
             "core.autocrlf=false",
+            # Which names git takes is the same on every computer: the strictest rule.
+            "-c",
+            "core.protectHFS=true",
+            "-c",
+            "core.protectNTFS=true",
             "-c",
             "protocol.allow=never",
             "-c",
@@ -382,6 +464,7 @@ class HostGit:
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_ATTR_SOURCE": _EMPTY_TREE,
+            "LC_ALL": "C",  # ``_add_final`` reads what git says
         }
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS"):
             env.pop(key, None)
@@ -440,6 +523,19 @@ class HostGit:
             raise self._late(timeout, argv) from None
         if code != 0:
             raise CollectError(f"git {args[0]} failed with exit code {code}")
+
+
+def _add_final(git: HostGit) -> None:
+    """Add every file that the agent left. git takes no name that could stand for its own folder
+    on some disk (``.git:x``), and no link where ``.gitmodules`` may be. It says so itself, so no
+    list of its rules is kept here."""
+    try:
+        git.run("add", "-A", "-f")
+    except subprocess.CalledProcessError as exc:
+        if b"invalid path" not in exc.stderr:
+            raise
+        said = exc.stderr.decode("utf-8", "replace").strip()
+        raise UnsafeTreeError(f"git does not take a name: {said}", "refused_by_git") from None
 
 
 def _empty(folder: Path) -> None:
@@ -599,7 +695,8 @@ def write_diff(
     The diff goes from git straight to a file in the private work folder, never through
     memory, and moves to ``dest`` only once whole: over ``config.MAX_DIFF_BYTES``, or with git
     over ``GIT_DIFF_MAX_BYTES`` of memory, git is stopped and DiffTooLargeError raised, and no
-    diff is written.
+    diff is written. The work folder, with both trees, lies beside ``dest``, in the run's own
+    folder: what removes that of a run that was killed removes it too.
 
     Raises UnsafeTreeError if either tree fails the member checks, SecretInTreeError if a
     changed file holds a secret (its message also names new identifiers, if any), and
@@ -608,8 +705,7 @@ def write_diff(
     and a git call gets only the time left: past it, RedactionBudgetError. The work folder is
     removed on every path.
     """
-    config.STAGING.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=config.STAGING, prefix="diff-") as tmp:
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix="diff-") as tmp:
         git_dir, tree = Path(tmp) / "git", Path(tmp) / "tree"
         tree.mkdir()
         git = HostGit(git_dir, tree, deadline=deadline)
@@ -624,7 +720,7 @@ def write_diff(
         # Re-hash every file: a same-size edit with the same mtime (and, on Linux, a
         # reused inode) would look unchanged to the index's stat check.
         git.run("read-tree", "--empty")
-        git.run("add", "-A", "-f")
+        _add_final(git)
         _scan_changed(git, tree, Path(tmp), secrets, ids, deadline, untrusted)
         patch = Path(tmp) / "agent.diff"
         with open(patch, "xb") as out:
@@ -633,7 +729,7 @@ def write_diff(
                 "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD",
                 max_bytes=config.MAX_DIFF_BYTES,
             )  # fmt: skip
-        shutil.move(patch, dest)
+        os.replace(patch, dest)
 
 
 def _safe_home_path(rel: str) -> str:

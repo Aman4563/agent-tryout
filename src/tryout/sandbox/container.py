@@ -26,7 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import BinaryIO, Literal
 
 from tryout import config
-from tryout.sandbox import collect, docker
+from tryout.sandbox import collect, disk, docker
 from tryout.sandbox.egress import egress_image
 from tryout.sandbox.relay import LISTEN_PORT, relay_image
 from tryout.schema import TokenLimits
@@ -132,7 +132,9 @@ class ExecResult:
     timed_out: bool
     oom: bool
     wall_s: float
-    capped: Literal["stdout", "stderr"] | None = None  # output went over its cap: killed
+    # What went over its cap, so that the agent was killed: an output, or all it had on the disk.
+    capped: Literal["stdout", "stderr", "workspace"] | None = None
+    unwritten: bool = False  # its output could not be saved here, so it was killed
 
 
 @dataclass(frozen=True)
@@ -342,8 +344,11 @@ class AgentSandbox:
 
         Each stream is capped (``config.MAX_AGENT_STDOUT_BYTES`` / ``..._STDERR_BYTES``):
         over its cap the file is cut there, every agent process is killed and ``capped``
-        says which stream. On timeout: SIGTERM to every process but PID 1, ``grace_s``
-        seconds, then SIGKILL. After any exit, processes the agent left behind are killed
+        says which stream. The same goes for a workspace over its cap (see ``disk``). If a file
+        cannot be written, as on a full disk, the agent is killed too, and ``unwritten`` says so.
+        But if its workspace is over the cap then, the agent filled the disk itself, and that
+        alone is told. On timeout: SIGTERM to every process but PID 1, ``grace_s`` seconds, then
+        SIGKILL. After any exit, processes the agent left behind are killed
         (``kill_leftovers``); a cleanup that fails or stalls is recorded, never raised.
         ``wall_s`` leaves that last cleanup out.
         """
@@ -360,6 +365,8 @@ class AgentSandbox:
         )
         over_cap = threading.Event()
         capped: list[Literal["stdout", "stderr"]] = []
+        unwritten = threading.Event()
+        watch = disk.Watch(self.volume, self.image, self._label)
         assert proc.stdout is not None and proc.stderr is not None
         streams = (
             (proc.stdout, stdout, config.MAX_AGENT_STDOUT_BYTES, "stdout"),
@@ -372,13 +379,16 @@ class AgentSandbox:
             written = 0
             while chunk := source.read1(_PUMP_CHUNK):  # type: ignore[attr-defined]
                 room = cap - written
-                if room > 0:
-                    sink.write(chunk[:room])
+                if room > 0 and not unwritten.is_set():
+                    try:
+                        collect.write_all(sink, chunk[:room])
+                    except OSError:
+                        unwritten.set()
                     written += min(len(chunk), room)
                 if len(chunk) > room and not over_cap.is_set():
                     capped.append(name)
                     over_cap.set()
-                # Past the cap, keep draining so the docker client never blocks.
+                # Past the cap or a failed write, keep draining so the docker client never blocks.
 
         pumps = [threading.Thread(target=pump, args=stream, daemon=True) for stream in streams]
         for thread in pumps:
@@ -397,42 +407,45 @@ class AgentSandbox:
             feeder.start()
         timed_out = False
         deadline = started + timeout_s
+        watch.start()
         try:
-            while proc.poll() is None:
-                if over_cap.is_set():
-                    # Killing the docker client would leave the agent running in the container.
-                    self._signal_all("KILL")
-                    self._reap(proc, _KILL_WAIT_S)
-                    break
-                if time.monotonic() >= deadline:
-                    timed_out = True
-                    self._signal_all("TERM")
-                    if not self._reap(proc, grace_s):
+            try:
+                while proc.poll() is None:
+                    if over_cap.is_set() or unwritten.is_set() or watch.over.is_set():
+                        # Killing the docker client would leave the agent running in the container.
                         self._signal_all("KILL")
                         self._reap(proc, _KILL_WAIT_S)
-                    break
-                time.sleep(_POLL_S)
-        except BaseException:  # the run is stopped: the docker client goes with it
-            proc.kill()
-            proc.wait()
-            raise
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        wall_s = time.monotonic() - started
-        self.kill_leftovers()
-        for thread in pumps:
-            thread.join(timeout=10)
-        if feeder is not None:
-            feeder.join(timeout=5)
+                        break
+                    if time.monotonic() >= deadline:
+                        timed_out = True
+                        self._signal_all("TERM")
+                        if not self._reap(proc, grace_s):
+                            self._signal_all("KILL")
+                            self._reap(proc, _KILL_WAIT_S)
+                        break
+                    time.sleep(_POLL_S)
+            finally:  # the docker client ends here, also if the run is stopped
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+            wall_s = time.monotonic() - started
+            self.kill_leftovers()
+            for thread in pumps:
+                thread.join(timeout=10)
+            if feeder is not None:
+                feeder.join(timeout=5)
+        finally:  # or it would look on for as long as this program runs
+            watch.stop(count=unwritten.is_set())
         code = proc.returncode
-        cap = capped[0] if capped else None
+        cap = "workspace" if watch.over.is_set() else capped[0] if capped else None
+        lost = unwritten.is_set() and cap is None
         return ExecResult(
             exit_code=code,
             timed_out=timed_out,
-            oom=code == 137 and not timed_out and cap is None,
+            oom=code == 137 and not timed_out and not lost and cap is None,
             wall_s=wall_s,
             capped=cap,
+            unwritten=lost,
         )
 
     @staticmethod

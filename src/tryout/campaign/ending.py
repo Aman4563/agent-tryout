@@ -1,7 +1,7 @@
 """How a run ended, read from what it left behind.
 
 Whose doing it was, the harness and the relay say in their own records. The agent's log is asked
-only whether the agent ended well, and which model it names. In this order:
+only whether the agent ended well, and without a relay which model it names. In this order:
 
 1. A fault of ours comes first, since it may be behind everything else: ``harness_error``. The run
    says nothing about the agent and is made again.
@@ -17,6 +17,9 @@ only whether the agent ended well, and which model it names. In this order:
    ``request_rejected``. Graded too. An agent asks again until its time is up, so this also holds
    for a run that waited for the provider then.
 6. Otherwise the agent ended by itself, ``ok`` or ``error``.
+
+Between 3 and 4, a run is void if something that it left looks like a secret, as that cannot be
+kept. It is the agent's own doing, so ``run`` lets it pass once for each job.
 
 A run is given back, once for each sample, where the relay's log shows that the provider ended it
 after the model had begun to answer: by an outage, or by replies that broke off and still used up
@@ -37,7 +40,7 @@ from tryout import store
 from tryout.agents.base import AgentAdapter, ExitClass, RawArtifacts
 from tryout.campaign import clock, words
 from tryout.grade.apply import HarnessVoid
-from tryout.grade.gates import check_egress
+from tryout.grade.gates import check_egress, shown
 from tryout.queue.governor import ASLEEP, NO_ANSWER, REFUSED
 from tryout.sandbox.egress import ProxyEntry, read_proxy_log
 from tryout.sandbox.relay import TEMPLATE_TOKENS, RelayEntry, RelayLog, read_relay_log
@@ -50,6 +53,9 @@ BROKEN_REPLIES = (
 )
 _RELAY_FAULT = "relay_failed: "
 _A_NAP = timedelta(minutes=1)  # too short to spoil a run, or no sleep at all
+# The relay of a run is stopped as soon as its agent has ended, and the agent's time stands still in
+# a sleep. So a relay whose own time was up tells of one, seen or not.
+_RELAY_ASLEEP = f"{ASLEEP}: the relay reached the end of its time, as after a sleep of the computer"
 
 
 @dataclass(frozen=True)
@@ -60,7 +66,7 @@ class Ending:
     reset_at: datetime | None = None  # when the provider takes requests again, if it said so
 
 
-What = Literal["limit", "ours", "nothing"]
+What = Literal["limit", "ours", "secret text", "nothing"]
 
 # What each reason that ``void_reason`` can hold says about the run, by its code, or by how it
 # begins where it has none.
@@ -70,6 +76,7 @@ WHAT: dict[str, What] = {
     "agent stderr went over its cap": "limit",
     "proxy log went over its cap": "limit",
     "proxy stderr went over its cap": "limit",
+    "workspace_over_cap": "limit",  # while the agent worked
     "workspace_too_large": "limit",
     "tree_refused": "limit",  # but see ``_NOT_READ``
     "session_tree_refused": "limit",  # the same
@@ -82,11 +89,13 @@ WHAT: dict[str, What] = {
     "gitleaks_memory_capped": "limit",
     # Something was redacted in place, or a value was no use for it. The run is what it was.
     "token-shaped text left after redaction": "nothing",
+    "redaction_touched_proxy_log": "nothing",  # it names the hosts that the agent asked for
     "secret_name_shortened": "nothing",
     "account_id_name_shortened": "nothing",
     "account_id_rejected": "nothing",
     "readback_secret_rejected": "nothing",
     # Our side failed.
+    "output_not_saved": "ours",
     "agent_cleanup_failed": "ours",
     "sandbox_not_removed": "ours",
     "proxy_not_stopped": "ours",
@@ -100,21 +109,21 @@ WHAT: dict[str, What] = {
     "redaction_failed": "ours",
     "gitleaks_killed": "ours",
     "interrupted": "ours",
-    "readback_unreadable": "ours",
-    "readback_missing": "ours",
-    "readback_secret_capped": "ours",
-    # What is left cannot be kept, as something in it looks like a secret. It is not the agent's
-    # result, and after a few of them in a row a person looks.
-    "secret_in_diff": "ours",
-    "account_id_in_diff": "ours",
-    "agent.diff held a known secret form": "ours",
-    "proxy_log_holds_secret": "ours",
-    "redaction_touched_proxy_log": "ours",
-    "secret_rename_failed": "ours",
-    "account_id_rename_failed": "ours",
-    "readback_secret_survived_redaction": "ours",
-    "account_id_survived_redaction": "ours",
-    "scrub_incomplete": "ours",
+    # What is left cannot be kept, as something in it looks like a secret, or as the file with the
+    # agent's credentials is not what it was. That can be an accident, so the run is void. But an
+    # agent can do it whenever it isn't done: ``run`` says how often it is void for that.
+    "secret_in_diff": "secret text",
+    "account_id_in_diff": "secret text",
+    "agent.diff held a known secret form": "secret text",
+    "proxy_log_holds_secret": "secret text",
+    "secret_rename_failed": "secret text",
+    "account_id_rename_failed": "secret text",
+    "readback_secret_survived_redaction": "secret text",
+    "account_id_survived_redaction": "secret text",
+    "scrub_incomplete": "secret text",
+    "readback_unreadable": "secret text",
+    "readback_missing": "secret text",
+    "readback_secret_capped": "secret text",
 }
 # Behind a refused tree, that it could not be read at all. The rest is what the agent left in it.
 _NOT_READ = ("(collect_failed)", "(extract_failed)", "(unexpected_error)")
@@ -147,10 +156,36 @@ def _what(reason: str) -> What:
     return "ours" if known is None else WHAT[known]
 
 
+def is_secret_text(fault: str | None) -> bool:
+    """Whether a run is void for something that looks like a secret."""
+    known = _known(fault or "")
+    return known is not None and WHAT[known] == "secret text"
+
+
+def filled_the_disk(void_reason: str | None) -> bool:
+    """Whether the agent was stopped as its workspace took too much of the disk."""
+    return any(_known(reason) == "workspace_over_cap" for reason in void_reasons(void_reason))
+
+
+def limit_reason(void_reason: str | None) -> str | None:
+    """Which limit a run went over, or what was refused of what it left."""
+    return next((r for r in void_reasons(void_reason) if _what(r) == "limit"), None)
+
+
 def proxy_log(folder: Path) -> list[ProxyEntry] | None:
     """The connections that the agent asked for, or None if there is no log of them."""
     path = folder / "proxy.jsonl"
     return read_proxy_log(path.read_text("utf-8", "replace")) if path.is_file() else None
+
+
+def models(raw: RawArtifacts, adapter: AgentAdapter, cfg: AgentConfig) -> list[str]:
+    """The models that answered in a run. With a relay its log alone tells, which knows no name but
+    the one that was asked for. Without one there is only the agent's own log, and the agent can
+    write anything into that."""
+    log = _relay_log(raw)
+    if log is None:
+        return [shown(name) for name in adapter.usage(raw).model_ids]
+    return [cfg.model] if any(entry.model == "as-asked" for entry in log.entries) else []
 
 
 def is_relay_fault(fault: str | None) -> bool:
@@ -174,13 +209,14 @@ def read(
     log = _relay_log(raw)
     # Only the facts are kept of some runs. Then nothing but those can tell.
     seen = adapter.classify_exit(raw, meta["exit"]) if raw.native.is_file() else None
-    spoiled = Ending("harness_error", fault=_asleep()) if clock.slept() > _A_NAP else None
+    slept = asleep()
+    spoiled = Ending("harness_error", fault=slept) if slept else None
 
     if any(_known(reason) == "relay_ended" for reason in reasons):
-        return spoiled or Ending("harness_error", fault=_asleep())
+        return spoiled or Ending("harness_error", fault=_RELAY_ASLEEP)
     if spoiled and _broke_down(reasons, seen):
         return spoiled
-    fault = _fault(folder, adapter, reasons, seen, log, pin, raw)
+    fault = _fault(folder, adapter, cfg, reasons, seen, log, pin, raw)
     if fault is not None:
         return Ending("harness_error", fault=fault)
     if seen is not None and seen.kind in ("rate_limited", "auth_failed"):
@@ -190,6 +226,9 @@ def read(
         if spoiled and not fault.startswith(f"{REFUSED}: "):
             return spoiled
         return Ending("harness_error", fault=fault)
+    # After all that ended a run without the agent's doing. ``run`` says how often it is void.
+    if secret := next((reason for reason in reasons if is_secret_text(reason)), None):
+        return Ending("harness_error", fault=secret)
     # Before the time limit, which the run's record tells anyway: of a change that is over a limit
     # there may be nothing to grade.
     if any(_what(reason) == "limit" for reason in reasons):
@@ -211,12 +250,12 @@ def read(
     return Ending(kind, given_back=None if retried or not log_complete(events) else cause)
 
 
-def _asleep() -> str:
-    """The relay of a run is stopped as soon as its agent has ended, and the agent's time stands
-    still in a sleep. So a relay whose own time was up tells of one, seen or not."""
-    if (slept := clock.slept()) > _A_NAP:
-        return f"{ASLEEP}: the computer slept for {words.how_long(slept)} during the run"
-    return f"{ASLEEP}: the relay reached the end of its time, as after a sleep of the computer"
+def asleep() -> str | None:
+    """What spoiled a run that went wrong on our side, if the computer slept in the middle of it."""
+    slept = clock.slept()
+    if slept <= _A_NAP:
+        return None
+    return f"{ASLEEP}: the computer slept for {words.how_long(slept)} during the run"
 
 
 def _broke_down(reasons: list[str], seen: ExitClass | None) -> bool:
@@ -320,6 +359,7 @@ def may_have_used(log: RelayLog) -> tuple[int, int]:
 def _fault(
     folder: Path,
     adapter: AgentAdapter,
+    cfg: AgentConfig,
     reasons: list[str],
     seen: ExitClass | None,
     log: RelayLog | None,
@@ -340,7 +380,7 @@ def _fault(
         return f"egress_open: a connection was let through that is not on the list ({open_})"
     if seen is not None and log is not None and any(e.model == "other" for e in log.entries):
         return "model_mismatch: the provider answered with another model than was asked for"
-    named = adapter.usage(raw).model_ids if seen is not None else []
+    named = models(raw, adapter, cfg) if seen is not None else []
     if pin is not None and named and pin not in named:
         return f"model_mismatch: the run was to use {pin}, and its log names {', '.join(named)}"
     return None

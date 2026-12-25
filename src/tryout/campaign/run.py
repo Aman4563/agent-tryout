@@ -17,18 +17,20 @@ from typing import Any
 
 from tryout import config, store
 from tryout.agents.base import RawArtifacts, prompt_text
-from tryout.campaign import clock, ending
+from tryout.campaign import clock, ending, words
 from tryout.campaign.journal import Journal
 from tryout.campaign.setup import Agent, Keys, Refused, Setup, Task
 from tryout.queue.db import Job
+from tryout.queue.governor import SECRET_TEXT
 from tryout.sandbox import allowance, leftovers
 from tryout.sandbox.container import RelaySetup
 from tryout.sandbox.workspace import populate
 from tryout.schema import Manifest, RunRecord, Usage, log_cut
 from tryout.secrets.redact import Redactor, scrub_tree
-from tryout.spike import Plan, SpikeError, run_once
+from tryout.spike import DIFF, KeyLeftError, Plan, SpikeError, run_once
 
 _SECRET_LEFT = "secret_left: "  # noqa: S105 (a reason, not a secret)
+_FIRST, _AGAIN = f"{SECRET_TEXT}: ", f"{SECRET_TEXT}_again: "  # the second one counts
 _NEW = "new"  # where our own files wait to be looked through
 
 
@@ -75,7 +77,10 @@ def make(job: Job, setup: Setup, keys: Keys, made_with: Manifest, journal: Journ
         except SpikeError as error:
             journal.step("not made", str(error), job)
             staging.mkdir(parents=True)
-            facts |= _ours(facts, "not_run: the run could not be made, for a reason of ours")
+            what = "not_run: the run could not be made, for a reason of ours"
+            # A sleep of the computer can be behind all of them but a key that was left.
+            slept = None if isinstance(error, KeyLeftError) else ending.asleep()
+            facts |= _ours(facts, slept or what)
         else:
             facts |= _told(staging, job, agent, setup, facts, keys, journal)
         record = RunRecord.model_validate(facts)
@@ -178,7 +183,7 @@ def _told(
         journal.step("not read", repr(error), job)
         shutil.rmtree(new)
         what = f"not_read: {type(error).__name__} while the run was read"
-        return _ours(facts, what)
+        return _ours(facts, ending.asleep() or what)
     if not clear:
         journal.step("a key was left", "everything but run.json is deleted", job)
         shutil.rmtree(staging)
@@ -200,16 +205,27 @@ def _read(staging: Path, new: Path, job: Job, agent: Agent, setup: Setup) -> dic
         lines = [event.model_dump_json().encode() + b"\n" for event in events]
         (new / "trajectory.jsonl").write_bytes(b"".join(lines))
     usage = agent.adapter.usage(raw) if whole else _usage(meta)
+    if whole:  # the names in the agent's own log are its text
+        named = ending.models(raw, agent.adapter, agent.cfg)
+        usage = usage.model_copy(update={"model_ids": named})
     ended = ending.read(
         staging, agent.adapter, agent.cfg, events,
         pin=setup.campaign.model_pins.get(job.config_id), retried=_given_back(job),
     )  # fmt: skip
+    if ending.filled_the_disk(meta["void_reason"]) and ending.answered(staging) is not False:
+        # That is its own doing, whatever else went wrong: a full disk breaks everything.
+        ended = ending.Ending("over_limit")
+    elif ended.fault is not None and ending.is_secret_text(ended.fault):
+        ended = _with_secret_text(job, staging, ended.fault)
+    reason = ended.fault
+    if ended.exit == "over_limit" and reason is None:
+        reason = ending.limit_reason(meta["void_reason"])
     return {
         "model_id_reported": usage.model_ids[0] if usage.model_ids else None,
         "wall_s": meta["wall_s"],
         "exit": ended.exit,
         "exit_code": meta["exit"],
-        "harness_reason": ended.fault,
+        "harness_reason": reason,
         "timed_out": meta["timed_out"],
         "log_cut": log_cut(events),
         "given_back": ended.given_back,
@@ -217,13 +233,28 @@ def _read(staging: Path, new: Path, job: Job, agent: Agent, setup: Setup) -> dic
     }
 
 
+def _earlier(job: Job) -> list[RunRecord]:
+    """The kept runs of the same task, agent and pass."""
+    this = (job.task_id, job.config_id, job.sample)
+    runs = store.list_runs(job.campaign)
+    return [run for run in runs if (run.task_id, run.config_id, run.sample) == this]
+
+
 def _given_back(job: Job) -> bool:
     """Whether this task, agent and pass had its one free run for the provider's faults."""
-    this = (job.task_id, job.config_id, job.sample)
-    return any(
-        run.given_back is not None and (run.task_id, run.config_id, run.sample) == this
-        for run in store.list_runs(job.campaign)
-    )
+    return any(run.given_back is not None for run in _earlier(job))
+
+
+def _with_secret_text(job: Job, staging: Path, fault: str) -> ending.Ending:
+    """The end of a run in which something looks like a secret, so that not all of it can be kept.
+    The agent may have meant nothing by it, and the job gets one more run. The second time it
+    counts, or an agent could throw every bad run away: not solved, and without its change."""
+    why = words.plain(fault)
+    if not any((run.harness_reason or "").startswith(_FIRST) for run in _earlier(job)):
+        return ending.Ending("harness_error", fault=_FIRST + why)
+    (staging / DIFF).unlink(missing_ok=True)
+    counts = f"the second time in this job, so this run counts: {why}"
+    return ending.Ending("over_limit", fault=_AGAIN + counts)
 
 
 def _clear(folder: Path, known: list[bytes]) -> bool:

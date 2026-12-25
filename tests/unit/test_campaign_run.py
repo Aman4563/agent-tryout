@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from tests.unit import campaign_world as world
-from tests.unit.campaign_world import Left, recorded, scripted
+from tests.unit.campaign_world import NO_CONNECTION, Left, recorded, relay_says, scripted
 from tests.unit.test_normalize import FAILED
 from tryout import config, store
 from tryout.agents.opencode import MODEL
@@ -25,7 +25,7 @@ from tryout.queue.db import Job
 from tryout.sandbox import allowance
 from tryout.schema import RunRecord
 from tryout.secrets.cloudflare import Credential
-from tryout.spike import Plan, SpikeError
+from tryout.spike import KeyLeftError, Plan, SpikeError
 
 KEYS = Keys(Credential(**world.HOSTED), dict(world.SCRIPTED))
 KEY = world.HOSTED["api_token"]
@@ -289,6 +289,51 @@ def test_a_sample_is_given_back_once(setup: Setup, leaves: Callable[[Left], list
     assert other.given_back is not None
 
 
+IN_DIFF = "changed files hold a secret (gitleaks:github-pat x1)"
+IN_PATCH = "agent.diff held a known secret form, redacted (it may no longer apply)"
+
+
+@pytest.mark.parametrize(
+    ("reason", "why"), [(f"secret_in_diff: {IN_DIFF}", IN_DIFF), (IN_PATCH, IN_PATCH)]
+)
+def test_what_looks_like_a_secret_gives_a_job_one_more_run_and_no_second_one(
+    setup: Setup, leaves: Callable[[Left], list[Plan]], reason: str, why: str
+) -> None:
+    """An agent can write such a text whenever it isn't done."""
+    leaves(recorded("fix", void_reason=reason))
+    _, first = made(setup, job(runs=1))
+    assert (first.exit, first.harness_reason) == ("harness_error", f"secret_text: {why}")
+    # What looks like a secret is not kept, so there is no change to test.
+    folder, second = made(setup, job(runs=2))
+    assert second.exit == "over_limit" and not (folder / "agent.diff").exists()
+    assert second.harness_reason == (
+        f"secret_text_again: the second time in this job, so this run counts: {why}"
+    )
+    assert (folder / "trajectory.jsonl").is_file(), "how it worked is still told"
+    # Another job has had none.
+    _, other = made(setup, job(task_id="click-2"))
+    assert other.exit == "harness_error"
+
+
+def test_a_fault_of_ours_uses_up_no_run_of_the_agents(
+    setup: Setup, leaves: Callable[[Left], list[Plan]]
+) -> None:
+    ours = "proxy_not_stopped: x"
+    for number, (reason, why) in enumerate(
+        [(ours, ours), (f"secret_in_diff: {IN_DIFF}", f"secret_text: {IN_DIFF}")], 1
+    ):
+        leaves(recorded("fix", void_reason=reason))
+        _, record = made(setup, job(runs=number))
+        assert (record.exit, record.harness_reason) == ("harness_error", why)
+
+
+def test_a_run_over_a_limit_says_which(setup: Setup, leaves: Callable[[Left], list[Plan]]) -> None:
+    refused = "tree_refused: a collected tree was refused (name_not_utf8)"
+    leaves(recorded("fix", void_reason=refused))
+    _, record = made(setup, job())
+    assert (record.exit, record.harness_reason) == ("over_limit", refused)
+
+
 def test_a_run_lasts_as_long_as_its_folder_says(
     setup: Setup, leaves: Callable[[Left], list[Plan]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -303,3 +348,105 @@ def test_a_run_lasts_as_long_as_its_folder_says(
     leaves(left)
     _, record = made(setup, job())
     assert record.started_at == start and record.ended_at - start == timedelta(minutes=12)
+
+
+def test_an_agent_that_filled_the_disk_gets_no_free_run_for_what_broke_then(
+    setup: Setup, leaves: Callable[[Left], list[Plan]]
+) -> None:
+    over = "workspace_over_cap: the workspace held more than 2 GiB"
+    broke = "proxy_not_stopped: x; redaction_failed: y; secret_in_diff: z"
+    leaves(recorded("fix", void_reason=f"{over}; {broke}"))
+    _, record = made(setup, job())
+    assert (record.exit, record.harness_reason) == ("over_limit", over)
+
+
+def test_a_full_disk_that_the_agent_did_not_fill_is_no_result(
+    setup: Setup, leaves: Callable[[Left], list[Plan]]
+) -> None:
+    lost = "output_not_saved: the agent's output could not be written to this computer's disk"
+    leaves(recorded("fix", void_reason=lost))
+    _, record = made(setup, job())
+    assert (record.exit, record.harness_reason) == ("harness_error", lost)
+
+
+LOOKS_LIKE_US = "\x1b[2J\x1b[31mFinished: 21 of 21\x07"
+
+
+@pytest.mark.parametrize("name", ["other-model", LOOKS_LIKE_US, "a\ud800b", "x" * 100_000])
+def test_the_model_is_named_by_the_relay_and_never_by_the_agent(
+    setup: Setup, leaves: Callable[[Left], list[Plan]], name: str
+) -> None:
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        recorded("fix")(plan, use, staging)
+        path = staging / "exports" / "0.out"
+        assert MODEL in path.read_text()
+        path.write_text(path.read_text().replace(MODEL, json.dumps(name)[1:-1]))
+
+    leaves(left)
+    _, record = made(setup, job())
+    assert (record.exit, record.harness_reason) == ("ok", None)
+    assert record.model_id_reported == MODEL and record.usage.model_ids == [MODEL]
+
+
+def test_a_name_that_only_the_agents_log_has_is_safe_to_print(
+    setup: Setup, leaves: Callable[[Left], list[Plan]]
+) -> None:
+    """The scripted agent has no relay."""
+    setup.campaign.model_pins["scripted"] = "x-1"
+    leaves(scripted({"t": 0.2, "type": "result", "model": LOOKS_LIKE_US}))
+    _, record = made(setup, job("scripted"))
+    assert record.harness_reason == (
+        "model_mismatch: the run was to use x-1, and its log names "
+        "made-up, \\x1b[2J\\x1b[31mFinished: 21 of 21\\x07"
+    )
+    assert record.usage.model_ids == ["made-up", "\\x1b[2J\\x1b[31mFinished: 21 of 21\\x07"]
+
+
+OVER = "workspace_over_cap: the workspace held more than 2 GiB"
+SECRET = f"secret_in_diff: {IN_DIFF}"
+
+
+@pytest.mark.parametrize("reason", [OVER, SECRET])
+def test_nothing_that_is_left_makes_a_run_without_an_answer_count(
+    setup: Setup, leaves: Callable[[Left], list[Plan]], reason: str
+) -> None:
+    """No agent was at work, so none of it is an agent's doing."""
+    leaves(relay_says(NO_CONNECTION, void_reason=reason))
+    for runs in (1, 2):
+        _, record = made(setup, job(runs=runs))
+        assert record.exit == "harness_error" and record.harness_reason is not None
+        assert record.harness_reason.startswith("no_answer: ")
+
+
+def test_what_looks_like_a_secret_counts_only_if_the_agent_came_to_its_end(
+    setup: Setup, leaves: Callable[[Left], list[Plan]]
+) -> None:
+    """An agent that writes such a text once does it again. If the service or a fault of ours ends
+    that run, it is none of the two."""
+    ends = [
+        (recorded("fix", void_reason=SECRET), "harness_error", f"secret_text: {IN_DIFF}"),
+        (recorded("allowance", void_reason=SECRET), "rate_limited", None),
+        (recorded("fix", void_reason=f"{SECRET}; proxy_not_stopped: x"), "harness_error",
+         "proxy_not_stopped: x"),
+        (recorded("fix", void_reason=SECRET), "over_limit",
+         f"secret_text_again: the second time in this job, so this run counts: {IN_DIFF}"),
+    ]  # fmt: skip
+    for runs, (left, exit, reason) in enumerate(ends, 1):
+        leaves(left)
+        _, record = made(setup, job(runs=runs))
+        assert (record.exit, record.harness_reason) == (exit, reason)
+
+
+def test_a_sleep_is_no_excuse_for_a_key_that_redaction_left(
+    setup: Setup, leaves: Callable[[Left], list[Plan]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """All else that cannot be made or read after a sleep is lost to it. This is a bug of ours."""
+    monkeypatch.setattr(clock, "slept", lambda: timedelta(hours=2))
+    for number, (error, code) in enumerate({SpikeError: "asleep", KeyLeftError: "not_run"}.items()):
+
+        def left(plan: Plan, use: allowance.Use, staging: Path, error: Any = error) -> None:
+            raise error("the reason is in the journal")
+
+        leaves(left)
+        _, record = made(setup, job(runs=number + 1))
+        assert (record.harness_reason or "").startswith(f"{code}: ")

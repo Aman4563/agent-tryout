@@ -8,7 +8,7 @@ rewrite-report rewrite-tests hidden-check gold-with-tests
 print-token leak-text leak-binary leak-then-spam flood-proxy flood-apikey leak-account-id
 flood-account-ids plant-proxy-host rotate-cred commit-and-delete-git
 plant-readback huge-readback collide-session p12-session exfil-token-host freeze-helpers
-delete-cred
+delete-cred gold-closed gold-odd-name gold-link-gitmodules gold-full-disk
 report-model:<id>
 
 It writes NDJSON events to stdout, in a shape close to the real CLIs' streams, and a
@@ -389,6 +389,24 @@ def run(mode: str, agent: Agent) -> None:
     elif mode == "freeze-helpers":
         agent.say("Leaving a process behind.")
         freeze_helpers()
+    elif mode == "gold-closed":
+        # The fix, and then nobody but root may read it, nor a folder with one more file.
+        agent.shell(f"git apply {GOLD}")
+        agent.shell(
+            "mkdir shut && echo kept > shut/in.txt && chmod 000 shut/in.txt shut toy/calc.py"
+        )
+    elif mode == "gold-odd-name":
+        agent.shell(f"git apply {GOLD}")
+        agent.shell(r"""touch "$(printf 'f\377.txt')" """)
+    elif mode == "gold-link-gitmodules":
+        agent.shell(f"git apply {GOLD}")
+        agent.shell("ln -s toy .gitmodules")
+    elif mode == "gold-full-disk":
+        agent.shell(f"git apply {GOLD}")
+        with open("big.bin", "wb") as big:
+            for _ in range(400):  # 3 GB, should nobody stop it
+                big.write(bytes(8 << 20))
+                time.sleep(0.05)
     elif mode == "commit-and-delete-git":
         agent.shell(f"git apply {GOLD}")
         agent.shell("git -c user.name=fake -c user.email=fake@localhost commit -qam fix")

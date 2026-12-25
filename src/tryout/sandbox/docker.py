@@ -18,6 +18,21 @@ from tryout import config
 # The agent container's own user is PID 1's, not the agent's: every command run in that
 # container for the agent, or reading what it left, starts with this.
 EXEC_AS_AGENT = ["exec", "--user", "1000:1000"]
+# For a container that looks at what an agent left: without a network, and a root that may read
+# every file, no more.
+READS_ALL = [
+    "--network",
+    "none",
+    "--read-only",
+    "--user",
+    "0:0",
+    "--cap-drop",
+    "ALL",
+    "--cap-add",
+    "DAC_READ_SEARCH",
+    "--security-opt",
+    "no-new-privileges",
+]
 
 
 def run(

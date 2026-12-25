@@ -545,6 +545,19 @@ def test_a_fault_of_ours_is_told_on_the_runs_page(repo: Path) -> None:
     assert "| not counted, because | relay\\_failed: the relay did not stop cleanly |" in page
 
 
+def test_a_run_that_counts_without_its_change_says_why(repo: Path) -> None:
+    why = "secret_text_again: the second time in this job, so this run counts: made up"
+    folder = repo / MAIN / RUN_A
+    edit_json(folder / "run.json", lambda data: data.update(exit="over_limit", harness_reason=why))
+    untested = NOT_SOLVED | {"failure_mode": "over_limit", "f2p_passed": 0, "p2p_failed": None}
+    edit_json(folder / "grading.json", lambda data: data.update(untested))
+    build(repo)
+    page = (repo / "report" / MAIN / f"{RUN_A}.md").read_text()
+    assert f"| ended so, because | {why.replace('_', chr(92) + '_')} |" in page
+    other = (repo / "report" / MAIN / "alpha-2.fake-a.s1.a1.md").read_text()
+    assert "ended so, because" not in other
+
+
 def test_every_failure_mode_has_a_line(built: tuple[Path, ReportData]) -> None:
     assert set(get_args(FailureMode)) <= set(md.FAILURE_MODES)
     chart = (built[0] / "report" / "figures" / "failure_modes.svg").read_text()

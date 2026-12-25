@@ -136,7 +136,7 @@ def test_fake_agent_print_token_is_redacted(
     toy: Callable[..., Toy], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """It prints its token, and its own log in its HOME has it too. Another agent writes it into
-    the workspace. That is no result, and after three times a person has to look."""
+    the workspace, every time. Once that is no result. The second time it is one: not solved."""
     given: list[str] = []  # the containers that get the token
     real = docker.run
 
@@ -149,17 +149,59 @@ def test_fake_agent_print_token_is_redacted(
     monkeypatch.setattr(docker, "run", seen)
     monkeypatch.setattr(loop, "read_keys", lambda setup: Keys(None, {TOKEN_ENV: FAKE_OAUTH}))
     campaign = toy(agent("print-token"), agent("leak-text"))
-    assert campaign.run() == "stopped", campaign.said
+    assert campaign.run() == "finished", campaign.said
     printed = "toy-1.fake-print-token.s1.a1"
-    leaked = [f"toy-1.fake-leak-text.s1.a{n}" for n in (1, 2, 3)]
+    leaked = [f"toy-1.fake-leak-text.s1.a{n}" for n in (1, 2)]
     assert campaign.runs() == [*leaked, printed]
     assert b"[REDACTED:secret]" in (campaign.folder(printed) / "native.ndjson").read_bytes()
     assert campaign.grading(printed).failure_mode == "no_change"
-    for name in leaked:
-        assert (campaign.record(name).harness_reason or "").startswith("secret_in_diff: ")
+    first, second = map(campaign.record, leaked)
+    assert (first.exit, second.exit) == ("harness_error", "over_limit")
+    for record, code in ((first, "secret_text: "), (second, "secret_text_again: ")):
+        assert (record.harness_reason or "").startswith(code)
+        assert not (campaign.folder(record.run_id) / "agent.diff").exists()
+    assert not (campaign.folder(leaked[0]) / "grading.json").exists()
+    counted = campaign.grading(leaked[1])
+    assert (counted.verdict, counted.failure_mode) == ("not_solved", "over_limit")
     assert campaign.files_with(FAKE_OAUTH) == []
     # No other container has it, and so none of the grader's.
     assert given == [f"agent-{name}" for name in (printed, *leaked)]
+
+
+def test_an_agent_cannot_have_its_run_made_again(toy: Callable[..., Toy]) -> None:
+    """Each of them fixes the bug, and then makes its work hard to collect."""
+    refused = {"odd-name": "name_not_utf8", "link-gitmodules": "refused_by_git"}
+    campaign = toy(agent("gold-closed"), *(agent(f"gold-{how}") for how in refused))
+    assert campaign.run() == "finished", campaign.said
+    closed = "toy-1.fake-gold-closed.s1.a1"
+    others = {f"toy-1.fake-gold-{how}.s1.a1": code for how, code in refused.items()}
+    assert campaign.runs() == sorted([closed, *others]), "one run each"
+    assert campaign.record(closed).exit == "ok"
+    assert campaign.grading(closed).verdict == "solved"
+    assert b"+kept" in (campaign.folder(closed) / "agent.diff").read_bytes()
+    for name, code in others.items():
+        record = campaign.record(name)
+        assert record.exit == "over_limit"
+        assert record.harness_reason == f"tree_refused: a collected tree was refused ({code})"
+        assert campaign.grading(name).verdict == "not_solved"
+    assert campaign.left() == []
+
+
+def test_an_agent_that_fills_the_disk_is_stopped_and_its_run_counts(
+    toy: Callable[..., Toy], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "MAX_WORKSPACE_BYTES", 64 << 20)
+    monkeypatch.setattr(config, "DISK_LOOK_S", 1.0)
+    campaign = toy(agent("gold-full-disk"))
+    assert campaign.run() == "finished", campaign.said
+    name = "toy-1.fake-gold-full-disk.s1.a1"
+    assert campaign.runs() == [name]
+    record, folder = campaign.record(name), campaign.folder(name)
+    assert record.exit == "over_limit"
+    assert (record.harness_reason or "").startswith("workspace_over_cap: ")
+    assert campaign.grading(name).verdict == "not_solved"
+    assert (folder / "native.ndjson").stat().st_size and not (folder / "agent.diff").exists()
+    assert campaign.left() == []
 
 
 def test_model_mismatch_voids_run(toy: Callable[..., Toy]) -> None:

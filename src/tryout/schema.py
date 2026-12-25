@@ -214,7 +214,7 @@ RunExit = Literal[
     "timeout",
     "oom",
     "out_of_budget",  # it used up its token budget
-    "over_limit",  # too much output, or a change or workspace over the size limits
+    "over_limit",  # too much output, or a change or workspace over the size limits or not kept
     "provider_failed",  # the model's service did, at the end of the run
     "request_rejected",  # the provider took a request of the agent for a wrong one
     "error",

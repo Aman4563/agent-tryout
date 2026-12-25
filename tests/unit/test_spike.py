@@ -191,7 +191,7 @@ def test_known_token_surviving_redaction_still_deletes(
     staging = tmp_path / "run"
     staging.mkdir()
     (staging / f"cred-{FAKE_OAUTH}.txt").write_text("x\n")
-    with pytest.raises(SpikeError):
+    with pytest.raises(spike.KeyLeftError):
         spike._redact_and_scan(staging, [FAKE_OAUTH.encode()])
     assert not staging.exists()
 

@@ -43,7 +43,7 @@ from tryout import config
 from tryout.agents import opencode
 from tryout.agents.base import AgentAdapter, AgentDecision, SessionIdRejected, get_adapter
 from tryout.sandbox import allowance, collect, docker, leftovers, toy
-from tryout.sandbox.container import WORKSPACE, AgentSandbox, RelaySetup
+from tryout.sandbox.container import WORKSPACE, AgentSandbox, ExecResult, RelaySetup
 from tryout.sandbox.relay import RelayLog, read_relay_log
 from tryout.sandbox.workspace import populate
 from tryout.schema import AgentConfig
@@ -97,6 +97,10 @@ RECORDED = (
 
 class SpikeError(RuntimeError):
     """The spike could not run, or its output failed the secret scan."""
+
+
+class KeyLeftError(SpikeError):
+    """A known secret was left after redaction, so all of the output is deleted. A bug of ours."""
 
 
 @dataclass(frozen=True)
@@ -417,6 +421,28 @@ def _session_reason(code: str) -> str:
     )
 
 
+def _stopped_reason(result: ExecResult) -> str | None:
+    """Why the agent was stopped before its time, if it was."""
+    if result.capped == "workspace":
+        size, files = config.MAX_WORKSPACE_BYTES / 2**30, config.MAX_WORKSPACE_ENTRIES
+        return (
+            f"workspace_over_cap: the workspace held more than {size:g} GiB or {files:,} files "
+            "while the agent worked, so the agent was stopped, and its change is not kept"
+        )
+    if result.capped is not None:
+        return f"agent {result.capped} went over its cap, agent killed"
+    if result.unwritten:
+        return (
+            "output_not_saved: the agent's output could not be written to this computer's disk, "
+            "so the agent was stopped"
+        )
+    return None
+
+
+def _refused_reason(exc: collect.UnsafeTreeError) -> str:
+    return f"tree_refused: a collected tree was refused ({exc.code})"
+
+
 class _MetaOnly(Exception):
     """Redaction cannot be shown complete: keep meta.json only, with this fixed reason."""
 
@@ -513,7 +539,7 @@ def _record_diff(
             f"({_tally(exc.id_kinds)})"
         ]
     except collect.UnsafeTreeError as exc:
-        return [f"tree_refused: a collected tree was refused ({exc.code})"]
+        return [_refused_reason(exc)]
     except Exception as exc:
         # Any other failure (gitleaks, git) voids the run too: no diff, the redacted evidence
         # is kept.
@@ -683,10 +709,11 @@ def _redact_and_scan(
     link targets; none of that voids a run. Other hits (gitleaks rules, token patterns) are
     redacted in place by the scrub and reported as a void reason, so the evidence is kept.
 
-    Any pass that changes proxy.jsonl (the main redaction or the scrub) voids the run
+    Any pass that changes proxy.jsonl (the main redaction or the scrub) is told
     (``redaction_touched_proxy_log``): the proxy writes it on the host, and no credential or
-    identifier belongs in it, so a change means planted values. A name or link target too
-    long once redacted becomes the bare placeholder (a void reason).
+    identifier belongs in it, so a change means planted values. The agent picks the hosts that
+    it asks for, so a campaign makes nothing of that alone (``campaign/ending.py``). A name or
+    link target too long once redacted becomes the bare placeholder (told too).
 
     Raises _MetaOnly (the caller keeps meta.json only) when anything but a known secret form
     is left after the scrub or an entry cannot be renamed, RedactionLimitError past
@@ -728,7 +755,8 @@ def _redact_and_scan(
     if any(f.kind in KNOWN_KINDS for f in left):
         shutil.rmtree(staging)
         counts = Counter(f.kind for f in left if f.kind in KNOWN_KINDS)
-        raise SpikeError(f"secret scan failed after redaction ({_tally(counts)}); output deleted")
+        what = f"secret scan failed after redaction ({_tally(counts)}); output deleted"
+        raise KeyLeftError(what)
     # Compared before anything left can end the run, so a meta-only reason never hides it.
     proxy_reasons: list[str] = []
     if _digest(proxy) != proxy_before:
@@ -854,14 +882,16 @@ def _collect(
     staging: Path,
     *,
     credential_written: bool,
+    workspace: bool,
 ) -> _Collected:
     """Collect everything the run left, once the agent has exited, and remove the sandbox.
     ``credential_written``: the harness put the credential file there, so it must still be.
+    ``workspace``: False if it is over its cap. Then it is removed.
     Never raises: the agent can make any step here fail or stall, so a failure is a void
     reason and the run is kept."""
     got = _Collected()
     try:
-        _collect_into(got, box, plan, d, staging, credential_written)
+        _collect_into(got, box, plan, d, staging, credential_written, workspace)
     except Exception as exc:
         # Defence in depth: each step handles the failures it is known to have.
         got.reasons.append(
@@ -878,6 +908,7 @@ def _collect_into(
     d: AgentDecision,
     staging: Path,
     credential_written: bool,
+    workspace: bool,
 ) -> None:
     # Before all else. The relay ends by itself soon after the run's time is over, and that is a
     # fault of ours: an agent must not get there by making its files slow to collect.
@@ -934,9 +965,14 @@ def _collect_into(
             "damaged, so requests may be missing from it"
         )
     box.stop()
+    if not workspace:  # what is written from here on may need the room
+        with contextlib.suppress(subprocess.SubprocessError, OSError):
+            docker.volume_rm(box.volume)
     if refused is not None:
         got.reasons.append(_session_reason(refused))
         got.meta_only = True
+        return
+    if not workspace:
         return
     try:
         got.final_tar = collect.tar_workspace(
@@ -948,6 +984,8 @@ def _collect_into(
             f"workspace_too_large: the final workspace was over {capped.limit} bytes and is not "
             "kept"
         )
+    except collect.UnsafeTreeError as exc:
+        got.reasons.append(_refused_reason(exc))
     except (collect.CollectError, OSError) as exc:
         got.reasons.append(
             f"tree_unreadable: the final workspace could not be collected ({type(exc).__name__})"
@@ -1173,9 +1211,9 @@ def run_once(plan: Plan, use: allowance.Use) -> Path:
         stdin = prompt_text.encode() if adapter.prompt_via == "stdin" else None
         if adapter.prompt_via == "file":
             _write_tmp_file(box, "/tmp/prompt.md", prompt_text.encode())  # noqa: S108
-        with (
-            open(staging / "native.ndjson", "wb") as out,
-            open(staging / "stderr.log", "wb") as err,
+        with (  # no buffer: a write that fails is known at once, and not only when a file is closed
+            open(staging / "native.ndjson", "wb", buffering=0) as out,
+            open(staging / "stderr.log", "wb", buffering=0) as err,
         ):
             use.unknown()
             result = box.exec_agent(argv, out, err, stdin, timeout_s=plan.timeout_s)
@@ -1187,6 +1225,7 @@ def run_once(plan: Plan, use: allowance.Use) -> Path:
             "timed_out": result.timed_out,
             "oom": result.oom,
             "capped": result.capped,
+            "unwritten": result.unwritten,
             "proxy_log_capped": None,  # both known once collected
             "exports_skipped": None,
             "model": cfg.model,
@@ -1196,15 +1235,18 @@ def run_once(plan: Plan, use: allowance.Use) -> Path:
         # agent input can cause end inside _conclude, with meta.json kept.
         try:
             written = cred_file is not None and d.auth.file_rel is not None
-            got = _collect(box, plan, d, staging, credential_written=written)
+            got = _collect(
+                box, plan, d, staging, credential_written=written,
+                workspace=result.capped != "workspace",
+            )  # fmt: skip
             meta["proxy_log_capped"] = got.proxy_log_capped
             meta["exports_skipped"] = got.exports_skipped
             meta["relay"] = _relay_summary(got.relay)
             if got.relay is not None:
                 use.tokens = got.relay.used
             reasons = got.reasons
-            if result.capped:
-                reasons.insert(0, f"agent {result.capped} went over its cap, agent killed")
+            if (stopped := _stopped_reason(result)) is not None:
+                reasons.insert(0, stopped)
             _conclude(
                 staging, cli=cli, fields=adapter.secret_fields, before=before, after=got.after,
                 session_paths=d.session_paths, base_tar=base_tar, final_tar=got.final_tar,

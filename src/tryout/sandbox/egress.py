@@ -44,6 +44,10 @@ _HEADER_TIMEOUT_S = 30.0
 _CONNECT_TIMEOUT_S = 30.0
 _CHUNK = 65536
 _LOG_HOST_MAX = 253  # escaped characters of the client's host kept in a log line
+# At one time. A request that is not finished takes some 25 KB, and a tunnel in which nobody reads
+# up to 1.3 MB. The container has 128 MB, and as much swap at most. Without a limit some 8,000
+# requests brought the proxy down. That looks like a fault of ours, so the run was made again.
+MAX_CONNECTIONS = 64
 
 
 @dataclass(frozen=True)
@@ -282,6 +286,7 @@ async def _handle(
     log: TextIO,
     resolver: Resolver,
     connector: Connector,
+    busy: bool,
 ) -> None:
     started = time.monotonic()
     ts = datetime.now(UTC).isoformat()
@@ -289,6 +294,10 @@ async def _handle(
     up, down = _Count(), _Count()
     upstream: asyncio.StreamWriter | None = None
     try:
+        if busy:
+            reason = "too-many-connections"
+            await _respond(writer, "503 Service Unavailable")
+            return
         try:
             head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), _HEADER_TIMEOUT_S)
             method, target, _version = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ")
@@ -388,19 +397,23 @@ async def start_connect_server(
     connections: set[asyncio.Task[None]] | None = None,
 ) -> asyncio.Server:
     """Start listening and return the server (port 0 picks a free port). The task of each
-    open connection is kept in ``connections``, if given.
+    open connection is kept in ``connections``, if given. One over ``MAX_CONNECTIONS`` is turned
+    down before it is read.
 
     ``resolver`` and ``connector`` are seams for tests; production uses DNS and TCP.
     """
     if mode not in ("enforce", "log-only"):
         raise ValueError(f"unknown egress mode: {mode!r}")
 
+    still_open = set() if connections is None else connections
+
     async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
-        if connections is not None and task is not None:
-            connections.add(task)
-            task.add_done_callback(connections.discard)
-        await _handle(reader, writer, allow, ports, mode, log, resolver, connector)
+        assert task is not None
+        still_open.add(task)
+        task.add_done_callback(still_open.discard)
+        busy = len(still_open) > MAX_CONNECTIONS
+        await _handle(reader, writer, allow, ports, mode, log, resolver, connector, busy)
 
     return await asyncio.start_server(handler, bind, port, limit=_HEADER_LIMIT)
 

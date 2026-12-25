@@ -85,6 +85,21 @@ def test_manifest_drift_refused(ready: Setup) -> None:
     assert manifest.keep(ready, images, DAY, amend="again") == changed
 
 
+def test_other_limits_in_the_middle_are_another_tool(ready: Setup) -> None:
+    """They decide how often a run is made again, and with that which one is the result."""
+    images = manifest.images(ready)
+    manifest.keep(ready, images, DAY)
+    limits = config.REPO_ROOT / "limits.yaml"
+    before = limits.read_text()
+    limits.write_text(before.replace("max_runs: 10", "max_runs: 3"))
+    assert limits.read_text() != before
+    with pytest.raises(Refused, match=r"not committed.*limits\.yaml"):
+        manifest.keep(ready, images, DAY)
+    commit_all(config.REPO_ROOT, "fewer runs")
+    with pytest.raises(Refused, match="something else than there is now: this tool"):
+        manifest.keep(ready, images, DAY)
+
+
 @pytest.mark.parametrize(
     ("change", "said"),
     [
