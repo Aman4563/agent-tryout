@@ -12,7 +12,7 @@ import subprocess
 import time
 from collections import Counter
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -582,6 +582,36 @@ def test_a_third_want_of_room_on_one_day_is_told_on_the_next(scene: Scene) -> No
     told = [at for at, text in zip(scene.heard, scene.notices, strict=True) if LITTLE in text]
     assert [at.day for at in told] == [24, 24, 25] and (told[2].hour, told[2].minute) == (0, 0)
     assert here(ended[2]) in scene.notices[2]
+
+
+def test_what_was_told_before_the_lock_was_there_is_told_again_if_it_comes_back(
+    scene: Scene, disk: FullDisk
+) -> None:
+    """The last runner was cut off on a full disk, and somebody has removed its lock. So this one
+    waits for room for a new one, and tells that before it knows what the last one told."""
+
+    def fills(found: RunRecord) -> Grading:
+        scene.disk, scene.grades = 0.0, {}
+        scene.time.later(power_fails, minutes=30)
+        return solved(found)
+
+    def power_fails() -> None:
+        raise SystemExit(9)
+
+    scene.time.at = datetime(2026, 12, 24, 23, 0, tzinfo=UTC)
+    scene.grades = {FIRST: fills}
+    with pytest.raises(SystemExit):
+        scene.run()
+    (config.CACHE / "runner.lock").unlink()
+    scene.time.at = datetime(2026, 12, 25, 0, 10, tzinfo=UTC)
+    scene.time.later(lambda: setattr(scene, "disk", 90.0), minutes=15)
+    # As soon as it has the lock, the disk is full once more, for an hour.
+    disk.fills = lambda write: "stills" in write
+    assert scene.run() == "finished"
+    told = [at for at, text in zip(scene.heard, scene.notices, strict=True) if FULL in text]
+    assert [f"{at:%d %H:%M}" for at in told] == ["24 23:20", "25 00:20", "25 00:35"]
+    assert scene.names() == ALL
+    cost_no_job_a_try()
 
 
 def test_a_quota_shows_no_room_that_would_seem_to_be_enough(

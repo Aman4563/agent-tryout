@@ -151,6 +151,19 @@ def test_the_page_says_how_far_each_run_came_and_what_ended_it(
     assert head.format(10) in page(24)
 
 
+def test_the_page_has_ten_rows_for_such_a_job_and_one_for_the_rest(scene: Scene) -> None:
+    """It may have a hundred runs, and each of them may have come to something else."""
+    scene.leaves = {
+        nth(n): relay_says(ANSWERED, {**ERROR, "upstream_code": n}, exit=1) for n in range(1, 13)
+    }
+    scene.leaves[nth(13)] = lambda *_: pressed()
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    said = "| 1 | 1 | the service answered with the error 500, code {} |"
+    rows = [*(said.format(n) for n in range(1, 11)), "| 2 | | each something else |"]
+    assert "\n".join(["|---|---|---|", *rows, "", "Did most of them"]) in page(24)
+
+
 def test_other_jobs_have_no_such_part_on_the_page(scene: Scene) -> None:
     """One with nine runs, one that has its result by now, and one that is given up."""
     ours = recorded("fix", void_reason="proxy_not_stopped: it did not answer")
