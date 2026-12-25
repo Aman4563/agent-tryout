@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -291,6 +292,8 @@ class Scene:
         patch(machine, "disk_free_gb", lambda: self.disk)
         patch(machine, "notify", self._notify)
         patch(machine, "kept_awake", nullcontext)
+        # Half a second for each run, for all that this computer has to write. No power fails here.
+        patch(os, "sync", lambda: None)
 
     def gone(self, what: str, after: timedelta, how_long: timedelta) -> None:
         """Docker or the network is gone in this time from now."""

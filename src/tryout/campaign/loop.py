@@ -199,6 +199,7 @@ class Runner:
         self.id = self.setup.campaign.id
         self.say = self.journal.say
         self.governor = Governor(self.setup.lanes, self.limits, clock.now)
+        self.longest = timedelta(hours=self.limits.max_pause_hours) + MARGIN
 
     def have(self) -> str:
         """How far the campaign is."""
@@ -311,6 +312,13 @@ class Runner:
             now = clock.now()
             lane = min(lanes, key=lambda lane: _free_at(lane, now))
             start = _free_at(lane, now)
+            if start > now + self.longest:
+                start = now + self.longest
+                db.pause_lane(self.conn, lane.lane, start, lane.reason or "")
+                self.say(
+                    "The clock was wrong when this pause was written down, or it is wrong now. No "
+                    f"pause takes longer than {words.how_long(self.longest)}."
+                )
             if self._too_late(start):
                 return "time"
             if start > now:
@@ -336,7 +344,10 @@ class Runner:
             return
         job = db.claim_next(self.conn, lane.lane, now)
         if job is None:
-            db.halt_lane(self.conn, lane.lane, words.LEFTOVERS)
+            held = {held.lane: held.state for held in db.lane_status(self.conn)}
+            # A pause that was over goes on if the clock was put back a little.
+            if held[lane.lane] == "open":
+                db.halt_lane(self.conn, lane.lane, words.LEFTOVERS)
             return
         if not _never_booked(str(job.run_id)):
             self.say(f"{job.run_id} had begun once before, and its folder is gone.")
@@ -392,7 +403,7 @@ class Runner:
         silence = self._silence(lane.lane) if reason in (words.SILENCE, words.SERVICE) else []
         # An outage began with its first run, and has notices of its own.
         since = silence[0].started_at if silence else None
-        self.patience.until(start, reason, since=since, quiet=bool(silence))
+        self.patience.until(start, reason, self.longest, since=since, quiet=bool(silence))
 
     def _computer_is_ready(self, lane: LaneStatus) -> bool:
         """Wait until it is. False if it got too late meanwhile."""

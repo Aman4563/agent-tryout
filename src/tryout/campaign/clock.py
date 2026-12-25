@@ -47,8 +47,16 @@ def sleep(seconds: float) -> None:
     time.sleep(seconds)
 
 
-def wait_until(moment: datetime, meanwhile: Callable[[], None] = lambda: None) -> None:
-    """``meanwhile`` is called after every step."""
-    while (left := (moment - now()).total_seconds()) > 0:
-        sleep(min(left, STEP_S))
+def wait_until(
+    moment: datetime,
+    meanwhile: Callable[[], None] = lambda: None,
+    longest: timedelta = timedelta.max,
+) -> bool:
+    """``meanwhile`` is called after every step. False if it would take longer than ``longest``, as
+    after the clock was put back."""
+    while (left := moment - now()) > timedelta():
+        if left > longest:
+            return False
+        sleep(min(left.total_seconds(), STEP_S))
         meanwhile()
+    return True

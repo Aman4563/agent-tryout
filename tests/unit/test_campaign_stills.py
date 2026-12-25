@@ -439,3 +439,23 @@ def test_the_time_that_the_owner_gave_is_a_reason_too(scene: Scene) -> None:
     assert scene.run(until=scene.time.now() + 55 * MINUTE) == "time"
     assert "in the time that you gave" in status(world.CAMPAIGN)
     assert "No runner is at work" in status(world.CAMPAIGN)
+
+
+def test_what_docker_cannot_remove_waits_for_a_person_once_nothing_else_is_left(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def pressed(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        raise KeyboardInterrupt
+
+    stuck = ALL[1]
+    left = {stuck: [f"volume ws-{stuck}"]}
+    monkeypatch.setattr(docker, "rm_by_label", lambda run_id: left.get(run_id, []))
+    scene.leaves = {stuck: pressed}
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    # Its job can't be made again, and the others can.
+    assert scene.run() == "stopped" and scene.names() == ALL
+    assert "What a run left in Docker cannot be removed" in scene.notices[-1]
+    left.clear()
+    assert scene.run(resume=True) == "finished"
+    assert scene.names() == [*ALL, stuck.replace(".a1", ".a2")]

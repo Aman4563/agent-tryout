@@ -11,7 +11,7 @@ from __future__ import annotations
 import sqlite3
 import subprocess
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from tryout.campaign import clock, machine, words
 from tryout.campaign.journal import Journal
@@ -75,9 +75,16 @@ class Patience:
         return True
 
     def until(
-        self, moment: datetime, reason: str, *, since: datetime | None = None, quiet: bool = False
+        self,
+        moment: datetime,
+        reason: str,
+        longest: timedelta,
+        *,
+        since: datetime | None = None,
+        quiet: bool = False,
     ) -> None:
-        """Wait for a time. ``since`` and ``quiet`` as for ``Stills.begin``."""
+        """Wait for a time, or until it turns out to be further away than ``longest``. ``since`` and
+        ``quiet`` as for ``Stills.begin``."""
         now = clock.now()
         self.journal.step("waits", f"until {moment.isoformat()}: {reason}")
         self.journal.say(
@@ -87,9 +94,11 @@ class Patience:
         )
         todo = words.goes_on(moment)
         self.stills.begin(reason, todo, since=since, until=moment, quiet=quiet)
-        clock.wait_until(moment, self.stills.tick)
-        self.stills.end(moment)
-        self.stills.slept(clock.now() - moment, moment)
+        if clock.wait_until(moment, self.stills.tick, longest):
+            self.stills.end(moment)
+            self.stills.slept(clock.now() - moment, moment)
+        else:
+            self.stills.end()
 
     # --- Failing ---
 
