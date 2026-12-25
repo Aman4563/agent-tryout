@@ -199,6 +199,7 @@ def test_the_ledger_is_on_the_disk_before_it_takes_the_place_of_the_last_one(
 
     for name in ("fsync", "replace"):
         monkeypatch.setattr(os, name, noted(name))
+    assert left(NOON) == 10_000 and not (cache / "allowance.json").exists()
     book("a", SMALL, NOON)
     assert done == ["fsync", "replace"]
     left(NOON)

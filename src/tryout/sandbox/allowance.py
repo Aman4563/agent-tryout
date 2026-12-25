@@ -68,6 +68,10 @@ def next_reset(now: datetime) -> datetime:
     return datetime.combine(tomorrow, time(), UTC)
 
 
+def _written(found: dict[str, _Booking]) -> bytes:
+    return json.dumps(_BOOKINGS.dump_python(found, mode="json"), indent=1).encode() + b"\n"
+
+
 @contextmanager
 def _bookings() -> Iterator[dict[str, _Booking]]:
     """The bookings, held alone. What the block changes in them is on the disk when it ends without
@@ -76,9 +80,8 @@ def _bookings() -> Iterator[dict[str, _Booking]]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_suffix(".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        before = path.read_bytes() if path.exists() else b"{}"
         try:
-            found = _BOOKINGS.validate_json(before)
+            found = _BOOKINGS.validate_json(path.read_bytes()) if path.exists() else {}
         except ValidationError:
             again = next_reset(datetime.now(UTC)) + timedelta(minutes=5)
             raise LedgerError(
@@ -86,9 +89,9 @@ def _bookings() -> Iterator[dict[str, _Booking]]:
                 "Move the file away. If a run has used the allowance today, start again only "
                 f"after 00:05 UTC, which is {again.astimezone():%H:%M} here."
             ) from None
+        before = _written(found)
         yield found
-        after = json.dumps(_BOOKINGS.dump_python(found, mode="json"), indent=1).encode() + b"\n"
-        if after != before:
+        if (after := _written(found)) != before:
             store.write_bytes_atomic(path, after)
 
 
