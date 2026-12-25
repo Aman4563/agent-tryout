@@ -38,6 +38,15 @@ def disk_free_gb() -> float:
     return shutil.disk_usage(config.CACHE).free / 1e9
 
 
+def disk_is_full() -> bool:
+    """Then whatever fails does so for this, and few errors say it: SQLite calls it "disk I/O
+    error", and Docker shuts down."""
+    try:
+        return disk_free_gb() < 1
+    except OSError:
+        return False
+
+
 def on_battery() -> bool | None:
     """None if this computer doesn't say."""
     try:

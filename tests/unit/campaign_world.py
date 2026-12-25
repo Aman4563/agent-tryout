@@ -7,11 +7,12 @@ import hashlib
 import json
 import os
 import shutil
-from collections.abc import Callable
-from contextlib import nullcontext
+import signal
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 import yaml
 
@@ -292,7 +293,7 @@ class Scene:
         patch(machine, "disk_free_gb", lambda: self.disk)
         patch(machine, "notify", self._notify)
         patch(machine, "kept_awake", nullcontext)
-        # Half a second for each run, for all that this computer has to write. No power fails here.
+        # A quarter of the time that these tests take. No power fails here.
         patch(os, "sync", lambda: None)
 
     def gone(self, what: str, after: timedelta, how_long: timedelta) -> None:
@@ -330,7 +331,8 @@ class Scene:
         return self.grades.get(folder.name, solved)(record)
 
     def run(self, **how: Any) -> str | None:
-        return loop.run_campaign(CAMPAIGN, say=self.said.append, **how)
+        with with_an_end():
+            return loop.run_campaign(CAMPAIGN, say=self.said.append, **how)
 
     def names(self) -> list[str]:
         """The runs that were made, in their order."""
@@ -351,6 +353,23 @@ class Scene:
         found = [text for text in self.said if all(word in text for word in words)]
         assert len(found) == 1, (words, self.said)
         return found[0]
+
+
+@contextmanager
+def with_an_end(seconds: float = 120) -> Iterator[None]:
+    """A runner with a fault in it could go on for ever, and write its log until the disk is full.
+    Played time doesn't stop it, as it may do so without a pause."""
+
+    def over(*_: object) -> NoReturn:
+        raise AssertionError(f"the campaign did not end within {seconds:g} seconds")
+
+    before = signal.signal(signal.SIGALRM, over)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
 
 
 def solved(record: RunRecord) -> Grading:

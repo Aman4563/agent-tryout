@@ -26,7 +26,10 @@ class GaveUp(RuntimeError):
 
     def __init__(self, said: str, campaign: str) -> None:
         self.reason = f"{said}, again and again for ten minutes"
-        self.todo = f"If Docker is the reason, restart it. {words.start_again(campaign)}"
+        first = "If Docker is the reason, restart it."
+        if said == words.FULL:
+            self.reason, first = f"{said}, and still was after ten minutes", "Make some room."
+        self.todo = f"{first} {words.start_again(campaign)}"
         super().__init__(f"{self.reason}. {self.todo}")
 
 
@@ -115,14 +118,17 @@ class Patience:
                 return done
 
     def _bear(self, error: Exception) -> None:
-        said, now = self.journal.clean(words.failure(error)), clock.awake()
+        now, said = clock.awake(), self.journal.clean(words.failure(error))
+        if machine.disk_is_full():
+            said = words.FULL
+        then = words.MAKE_ROOM if said == words.FULL else words.TRIED_AGAIN
         self.journal.step("failed", f"{type(error).__name__}: {error}")
         if self._failing is None:
             self._failing = now
-            self.journal.say(f"{words.sentence(said)} That may pass, so it is tried again.")
+            self.journal.say(f"{words.sentence(said)} {then}")
         elif now - self._failing >= LONG_S:
             raise GaveUp(said, self.campaign) from error
-        self.stills.begin(words.FAILS, f"The last time: {said}. {words.TRIED_AGAIN}")
+        self.stills.begin(words.FAILS, f"The last time: {said}. {then}")
         clock.sleep(clock.STEP_S)
         self.stills.tick()
 

@@ -459,3 +459,41 @@ def test_what_docker_cannot_remove_waits_for_a_person_once_nothing_else_is_left(
     left.clear()
     assert scene.run(resume=True) == "finished"
     assert scene.names() == [*ALL, stuck.replace(".a1", ".a2")]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        # What SQLite said when the disk of a real computer was full.
+        sqlite3.OperationalError("disk I/O error"),
+        OSError(errno.ENOSPC, "No space left on device"),
+        subprocess.CalledProcessError(1, ["docker", "ps"], stderr=b"cannot write\n"),
+    ],
+    ids=["queue", "file", "docker"],
+)
+def test_a_step_that_fails_for_want_of_room_says_so_and_not_what_it_looks_like(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    scene.disk = 0.0
+    with monkeypatch.context() as patch:
+        fails(patch, "jobs", error, lambda: True)
+        with pytest.raises(GaveUp, match="the disk is full"):
+            scene.run()
+    [notice] = scene.notices
+    assert "the disk is full" in notice and "Make some room" in notice
+    assert "Docker" not in notice and "I/O" not in notice
+    assert "the disk is full" in status(world.CAMPAIGN)
+    # The error's own words are in the log, for whoever looks into it.
+    log = (config.LOGS / f"{world.CAMPAIGN}.jsonl").read_text()
+    assert type(error).__name__ in log
+    scene.disk = 90.0
+    assert scene.run() == "finished"
+
+
+def test_with_room_on_the_disk_an_error_of_the_queue_is_told_as_it_is(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fails(monkeypatch, "jobs", sqlite3.OperationalError("disk I/O error"), lambda: True)
+    with pytest.raises(GaveUp, match="disk I/O error"):
+        scene.run()
+    assert "the disk is full" not in scene.notices[0]
