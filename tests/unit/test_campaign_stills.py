@@ -497,3 +497,37 @@ def test_with_room_on_the_disk_an_error_of_the_queue_is_told_as_it_is(
     with pytest.raises(GaveUp, match="disk I/O error"):
         scene.run()
     assert "the disk is full" not in scene.notices[0]
+
+
+def test_a_disk_without_a_free_byte_ends_the_runner_with_a_word_to_its_owner(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not even the stop can be written down then. The runner tried for ever, and said no more."""
+
+    def fails_if_full(module: Any, name: str, error: Exception) -> None:
+        works = getattr(module, name)
+
+        def call(*args: Any, **more: Any) -> Any:
+            if scene.disk == 0:
+                raise error
+            return works(*args, **more)
+
+        monkeypatch.setattr(module, name, call)
+
+    fails_if_full(store, "write_bytes_atomic", OSError(errno.ENOSPC, "No space left on device"))
+    for name in ("claim_next", "finish", "unclaim", "pause_lane", "halt_lane"):
+        fails_if_full(db, name, sqlite3.OperationalError("disk I/O error"))
+    scene.time.later(lambda: setattr(scene, "disk", 0.0), minutes=15)  # in the second run
+    began = scene.time.now()
+    with pytest.raises(GaveUp, match="the disk is full"):
+        scene.run()
+    assert scene.time.now() - began < timedelta(hours=1)
+    assert "The campaign has stopped: the disk is full" in scene.notices[-1]
+    assert "Make some room. Go on with `uv run tryout run small`" in scene.notices[-1]
+    scene.disk = 90.0
+    said = status(world.CAMPAIGN)
+    assert "No runner is at work" in said and "or a full disk" in said
+    assert "Go on with `uv run tryout run small`" in said
+    assert scene.run() == "finished"
+    # What the second run left could not be kept, and only that one is made again.
+    assert scene.names() == [ALL[0], ALL[1], ALL[1].replace(".a1", ".a2"), *ALL[2:]]

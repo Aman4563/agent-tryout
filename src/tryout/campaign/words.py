@@ -75,7 +75,7 @@ FULL = "the disk is full"
 MAKE_ROOM = "Make some room within ten minutes, and the campaign goes on by itself."
 FAILS = "a step fails on this computer"
 TRIED_AGAIN = "It is tried again for ten minutes."
-GONE = "no runner was at work, as after a crash or a power cut"
+GONE = "no runner was at work, as after a crash, a power cut or a full disk"
 # Why a runner ended.
 NO_TIME = "another run might not end in the time that you gave"
 CTRL_C = "it was stopped with Ctrl-C"

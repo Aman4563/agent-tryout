@@ -80,8 +80,8 @@ def _last_runner(campaign_id: str, kept: Kept, still: Still | None) -> str:
     if not kept.running or sign is None:
         return ""
     return (
-        " The last one was cut off, as by a crash or a power cut. Its last sign is from "
-        f"{words.when(sign)}."
+        " The last one was cut off, as by a crash, a power cut or a full disk. Its last sign is "
+        f"from {words.when(sign)}."
     )
 
 

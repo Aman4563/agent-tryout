@@ -62,7 +62,6 @@ class Patience:
         """Wait until it is there. False if it got too late meanwhile."""
         if there():
             return True
-        self._failing = None  # what failed until now did so for this
         self.journal.say(f"{words.sentence(reason)} {todo}")
         self.journal.step("waits", reason)
         self.stills.begin(reason, todo)
@@ -72,6 +71,9 @@ class Patience:
                 return False
             clock.sleep(clock.STEP_S)
             self.stills.tick()
+        # What failed until now did so for this. Not before it is there: a disk without a free byte
+        # takes no stop either, and the runner would begin its ten minutes again for ever.
+        self._failing = None
         self.stills.end()
         self.journal.say("The campaign goes on.")
         self.journal.step("goes on")
