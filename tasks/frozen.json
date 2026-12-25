@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "repos": [
+    {
+      "slug": "click",
+      "quota": 15,
+      "task_ids": [
+        "click-3818",
+        "click-3642",
+        "click-3653",
+        "click-3507",
+        "click-3482",
+        "click-3484",
+        "click-3434"
+      ],
+      "task_hashes": {
+        "click-3818": "d260d25a5e42e9e11e7f7ec18b44e3c6cd3a3a71dee118c314c1515824a4fd64",
+        "click-3642": "296ac50cef27d065f2a6ceeaebd0d58e9ee06cdcda975b8d31615d287d4850cc",
+        "click-3653": "38223d0e366d4a2432c07271b838680b6645797db039b609160a6b284510dea1",
+        "click-3507": "a9a61c60cd851dc6d30a3c0a333b4ea84707963b163a94327d1a637de0acbedb",
+        "click-3482": "4b88ab86021e4b38cc5c1f6103d239229542c37018e825a166a92408ebb3d710",
+        "click-3484": "8150401449853ae016a101a0f6b1a3d0673c737a9eb13576593e38152ada60b3",
+        "click-3434": "2f2b0a8392cdee4e87b914930bf5df973eb31dce993c496f2b721c935da10ee4"
+      },
+      "shortfall": 8
+    }
+  ],
+  "sha256": "62a81faed8a485f1f02843c53550d12a7ea81b3e5dde6e89a394a3da2f7ff9d5"
+}
