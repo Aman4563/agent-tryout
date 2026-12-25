@@ -1,5 +1,7 @@
 import contextlib
+import errno
 import io
+import itertools
 import os
 import secrets as pysecrets
 import subprocess
@@ -281,6 +283,114 @@ def test_rejects_tree_over_member_cap(monkeypatch: pytest.MonkeyPatch) -> None:
     many = make_tar({f"./f{i}.txt": b"x" for i in range(5)})
     with pytest.raises(UnsafeTreeError, match="more than 3 members"):
         diff_trees(make_tar({"./a.txt": b"x"}), many, secrets=[], ids=[])
+
+
+def refusal(final: bytes) -> str:
+    with pytest.raises(UnsafeTreeError) as told:
+        diff_trees(BASE, final, secrets=[], ids=[])
+    return told.value.code
+
+
+# On Linux, where an agent works, a name can be any bytes. No Mac takes these.
+@pytest.mark.parametrize("name", [b"f\xff.txt", b"d\xff/f.txt", b"\xed\xa0\x80.txt", b"\xc0\xaf"])
+def test_a_name_that_is_not_utf_8_is_refused_on_every_disk(name: bytes) -> None:
+    text = "./" + os.fsdecode(name)
+    assert refusal(make_tar({"./a.txt": b"one\n", text: b"x"})) == "name_not_utf8"
+    assert refusal(make_tar({"./a.txt": b"one\n"}, links={text: "a.txt"})) == "name_not_utf8"
+
+
+# The ways in which a disk or a file system may write .gitmodules, which may not be a link.
+GITMODULES = [".gitmodules", "sub/.gitmodules", ".GitModules", ".gitmodules.", ".gitmodules:x",
+              "GITMOD~1", "gi7eba~1", "x\\.gitmodules"]  # fmt: skip
+GIT_FOLDERS = [".git:x", ".git::$INDEX_ALLOCATION/x", "git~1:x", "x\\.git", ".git\\x"]
+
+
+@pytest.mark.parametrize("name", GITMODULES)
+def test_a_link_that_git_does_not_take_is_refused(name: str) -> None:
+    final = make_tar({"./a.txt": b"one\n"}, links={f"./{name}": "a.txt"})
+    assert refusal(final) == "refused_by_git"
+
+
+@pytest.mark.parametrize("name", GIT_FOLDERS)
+def test_a_name_that_git_does_not_take_is_refused(name: str) -> None:
+    assert refusal(make_tar({"./a.txt": b"one\n", f"./{name}": b"x"})) == "refused_by_git"
+
+
+def test_git_says_what_it_refuses_in_one_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    assert collect.HostGit(Path("x"), Path("y"))._env()["LC_ALL"] == "C"
+
+
+@pytest.mark.parametrize("code", [errno.EILSEQ, errno.ENAMETOOLONG])
+def test_a_name_that_this_disk_does_not_take_is_refused(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    """A Mac takes fewer characters than Linux, and shorter paths."""
+
+    def full(*_: Any, **__: Any) -> None:
+        raise OSError(code, os.strerror(code), "./made-up")
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", full)
+    assert refusal(BASE) == "refused_by_disk"
+
+
+@pytest.mark.parametrize("code", [errno.ENOSPC, errno.EIO, errno.EMFILE])
+def test_a_disk_that_fails_is_no_fault_of_the_tree(
+    monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    def full(*_: Any, **__: Any) -> None:
+        raise OSError(code, os.strerror(code))
+
+    monkeypatch.setattr(tarfile.TarFile, "extractall", full)
+    with pytest.raises(OSError, match=os.strerror(code)):
+        diff_trees(BASE, BASE, secrets=[], ids=[])
+
+
+def test_a_path_longer_than_any_disk_takes_is_refused() -> None:
+    deep = "./" + "/".join(["d" * 100] * 45)
+    assert refusal(make_tar({"./a.txt": b"one\n", deep: b"x"})) == "refused_by_disk"
+    link = make_tar({"./a.txt": b"one\n"}, links={"./l": "t" * 5000})
+    assert refusal(link) == "refused_by_disk"
+
+
+def test_a_git_that_fails_for_another_reason_is_no_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = collect.HostGit.run
+    adds = 0
+
+    def run(self: collect.HostGit, *args: str) -> bytes:
+        nonlocal adds
+        adds += args[0] == "add"
+        if adds == 2:
+            raise subprocess.CalledProcessError(128, "git", stderr=b"fatal: no space left\n")
+        return real(self, *args)
+
+    monkeypatch.setattr(collect.HostGit, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        diff_trees(BASE, BASE, secrets=[], ids=[])
+
+
+def test_the_workspace_is_packed_by_a_root_that_may_read_everything_and_no_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file that the agent closed to its own user must not keep its work from being collected.
+    So the packing container has the one right to read, on a workspace that it cannot write."""
+    seen: list[list[str]] = []
+
+    def stream(argv: list[str], dest: Path, **_: Any) -> Path:
+        seen.append(argv)
+        return dest
+
+    monkeypatch.setattr(collect, "stream_to_file", stream)
+    collect.tar_workspace("vol", "image", ["*.pyc"], tmp_path / "x.tar")
+    (argv,) = seen
+    options, command = argv[: argv.index("image")], argv[argv.index("image") + 1 :]
+    pairs = list(itertools.pairwise(options))
+    assert ("--user", "0:0") in pairs
+    assert [value for flag, value in pairs if flag == "--cap-drop"] == ["ALL"]
+    assert [value for flag, value in pairs if flag == "--cap-add"] == ["DAC_READ_SEARCH"]
+    assert ("-v", "vol:/workspace:ro") in pairs and ("--network", "none") in pairs
+    assert "--read-only" in options and ("--security-opt", "no-new-privileges") in pairs
+    assert command == ["tar", "--exclude=.git", "--exclude=*.pyc", "-cf", "-", "."]
 
 
 def test_stream_to_file_caps_bytes(tmp_path: Path) -> None:

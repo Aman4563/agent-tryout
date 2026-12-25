@@ -4,8 +4,10 @@ Agent output is untrusted. So:
 - trees are streamed to files with a byte cap and a timeout, never buffered whole;
 - every tar member is checked before extraction: no git metadata under any spelling that
   a case-insensitive or Unicode-normalising filesystem (APFS) would treat as ``.git``, no
-  absolute or escaping paths or links, and caps on member count and total size; then
-  ``tarfile``'s ``data`` filter extracts;
+  absolute or escaping paths or links, no names that aren't UTF-8, and caps on member count and
+  total size; then ``tarfile``'s ``data`` filter extracts;
+- a name that this disk or git does not take is a refused tree too (``UnsafeTreeError``), which is
+  the agent's own doing. It must not look like a fault of ours, which gives a run another try;
 - the diff is computed on the host with the git directory *outside* the extracted tree
   (``--git-dir``/``--work-tree``), hooks and fsmonitor off, no global or system config and
   in-tree ``.gitattributes`` ignored. It never reads the agent's ``.git``, and forced adds
@@ -16,6 +18,7 @@ Agent output is untrusted. So:
 from __future__ import annotations
 
 import contextlib
+import errno
 import io
 import os
 import posixpath
@@ -196,7 +199,10 @@ def stream_to_file(
 
 def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) -> Path:
     """Stream the workspace (minus ``.git`` and ``ignore_globs``) from a read-only collector
-    container into ``dest``, capped at ``config.MAX_TAR_BYTES``."""
+    container into ``dest``, capped at ``config.MAX_TAR_BYTES``.
+
+    The collector is a root that may read every file, no more: an agent can close a file to its
+    own user (``chmod 000``), and must not keep its work from being collected with that."""
     name = f"collect-{secrets.token_hex(6)}"
     excludes = ["--exclude=.git", *(f"--exclude={glob}" for glob in ignore_globs)]
     argv = [
@@ -212,10 +218,12 @@ def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) 
         "--read-only",
         "--cap-drop",
         "ALL",
+        "--cap-add",
+        "DAC_READ_SEARCH",
         "--security-opt",
         "no-new-privileges",
         "--user",
-        "1000:1000",
+        "0:0",
         "-v",
         f"{volume}:/workspace:ro",
         "-w",
@@ -250,6 +258,15 @@ def is_git_metadata_name(component: str) -> bool:
     return False
 
 
+def _is_utf8(name: str) -> bool:
+    """Linux takes any bytes for a name. tarfile keeps those that are not UTF-8 as surrogates."""
+    try:
+        name.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _collision_key(name: str) -> str:
     return unicodedata.normalize("NFC", posixpath.normpath(name)).casefold()
 
@@ -267,6 +284,8 @@ def _check_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
         total += max(member.size, 0)
         if total > config.MAX_TREE_BYTES:
             raise UnsafeTreeError(f"tree exceeds {config.MAX_TREE_BYTES} bytes", "tree_too_large")
+        if not _is_utf8(member.name):
+            raise UnsafeTreeError(f"a name is not UTF-8: {member.name!r}", "name_not_utf8")
         path = PurePosixPath(member.name)
         if path.is_absolute() or ".." in path.parts:
             raise UnsafeTreeError(f"member path escapes the tree: {member.name!r}", "path_escapes")
@@ -305,9 +324,14 @@ def _open_tar(source: Path | bytes) -> tarfile.TarFile:
 # tarfile's extraction filters had bypasses fixed in 3.12.11 (CVE-2025-4517 and others).
 MIN_PYTHON = (3, 12, 11)
 
+# What a disk says to a name that it can't hold. Which names those are is its own affair: a Mac
+# takes fewer characters than the Linux that the agent works on, and shorter paths.
+_NAME_REFUSED = (errno.EILSEQ, errno.ENAMETOOLONG)
+
 
 def extract_tree(source: Path | bytes, dest: Path) -> None:
-    """Check every member, then extract with tarfile's ``data`` filter."""
+    """Check every member, then extract with tarfile's ``data`` filter. A disk that fails, as one
+    that is full, raises its OSError."""
     if tuple(sys.version_info[:3]) < MIN_PYTHON:
         raise RuntimeError("extracting agent trees needs Python 3.12.11 or later")
     try:
@@ -318,6 +342,10 @@ def extract_tree(source: Path | bytes, dest: Path) -> None:
         raise UnsafeTreeError(f"tar filter refused a member: {exc}", "filter_refused") from exc
     except tarfile.TarError as exc:
         raise UnsafeTreeError(f"unreadable tree archive: {exc}", "unreadable_archive") from exc
+    except OSError as exc:
+        if exc.errno not in _NAME_REFUSED:
+            raise
+        raise UnsafeTreeError(f"this disk does not take a name: {exc}", "refused_by_disk") from exc
 
 
 def _over_budget() -> Exception:
@@ -382,6 +410,7 @@ class HostGit:
             "GIT_CONFIG_GLOBAL": os.devnull,
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_ATTR_SOURCE": _EMPTY_TREE,
+            "LC_ALL": "C",  # ``_add_final`` reads what git says
         }
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_PARAMETERS"):
             env.pop(key, None)
@@ -440,6 +469,19 @@ class HostGit:
             raise self._late(timeout, argv) from None
         if code != 0:
             raise CollectError(f"git {args[0]} failed with exit code {code}")
+
+
+def _add_final(git: HostGit) -> None:
+    """Add every file that the agent left. git takes no name that could stand for its own folder
+    on some disk (``.git:x``), and no link where ``.gitmodules`` may be. It says so itself, so no
+    list of its rules is kept here."""
+    try:
+        git.run("add", "-A", "-f")
+    except subprocess.CalledProcessError as exc:
+        if b"invalid path" not in exc.stderr:
+            raise
+        said = exc.stderr.decode("utf-8", "replace").strip()
+        raise UnsafeTreeError(f"git does not take a name: {said}", "refused_by_git") from None
 
 
 def _empty(folder: Path) -> None:
@@ -624,7 +666,7 @@ def write_diff(
         # Re-hash every file: a same-size edit with the same mtime (and, on Linux, a
         # reused inode) would look unchanged to the index's stat check.
         git.run("read-tree", "--empty")
-        git.run("add", "-A", "-f")
+        _add_final(git)
         _scan_changed(git, tree, Path(tmp), secrets, ids, deadline, untrusted)
         patch = Path(tmp) / "agent.diff"
         with open(patch, "xb") as out:
