@@ -393,8 +393,8 @@ def test_a_path_that_no_program_could_open_is_refused_before_it_is_taken_apart(
     monkeypatch.setattr(
         collect, "is_git_metadata_name", lambda part: looked.append(part) or real(part)
     )
-    deep = "./" + "d/" * 3000 + "f"
-    assert refusal(make_tar({deep: b"x"})) == "path_too_long"
+    for depth in (3000, collect._MAX_DEPTH + 1):  # Python cannot remove so many either
+        assert refusal(make_tar({"./" + "d/" * depth + "f": b"x"})) == "path_too_long"
     assert refusal(make_tar({"./a.txt": b"one\n"}, links={"./l": "t" * 5000})) == "path_too_long"
     assert len(looked) < 100
 
@@ -452,13 +452,9 @@ def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """The container's command runs on this folder instead, with the tar and find of this system."""
     folder = tmp_path / "workspace"
     folder.mkdir()
+    monkeypatch.setenv("COPYFILE_DISABLE", "1")  # or a Mac's tar adds files of its own
     inside = 'while [ "$1" != image ]; do shift; done; shift'
     docker_that_ends(tmp_path, monkeypatch, f"{inside}; cd '{folder}' && exec \"$@\"")
-    if sys.platform == "darwin":  # its tar adds files of its own, and never unquotes a name
-        monkeypatch.setenv("COPYFILE_DISABLE", "1")
-        every = 'for word; do shift; [ "$word" = --no-unquote ] || set -- "$@" "$word"; done'
-        (tmp_path / "bin" / "tar").write_text(f'#!/bin/sh\n{every}\nexec /usr/bin/tar "$@"\n')
-        (tmp_path / "bin" / "tar").chmod(0o755)
     return folder
 
 
@@ -467,7 +463,7 @@ def test_all_is_packed_but_git_and_what_the_recipe_leaves_out(
 ) -> None:
     left_out = [".git/HEAD", "sub/.git/HEAD", "a.pyc", "sub/b.pyc", "sub/__pycache__/c", "d/e/f"]
     kept = ["-T", "--exclude=x", "sub/new\nline", "sub/.gitignore", "sub/a.pyc.txt", "e/f", " "]
-    kept.append("back\\101slash")  # as tar writes a capital A, if it is to unquote names
+    kept.append("back\\101slash")  # as tar writes a capital A, if it reads names with escapes
     for name in left_out + kept:
         (workspace / name).parent.mkdir(parents=True, exist_ok=True)
         (workspace / name).write_text(name)

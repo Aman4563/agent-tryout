@@ -130,12 +130,13 @@ def test_what_the_agent_closed_is_collected_all_the_same(
     base = tar_workspace(box.volume, toy_image, [], tmp_path / "base.tar")
     close = "chmod 000 notes.txt shut/in.txt shut toy/calc.py"
     left = f"{FIX}; echo kept > notes.txt; mkdir shut; echo inside > shut/in.txt; {close}"
+    left += r"; echo odd > 'back\101slash'"  # as tar writes a capital A, if it reads escapes
     sh(box, f"{left}; ln -s toy one; ln one two", check=True)
     assert sh(box, "cat notes.txt").returncode != 0, "closed"
     assert sh(box, "tar -cf /tmp/x.tar .").returncode != 0, "its own user cannot pack it"
     final = tar_workspace(box.volume, toy_image, [], tmp_path / "final.tar")
     diff = diff_trees(base, final, secrets=[], ids=[])
-    for line in ("+kept", "+inside", "-    return a - b", "+    return a + b"):
+    for line in ("+kept", "+inside", "+odd", "-    return a - b", "+    return a + b"):
         assert line in diff, line
     assert "old mode" not in diff
 
@@ -211,6 +212,9 @@ for name in "abcd":
     with tarfile.open(packed) as tar:
         names = tar.getnames()
     assert all("./" + f"{name}/" * 1900 + "f" in names for name in "abcd") and took < 60
+    with pytest.raises(UnsafeTreeError) as told:
+        diff_trees(packed, packed, secrets=[], ids=[])
+    assert told.value.code == "path_too_long"
 
 
 def test_sockets_by_the_thousand_are_a_refused_tree(

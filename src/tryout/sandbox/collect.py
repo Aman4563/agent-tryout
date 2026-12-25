@@ -228,7 +228,7 @@ def stream_to_file(
 _PACK = r"""
 export LC_ALL=C
 { find . "$@" -print0 || printf '%s\0' '/find gave up'; } |
-    tar --null --no-unquote --no-recursion -cf - -T -
+    tar --null --no-recursion -cf - -T -
 """
 # How tar ends that gives up on what it finds, or crashes on it (a segmentation fault). docker's own
 # failures have other numbers, and a program that was killed has 128 and more for its signal.
@@ -299,6 +299,9 @@ def is_git_metadata_name(component: str) -> bool:
 
 # PATH_MAX of Linux, where the agent works: nobody can open a file by a longer name.
 _MAX_PATH = 4096
+# Folders in one another. The disk of a Mac takes no more, as a path has 1,024 bytes there. Others
+# do, but Python cannot remove a thousand of them, and that would look like a fault of ours.
+_MAX_DEPTH = 500
 
 
 def _is_utf8(name: str) -> bool:
@@ -327,7 +330,8 @@ def _check_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
         total += max(member.size, 0)
         if total > config.MAX_TREE_BYTES:
             raise UnsafeTreeError(f"tree exceeds {config.MAX_TREE_BYTES} bytes", "tree_too_large")
-        if max(len(member.name), len(member.linkname)) > _MAX_PATH:
+        long = max(len(member.name), len(member.linkname)) > _MAX_PATH
+        if long or member.name.count("/") > _MAX_DEPTH:
             raise UnsafeTreeError(f"a path is too long: {member.name[:100]!r}...", "path_too_long")
         if not _is_utf8(member.name):
             raise UnsafeTreeError(f"a name is not UTF-8: {member.name!r}", "name_not_utf8")
