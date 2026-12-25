@@ -31,10 +31,12 @@ attempts or runs that a job can have.
 - Started: ``manifest.json`` says what every run is made with. It is written before the first job is
   queued. *After a crash* in between, the next start compares it and adds the jobs that are missing.
 - Running: one process holds the runner's lock. A second one is refused. *After a crash* the lock is
-  free.
+  free. A start looks first whether the folder of every finished run is there. If one is missing, as
+  in the wrong worktree, it is refused, as the queue alone is no result.
 - Waiting: for the next day's allowance, for a model that answers nothing, for Docker or for the
   network. The first two are a pause in the queue, so *after a crash* the next start waits as well,
-  or goes on if the time has come. How long an outage has lasted, and so the length of the pause, is
+  or goes on if the time has come. No pause is longer than a day (``max_pause_hours``), whatever the
+  clock showed when it was stored. How long an outage has lasted, and so how long its pauses are, is
   counted from the folders of the runs. The others are looked at again before every run.
 - Failing: a step of the runner's own fails, and may pass. It is tried again for ten minutes, by a
   clock that sleeps with the computer. A claim of which nothing came is taken back, so that all the
