@@ -33,12 +33,6 @@ def test_help_lists_commands() -> None:
         assert name in result.output, name
 
 
-def test_unimplemented_command_exits_2() -> None:
-    result = runner.invoke(app, ["freeze"])
-    assert result.exit_code == 2
-    assert "not implemented yet" in result.output
-
-
 RECIPES = Path(__file__).resolve().parents[2]
 SHA_A, SHA_B = "a" * 40, "b" * 40
 

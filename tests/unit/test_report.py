@@ -836,18 +836,6 @@ def headline_table_row(root: Path, config_id: str, section: str) -> str:
     return next(line for line in text.splitlines() if line.startswith(f"| {config_id} |"))
 
 
-def test_the_project_readme_lists_the_commands_that_do_nothing_yet() -> None:
-    text = (Path(__file__).resolve().parents[2] / "README.md").read_text()
-    said = text.split("## What does not exist yet")[1].split("\n## ")[0]
-    stubs = [
-        name
-        for name in ("freeze", "run", "grade", "report", "status", "doctor")
-        if "not implemented yet" in CliRunner().invoke(app, [name]).output
-    ]
-    listed = re.split(r"The commands?\b", said)[1].split("listed")[0]
-    assert re.findall(r"`(\w+)`", listed) == stubs
-
-
 def test_tests_that_were_not_run_are_not_shown_as_none_failing(repo: Path) -> None:
     """A change too large to collect: nothing ran, which is not the same as nothing failed."""
     path = repo / MAIN / RUN_A / "grading.json"

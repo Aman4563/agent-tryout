@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from tryout import config, store
+from tryout import config, freeze, store
 from tryout.agents.base import ExitClass, RawArtifacts
 from tryout.campaign import clock, ending, machine, manifest, notes, words
 from tryout.campaign.grading import Trouble, grade_kept
@@ -116,7 +116,9 @@ def _runner(
             say(f"The change is written down, and all further runs are made with it: {changed}.")
         with closing(db.init_db(config.QUEUE_DIR / f"{campaign.id}.sqlite")) as conn:
             added = db.enqueue(conn, campaign, setup.lanes)
-            yield Runner(setup, made_with, keys, conn, journal, until, added)
+            runner = Runner(setup, made_with, keys, conn, journal, until, added)
+            runner.added -= runner._leave_out_dropped()
+            yield runner
 
 
 def _wait_for_docker(journal: Journal, too_late: Callable[[], bool]) -> bool:
@@ -232,6 +234,7 @@ class Runner:
 
     def work(self) -> End:
         while True:
+            self._leave_out_dropped()
             unfinished = [s for s in db.lane_status(self.conn) if s.done + s.dropped < s.total]
             lanes = [lane for lane in unfinished if lane.state != "halted"]
             if not lanes:
@@ -249,6 +252,13 @@ class Runner:
                 self._halt_all(words.DISK)
             else:
                 self._next(lane)
+
+    def _leave_out_dropped(self) -> int:
+        """A task that was dropped since the campaign began is not run any more."""
+        if count := db.leave_out(self.conn, freeze.dropped() & set(self.setup.campaign.task_ids)):
+            jobs = words.count(count, "job")
+            self.say(f"{jobs} of dropped tasks are not run: tasks/drops.jsonl says why.")
+        return count
 
     def _next(self, lane: LaneStatus) -> None:
         """Take the lane's next job, if there is room for it in the day."""

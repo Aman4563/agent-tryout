@@ -1,0 +1,30 @@
+# The first campaign: the frozen click tasks, three passes, the small budget.
+schema_version: 1
+id: click-1
+headline: true
+samples: 3
+frozen_hash: 62a81faed8a485f1f02843c53550d12a7ea81b3e5dde6e89a394a3da2f7ff9d5
+task_ids:
+  - click-3434
+  - click-3482
+  - click-3484
+  - click-3507
+  - click-3642
+  - click-3653
+  - click-3818
+model_pins:
+  opencode-small: "@cf/zai-org/glm-4.7-flash"
+configs:
+  - id: opencode-small
+    agent: opencode
+    model: "@cf/zai-org/glm-4.7-flash"
+    effort: null
+    max_budget_usd: null
+    max_turns: null
+    extra_args: []
+    endpoint: Cloudflare Workers AI
+    limits:
+      context: 32768
+      output: 8192
+      budget_input: 750000
+      budget_output: 24000
