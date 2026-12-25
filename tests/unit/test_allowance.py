@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import errno
+import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -113,13 +117,74 @@ def test_a_run_whose_use_is_not_known_keeps_its_booking(how: type[BaseException]
     assert left() == pytest.approx(10_000 - 4_998.6)
 
 
-@pytest.mark.parametrize("damage", ["", "{", "[]", '{"a": 1}', '{"a": {"cost": "x"}}'])
+@pytest.mark.parametrize(
+    "damage",
+    ["", "\0" * 99, "{", "[]", '{"a": 1}', '{"a": {"cost": "x"}}',
+     '{"a": {"cost": 1e999, "start": "2026-12-24"}}'],
+)  # fmt: skip
 def test_a_damaged_ledger_starts_no_run(cache: Path, damage: str) -> None:
     book("a", SMALL, NOON)
     (cache / "allowance.json").write_text(damage)
     with pytest.raises(allowance.LedgerError, match=r"allowance\.json"):
         book("b", SMALL, NOON)
     assert (cache / "allowance.json").read_text() == damage, "and it is left for a person to see"
+
+
+def test_a_damaged_ledger_says_when_it_can_go_on(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The day of the allowance ends at 00:00 UTC, whatever the clock on the wall says."""
+    monkeypatch.setenv("TZ", "Asia/Kolkata")
+    time.tzset()
+    try:
+        cache.mkdir()
+        (cache / "allowance.json").write_text("")
+        with pytest.raises(allowance.LedgerError) as told:
+            left(NOON)
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+    text = str(told.value)
+    assert "Move the file away" in text and "after 00:05 UTC, which is 05:35 here" in text
+
+
+def test_the_ledger_is_on_the_disk_before_it_takes_the_place_of_the_last_one(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without that, a loss of power can leave an empty file, and no run starts after it."""
+    done: list[str] = []
+
+    def noted(name: str) -> Any:
+        real = getattr(os, name)
+
+        def note(*args: Any) -> None:
+            done.append(name)
+            real(*args)
+
+        return note
+
+    for name in ("fsync", "replace"):
+        monkeypatch.setattr(os, name, noted(name))
+    book("a", SMALL, NOON)
+    assert done == ["fsync", "replace"]
+    left(NOON)
+    assert done == ["fsync", "replace"], "to look changes nothing"
+
+
+def test_a_ledger_that_cannot_be_written_stays_as_it_was(
+    cache: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book("a", SMALL, NOON)
+    before = (cache / "allowance.json").read_bytes()
+
+    def full(handle: int) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(OSError, match="No space left"):
+        book("b", SMALL, NOON)
+    assert (cache / "allowance.json").read_bytes() == before
+    assert {path.name for path in cache.iterdir()} == {"allowance.json", "allowance.lock"}
 
 
 def test_the_day_is_the_one_in_which_the_ledger_is_held(monkeypatch: pytest.MonkeyPatch) -> None:

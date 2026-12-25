@@ -10,14 +10,13 @@ from __future__ import annotations
 
 import fcntl
 import json
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, time, timedelta
 
 from pydantic import Field, TypeAdapter, ValidationError
 
-from tryout import config
+from tryout import config, store
 from tryout.schema import Strict, TokenLimits
 
 # https://developers.cloudflare.com/workers-ai/platform/pricing/, read 2026-12-24. The day ends
@@ -39,7 +38,7 @@ class LedgerError(RuntimeError):
 
 
 class _Booking(Strict):
-    cost: float = Field(ge=0)
+    cost: float = Field(ge=0, allow_inf_nan=False)
     start: date
     end: date | None = None  # None: it still runs, or its runner died
 
@@ -62,21 +61,26 @@ def next_reset(now: datetime) -> datetime:
 
 @contextmanager
 def _bookings() -> Iterator[dict[str, _Booking]]:
-    """The bookings, held alone. They are written back when the block ends without an error."""
+    """The bookings, held alone. What the block changes in them is on the disk when it ends without
+    an error, whatever happens to the computer after that."""
     path = config.CACHE / "allowance.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path.with_suffix(".lock"), "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        before = path.read_bytes() if path.exists() else b"{}"
         try:
-            found = _BOOKINGS.validate_json(path.read_bytes()) if path.exists() else {}
+            found = _BOOKINGS.validate_json(before)
         except ValidationError:
+            again = next_reset(datetime.now(UTC)) + timedelta(minutes=5)
             raise LedgerError(
-                f"{path} is damaged. If no run has used the allowance today, delete it."
+                f"{path} is damaged, so nobody knows what is left of the day's free allowance. "
+                "Move the file away. If a run has used the allowance today, start again only "
+                f"after 00:05 UTC, which is {again.astimezone():%H:%M} here."
             ) from None
         yield found
-        draft = path.with_suffix(".new")
-        draft.write_text(json.dumps(_BOOKINGS.dump_python(found, mode="json"), indent=1) + "\n")
-        os.replace(draft, path)
+        after = json.dumps(_BOOKINGS.dump_python(found, mode="json"), indent=1).encode() + b"\n"
+        if after != before:
+            store.write_bytes_atomic(path, after)
 
 
 def _day(now: datetime | None) -> date:
