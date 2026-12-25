@@ -18,7 +18,7 @@ from tests.unit import campaign_world as world
 from tests.unit.campaign_world import ALL, NO_CONNECTION, Scene, recorded, relay_says
 from tests.unit.test_campaign_loop import used
 from tryout import config, store
-from tryout.campaign import loop, machine, manifest, notes, stills
+from tryout.campaign import loop, machine, manifest, notes, run, stills
 from tryout.campaign.lock import alone
 from tryout.campaign.patience import GaveUp
 from tryout.campaign.setup import Refused
@@ -219,6 +219,7 @@ STEPS: dict[str, tuple[Any, str]] = {
     "close": (db, "finish"),
     "booking": (allowance, "book"),
     "ledger": (allowance, "left"),
+    "sandbox": (run, "run_once"),
 }
 ERRORS: dict[str, Exception] = {
     "slow": SLOW,
@@ -252,13 +253,23 @@ def fails(
 def test_an_error_that_passes_ends_nothing_and_costs_nothing(
     scene: Scene, monkeypatch: pytest.MonkeyPatch, step: str, error: str
 ) -> None:
-    began = scene.time.now()
-    over = began + 9 * MINUTE
-    fails(monkeypatch, step, ERRORS[error], lambda: scene.time.now() < over)
+    lasts = 5 if error == "full" else 9  # there is less than a try a minute then
+    over: list[datetime] = []
+    seen: list[str] = []
+
+    def fails_still() -> bool:
+        if not over:
+            over.append(scene.time.now() + lasts * MINUTE)
+            looks(scene, seen, minutes=lasts + 4)
+        return scene.time.now() < over[0]
+
+    fails(monkeypatch, step, ERRORS[error], fails_still)
     assert scene.run() == "finished"
     # No run was made for nothing, and none was lost, after all these tries.
     assert scene.names() == ALL and set(scene.jobs().values()) == {"done"}
     assert len(scene.notices) == 1
+    # The next agent is at work, so nothing stands still.
+    assert "Now: click-" in seen[0] and "stood still" not in seen[0]
 
 
 @pytest.mark.parametrize("step", STEPS)

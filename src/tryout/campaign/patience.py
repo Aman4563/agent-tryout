@@ -220,6 +220,15 @@ class Patience:
         clock.sleep(clock.STEP_S)
         self.stills.tick()
 
+    def agent_starts(self) -> None:
+        """Nothing stands still while an agent is at work, whatever was the matter before it. But
+        the ten minutes of what failed are over only with ``works``: it may be the run that fails,
+        each time that it is made."""
+        if self._failing is None:
+            self.works()
+        else:
+            self.stills.end()
+
     def works(self) -> None:
         """What was tried has worked. On a disk that was full that may be a small file, and the
         next run still has no room."""

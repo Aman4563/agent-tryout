@@ -371,9 +371,9 @@ class Runner:
 
     def _run(self, job: Job) -> None:
         """From a job that is taken to one that is settled."""
-        with_room = self.patience.with_room
+        with_room, starts = self.patience.with_room, self.patience.agent_starts
         try:
-            run = make(job, self.setup, self.keys, self.made_with, self.journal, with_room)
+            run = make(job, self.setup, self.keys, self.made_with, self.journal, with_room, starts)
         except allowance.NoRoom as full:  # somebody else was faster
             db.pause_lane(self.conn, job.lane, full.reset_at + MARGIN, words.ALLOWANCE)
             self._finish(job, "retry", words.ALLOWANCE, count_attempt=False)

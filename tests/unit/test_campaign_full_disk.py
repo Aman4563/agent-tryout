@@ -313,10 +313,12 @@ def test_a_quota_is_waited_out_too_though_the_disk_shows_a_lot_of_room(
     over = began + timedelta(hours=8)
     tries = step_fails(monkeypatch, module, name, error, lambda: scene.time.now() < over)
     looks(scene, seen, hours=7)
+    looks(scene, seen, hours=8, minutes=8)
     assert scene.run() == "finished"
     nothing_was_lost(scene)
     assert len(scene.notices) == 2 and FULL in scene.notices[0]
     assert f"stood still since {here(began)}: {FULL}" in seen[0]
+    assert "Now: click-1" in seen[1] and FULL not in seen[1], "an agent is at work again"
     assert 90 < len(tries) < 100 and scene.time.now() - over < timedelta(hours=1)
     assert scene.told("The disk is full. Make room")
 

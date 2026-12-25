@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -44,6 +44,10 @@ def held_a_key(run: RunRecord) -> bool:
     return (run.harness_reason or "").startswith(_SECRET_LEFT)
 
 
+def _nobody_asks() -> None:
+    pass
+
+
 def make(
     job: Job,
     setup: Setup,
@@ -51,10 +55,12 @@ def make(
     made_with: Manifest,
     journal: Journal,
     with_room: WithRoom = at_once,
+    starts: Callable[[], None] = _nobody_asks,
 ) -> RunRecord:
     """Run the agent once for ``job`` and keep what it left, with ``run.json``. Raises ``NoRoom``,
     before anything is started, if the run does not fit in the day's allowance. ``with_room`` waits
-    for as long as the disk is full."""
+    for as long as the disk is full. ``starts`` is called when nothing is left to do before the
+    agent."""
     run_id = str(job.run_id)
     folder = store.run_dir(job.campaign, run_id)
     if folder.exists():
@@ -87,6 +93,7 @@ def make(
             plan = _plan(run_id, task, agent, setup, keys, facts["image_digest"])
             with _booked(plan, with_room) as use:
                 journal.step("agent starts", of=job)
+                starts()
                 try:
                     run_once(plan, use)
                 finally:  # as it is now, and not after a wait for room
