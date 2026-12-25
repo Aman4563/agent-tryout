@@ -323,7 +323,8 @@ def test_a_quota_is_waited_out_too_though_the_disk_shows_a_lot_of_room(
 
 
 def dip(scene: Scene, left: Left) -> Left:
-    """Another program takes the disk for some minutes while the agent is at work."""
+    """Another program takes the disk for some minutes of the run. If the agent was at work then,
+    ``meta.json`` says so."""
 
     def then(plan: Plan, use: allowance.Use, staging: Path) -> None:
         scene.disk = 0.2
@@ -348,6 +349,7 @@ LOST: dict[str, Left] = {
     "it never had a model": relay_says(NO_CONNECTION, exit=1),
     "it could not begin": relay_says(exit=1),
     "its commands failed": relay_says(ANSWERED, exit=1),
+    "it gave up without a word": recorded("fix", disk_full=True),
     "its time was up": recorded("out-of-time"),
     "its model was gone": relay_says(ANSWERED, ERROR, exit=1),
     "it could not be made": not_made,
@@ -400,7 +402,8 @@ def test_a_sleep_while_it_waits_for_room_is_none_of_the_run(scene: Scene, disk: 
     assert record(FIRST).ended_at == ended[0]
 
 
-def test_what_the_agent_came_to_by_itself_counts_on_a_full_disk_too(scene: Scene) -> None:
+def test_an_agent_that_had_ended_before_the_disk_was_full_has_its_result(scene: Scene) -> None:
+    """And so has one that went over a limit, which is its own doing at any time."""
     over = "workspace_over_cap: the workspace held more than 2 GiB"
     scene.leaves = {
         FIRST: dip(scene, recorded("fix")),

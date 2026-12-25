@@ -10,6 +10,7 @@ import shutil
 import threading
 import time
 from collections.abc import Callable
+from itertools import count
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -203,6 +204,28 @@ def test_it_says_whether_there_was_no_room_for_it(stage: Stage, code: int, full:
     """Nobody can see on the disk that a quota is used up."""
     result = stage.play("head -c 1100000 /dev/zero", "echo 5 5 5 5", Full(code))
     assert (result.unwritten, result.disk_full) == (True, full)
+
+
+@pytest.mark.parametrize(
+    ("free", "full"), [(0, True), (999_999_999, True), (1_000_000_000, False), (None, False)]
+)
+def test_it_says_whether_the_disk_was_full_while_the_agent_worked(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch, free: int | None, full: bool
+) -> None:
+    """Its commands may have failed for that, though it ended as if all was well. For a moment is
+    enough, and a disk that can't be looked at says nothing."""
+    real, looks = shutil.disk_usage(stage.folder), count(1)
+
+    def usage(path: object) -> Any:
+        now = free if next(looks) == 3 else 100 * GIB
+        if now is None:
+            raise OSError(errno.EIO, "no answer")
+        return real._replace(free=now)
+
+    monkeypatch.setattr(disk.shutil, "disk_usage", usage)
+    result = stage.play("sleep 1", "echo 5 5 5 5")
+    assert next(looks) > 5
+    assert (result.exit_code, result.unwritten, result.disk_full) == (0, False, full)
 
 
 def test_the_last_output_of_an_agent_counts_too(stage: Stage) -> None:

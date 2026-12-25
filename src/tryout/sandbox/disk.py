@@ -47,10 +47,11 @@ done
 
 
 class Watch:
-    """Looks at one workspace from ``start`` to ``stop``. ``over`` is set once it is over a cap."""
+    """Looks at one workspace from ``start`` to ``stop``. ``over`` is set once it is over a cap, and
+    ``full`` once the computer's own disk is, whoever has filled it."""
 
     def __init__(self, volume: str, image: str, label: list[str]) -> None:
-        self.over = threading.Event()
+        self.over, self.full = threading.Event(), threading.Event()
         self.held: tuple[int, int] | None = None  # bytes and entries, when last counted
         self._argv = [
             "docker", "run", "--rm", "-i", "--log-driver", "none", *label, *docker.READS_ALL,
@@ -74,19 +75,30 @@ class Watch:
         self._thread.join(timeout=2 * _ANSWER_S + 2 * _END_S)
 
     def _work(self) -> None:
-        free, next_look = _free(), 0.0
+        free, next_look = self._free(), 0.0
         try:
             while not self._ending.wait(_GLANCE_S):
-                now_free = _free()
+                now_free = self._free()
                 filled = free - now_free > config.MAX_WORKSPACE_BYTES
                 if filled or time.monotonic() >= next_look:
                     self._look()
                     free, next_look = now_free, time.monotonic() + config.DISK_LOOK_S
-            if self._count_at_the_end or free - _free() > config.MAX_WORKSPACE_BYTES:
+            if self._count_at_the_end or free - self._free() > config.MAX_WORKSPACE_BYTES:
                 self._may = (0, 0)
                 self._look()
         finally:
             self._close()
+
+    def _free(self) -> int:
+        """The free space of the computer's own disk. Docker Desktop keeps its disk there, as a file
+        that grows with what is in it."""
+        try:
+            free = shutil.disk_usage(config.CACHE).free
+        except OSError:
+            return 0
+        if free < config.FULL_DISK_BYTES:
+            self.full.set()
+        return free
 
     def _look(self) -> None:
         said = self._ask()
@@ -144,12 +156,3 @@ class Watch:
             box.kill()
             box.wait()
         box.stdout.close()
-
-
-def _free() -> int:
-    """The free space of the computer's own disk. Docker Desktop keeps its disk there, as a file
-    that grows with what is in it."""
-    try:
-        return shutil.disk_usage(config.CACHE).free
-    except OSError:
-        return 0

@@ -252,15 +252,20 @@ def test_a_connection_that_should_not_have_been_possible_voids_the_run(tmp_path:
 SPOILED = Ending("harness_error", fault=ending.NO_ROOM)
 
 
+@pytest.mark.parametrize("at_work", [True, False], ids=["while it worked", "at some time"])
 @pytest.mark.parametrize("name", SCENARIOS)
-def test_on_a_full_disk_an_agent_is_taken_at_its_word_only_if_it_ended_by_itself(name: str) -> None:
-    """Its commands may have failed for that. What it made too much of is its own doing, and what
-    the service refused has its own remedy."""
-    calm, found = read(FIXTURES / name), read(FIXTURES / name, lost=ending.NO_ROOM)
-    if calm.exit in ("ok", "over_limit", "rate_limited", "auth_failed"):
-        assert found == calm
-    else:
-        assert found == SPOILED
+def test_what_an_agent_came_to_counts_only_if_the_disk_was_not_full_while_it_worked(
+    tmp_path: Path, name: str, at_work: bool
+) -> None:
+    """Its commands may have failed for that, and it may have given up without a word of it. But
+    what it made too much of is its own doing, and what the service refused has its own remedy."""
+    calm = read(FIXTURES / name)
+    folder = meta(copied(name, tmp_path), disk_full=at_work)
+    keeps = {"over_limit", "rate_limited", "auth_failed"} | (set() if at_work else {"ok"})
+    expected = calm if calm.exit in keeps else SPOILED
+    assert read(folder, lost=ending.NO_ROOM) == expected
+    if at_work:  # as with a quota, of which the disk shows nothing
+        assert read(folder) == expected
 
 
 @pytest.mark.parametrize(
@@ -271,8 +276,6 @@ def test_on_a_full_disk_an_agent_is_taken_at_its_word_only_if_it_ended_by_itself
 def test_what_goes_wrong_on_a_full_disk_is_nobodys_fault(tmp_path: Path, reason: str) -> None:
     folder = meta(copied("fix", tmp_path), void_reason=reason)
     assert read(folder, lost=ending.NO_ROOM) == SPOILED != read(folder)
-    # As with a quota, of which the disk itself shows nothing.
-    assert read(meta(folder, disk_full=True)) == SPOILED
 
 
 def test_a_full_disk_excuses_nothing_that_a_person_has_to_see(tmp_path: Path) -> None:

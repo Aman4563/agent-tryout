@@ -7,9 +7,9 @@ only whether the agent ended well, and without a relay which model it names. In 
    says nothing about the agent and is made again.
    So is a run that a sleep of the computer spoiled: its reason begins with ``asleep``. The agent's
    time stands still in a sleep, so a run that got through one counts, also if its time was up.
-   And so is one that a full disk spoiled, ``disk_full``. Commands may fail then that would not
-   have, so there only an agent that ended by itself is taken at its word, and one that went over
-   a limit on what it leaves.
+   And so is one that a full disk spoiled, ``disk_full``. If it was full while the agent worked,
+   commands may have failed for that, and nothing counts but that it went over a limit on what it
+   leaves. If it was full only afterwards, an agent that ended by itself has its result.
 2. The provider refused to go on: ``rate_limited`` or ``auth_failed``. The same.
 3. The model answered nothing. No agent was at work then, however the run ended, so it is never a
    result and is made again as often as it takes. It is a ``harness_error`` too, whose reason
@@ -210,7 +210,8 @@ def read(
     ``retried``: the sample was given back before, which is done once. ``lost``: what may have
     spoiled it, as ``lost_to`` said when it ended."""
     meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
-    if meta.get("disk_full"):  # the disk itself may show nothing of that, as with a quota
+    at_work = bool(meta.get("disk_full"))  # the agent was, on a full disk
+    if at_work:
         lost = NO_ROOM
     full = lost == NO_ROOM
     reasons = void_reasons(meta["void_reason"])
@@ -241,7 +242,8 @@ def read(
     # there may be nothing to grade.
     if any(_what(reason) == "limit" for reason in reasons):
         return Ending("over_limit")
-    if full and (meta["timed_out"] or meta["oom"] or seen is None or seen.kind != "ok"):
+    by_itself = seen is not None and seen.kind == "ok" and not (meta["timed_out"] or meta["oom"])
+    if full and (at_work or not by_itself):
         return Ending("harness_error", fault=NO_ROOM)
     waited = meta["timed_out"] and log is not None and _down_at_the_end(log)
     if meta["timed_out"] and not waited:

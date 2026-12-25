@@ -40,7 +40,7 @@ allowance is used up.
 - **Docker or the network is gone:** the runner waits, however long it takes, and goes on by itself.
 - **The disk is full** (less than 1 GB is free): it waits in the same way, until 20 GB are free. Make
   room before you stop it or restart the computer: a run that has just ended may be in its memory
-  alone, and would be made again.
+  alone, and would be made again. So is one whose agent was at work while the disk was full.
 - **Less than 20 GB are free, and the disk was not full:** no run begins. If that lasts for ten
   minutes, the campaign stops and waits for you. Make room, and add `--resume`.
 - **Anything else that fails** is tried again for ten minutes. Then the runner ends and says why.

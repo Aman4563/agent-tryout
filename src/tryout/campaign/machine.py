@@ -21,7 +21,7 @@ from tryout.sandbox import docker, relay
 
 _ANSWER_S = 20.0
 _LOOK_S = 1.0
-FULL_GB = 1.0  # with less, whatever fails is taken to fail for want of room
+FULL_GB = config.FULL_DISK_BYTES / 1e9
 
 
 def docker_answers() -> bool:

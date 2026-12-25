@@ -136,7 +136,9 @@ class ExecResult:
     # What went over its cap, so that the agent was killed: an output, or all it had on the disk.
     capped: Literal["stdout", "stderr", "workspace"] | None = None
     unwritten: bool = False  # its output could not be saved here, so it was killed
-    disk_full: bool = False  # and that was for want of room
+    # This computer's disk was, at some time while the agent worked: its commands may have failed
+    # for that, however it ended.
+    disk_full: bool = False
 
 
 @dataclass(frozen=True)
@@ -450,7 +452,7 @@ class AgentSandbox:
             wall_s=wall_s,
             capped=cap,
             unwritten=lost,
-            disk_full=lost and no_room.is_set(),
+            disk_full=no_room.is_set() or watch.full.is_set(),
         )
 
     @staticmethod
