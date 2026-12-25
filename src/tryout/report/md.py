@@ -824,6 +824,8 @@ def _run_page(source: Source, data: ReportData, item: Item, command: str) -> str
             ["why a person should look", "; ".join(code(r) for r in grading.review) or "-"],
             *facts,
         ]
+        if run.harness_reason is not None:  # the run counts, but its change could not be tested
+            facts.insert(2, ["ended so, because", esc(run.harness_reason)])
         if grading.refused_because is not None:
             facts.append(["turned down because", code(grading.refused_because)])
         aside = grading.set_aside_failed

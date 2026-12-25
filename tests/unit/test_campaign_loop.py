@@ -97,6 +97,19 @@ def test_what_an_agent_ran_into_is_its_result(scene: Scene) -> None:
     assert [record(name).exit for name in ALL[:3]] == ["timeout", "out_of_budget", "ok"]
 
 
+def test_an_agent_that_leaves_what_looks_like_a_secret_twice_gets_no_third_run(
+    scene: Scene,
+) -> None:
+    reason = "secret_in_diff: changed files hold a secret (gitleaks:github-pat x1)"
+    scene.leaves = dict.fromkeys([FIRST, AGAIN], recorded("fix", void_reason=reason))
+    not_solved = {"verdict": "not_solved", "failure_mode": "over_limit", "p2p_failed": None}
+    scene.grades = {AGAIN: lambda run: world.solved(run).model_copy(update=not_solved)}
+    assert scene.run() == "finished"
+    assert scene.names() == [FIRST, AGAIN, *ALL[1:]]
+    assert scene.graded == [AGAIN, *ALL[1:]] and scene.jobs()[AGAIN] == "done"
+    scene.told("hold a secret", "this run counts")
+
+
 # --- The day's allowance ---
 
 

@@ -17,7 +17,7 @@ from typing import Any
 
 from tryout import config, store
 from tryout.agents.base import RawArtifacts, prompt_text
-from tryout.campaign import clock, ending
+from tryout.campaign import clock, ending, words
 from tryout.campaign.journal import Journal
 from tryout.campaign.setup import Agent, Keys, Refused, Setup, Task
 from tryout.queue.db import Job
@@ -26,9 +26,10 @@ from tryout.sandbox.container import RelaySetup
 from tryout.sandbox.workspace import populate
 from tryout.schema import Manifest, RunRecord, Usage, log_cut
 from tryout.secrets.redact import Redactor, scrub_tree
-from tryout.spike import Plan, SpikeError, run_once
+from tryout.spike import DIFF, Plan, SpikeError, run_once
 
 _SECRET_LEFT = "secret_left: "  # noqa: S105 (a reason, not a secret)
+_SECRET_TEXT = "secret_text: "  # noqa: S105 (the same)
 _NEW = "new"  # where our own files wait to be looked through
 
 
@@ -204,12 +205,17 @@ def _read(staging: Path, new: Path, job: Job, agent: Agent, setup: Setup) -> dic
         staging, agent.adapter, agent.cfg, events,
         pin=setup.campaign.model_pins.get(job.config_id), retried=_given_back(job),
     )  # fmt: skip
+    if ended.fault is not None and ending.is_secret_text(ended.fault):
+        ended = _with_secret_text(job, staging, ended.fault)
+    reason = ended.fault
+    if ended.exit == "over_limit" and reason is None:
+        reason = ending.limit_reason(meta["void_reason"])
     return {
         "model_id_reported": usage.model_ids[0] if usage.model_ids else None,
         "wall_s": meta["wall_s"],
         "exit": ended.exit,
         "exit_code": meta["exit"],
-        "harness_reason": ended.fault,
+        "harness_reason": reason,
         "timed_out": meta["timed_out"],
         "log_cut": log_cut(events),
         "given_back": ended.given_back,
@@ -217,13 +223,28 @@ def _read(staging: Path, new: Path, job: Job, agent: Agent, setup: Setup) -> dic
     }
 
 
+def _earlier(job: Job) -> list[RunRecord]:
+    """The kept runs of the same task, agent and pass."""
+    this = (job.task_id, job.config_id, job.sample)
+    runs = store.list_runs(job.campaign)
+    return [run for run in runs if (run.task_id, run.config_id, run.sample) == this]
+
+
 def _given_back(job: Job) -> bool:
     """Whether this task, agent and pass had its one free run for the provider's faults."""
-    this = (job.task_id, job.config_id, job.sample)
-    return any(
-        run.given_back is not None and (run.task_id, run.config_id, run.sample) == this
-        for run in store.list_runs(job.campaign)
-    )
+    return any(run.given_back is not None for run in _earlier(job))
+
+
+def _with_secret_text(job: Job, staging: Path, fault: str) -> ending.Ending:
+    """The end of a run in which something looks like a secret, so that not all of it can be kept.
+    The agent may have meant nothing by it, and the job gets one more run. The second time it
+    counts, or an agent could throw every bad run away: not solved, and without its change."""
+    why = words.plain(fault)
+    if not any((run.harness_reason or "").startswith(_SECRET_TEXT) for run in _earlier(job)):
+        return ending.Ending("harness_error", fault=_SECRET_TEXT + why)
+    (staging / DIFF).unlink(missing_ok=True)
+    counts = f"the second time in this job, so this run counts: {why}"
+    return ending.Ending("over_limit", fault=_SECRET_TEXT + counts)
 
 
 def _clear(folder: Path, known: list[bytes]) -> bool:

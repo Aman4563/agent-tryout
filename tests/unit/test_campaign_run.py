@@ -288,6 +288,51 @@ def test_a_sample_is_given_back_once(setup: Setup, leaves: Callable[[Left], list
     assert other.given_back is not None
 
 
+IN_DIFF = "changed files hold a secret (gitleaks:github-pat x1)"
+IN_PATCH = "agent.diff held a known secret form, redacted (it may no longer apply)"
+
+
+@pytest.mark.parametrize(
+    ("reason", "why"), [(f"secret_in_diff: {IN_DIFF}", IN_DIFF), (IN_PATCH, IN_PATCH)]
+)
+def test_what_looks_like_a_secret_gives_a_job_one_more_run_and_no_second_one(
+    setup: Setup, leaves: Callable[[Left], list[Plan]], reason: str, why: str
+) -> None:
+    """An agent can write such a text whenever it isn't done."""
+    leaves(recorded("fix", void_reason=reason))
+    _, first = made(setup, job(runs=1))
+    assert (first.exit, first.harness_reason) == ("harness_error", f"secret_text: {why}")
+    # What looks like a secret is not kept, so there is no change to test.
+    folder, second = made(setup, job(runs=2))
+    assert second.exit == "over_limit" and not (folder / "agent.diff").exists()
+    assert second.harness_reason == (
+        f"secret_text: the second time in this job, so this run counts: {why}"
+    )
+    assert (folder / "trajectory.jsonl").is_file(), "how it worked is still told"
+    # Another job has had none.
+    _, other = made(setup, job(task_id="click-2"))
+    assert other.exit == "harness_error"
+
+
+def test_a_fault_of_ours_uses_up_no_run_of_the_agents(
+    setup: Setup, leaves: Callable[[Left], list[Plan]]
+) -> None:
+    ours = "proxy_not_stopped: x"
+    for number, (reason, why) in enumerate(
+        [(ours, ours), (f"secret_in_diff: {IN_DIFF}", f"secret_text: {IN_DIFF}")], 1
+    ):
+        leaves(recorded("fix", void_reason=reason))
+        _, record = made(setup, job(runs=number))
+        assert (record.exit, record.harness_reason) == ("harness_error", why)
+
+
+def test_a_run_over_a_limit_says_which(setup: Setup, leaves: Callable[[Left], list[Plan]]) -> None:
+    refused = "tree_refused: a collected tree was refused (name_not_utf8)"
+    leaves(recorded("fix", void_reason=refused))
+    _, record = made(setup, job())
+    assert (record.exit, record.harness_reason) == ("over_limit", refused)
+
+
 def test_a_run_lasts_as_long_as_its_folder_says(
     setup: Setup, leaves: Callable[[Left], list[Plan]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

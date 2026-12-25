@@ -3,7 +3,9 @@ every reason that can make a run void."""
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+import io
 import json
 import re
 from pathlib import Path
@@ -18,7 +20,7 @@ from tryout.agents.fake import FakeAdapter
 from tryout.agents.opencode import LIMITS, MODEL, OpenCodeAdapter
 from tryout.campaign import ending
 from tryout.campaign.ending import Ending
-from tryout.sandbox import collect
+from tryout.sandbox import collect, egress
 from tryout.schema import AgentConfig
 from tryout.secrets import redact
 
@@ -244,6 +246,11 @@ GONE = "the evidence is deleted, only meta.json is kept"
          "(pattern:bearer x1); session (gitleaks:generic x2)", "ok"),
         ("account_id_name_shortened: 1 name or link target too long once redacted was replaced by "
          "the bare placeholder", "ok"),
+        # An agent picks the names of the hosts that it asks for, and those are in this log.
+        ("redaction_touched_proxy_log: redaction changed the proxy log (the scrub)", "ok"),
+        ("redaction_touched_proxy_log: redaction changed the proxy log (the scrub); token-shaped "
+         "text left after redaction was redacted in place: proxy.jsonl (gitleaks:github-pat x1)",
+         "ok"),
         # A fault of ours is behind the limit: without it there may have been none.
         ("agent stdout went over its cap, agent killed; proxy_not_stopped: x", "harness_error"),
         (f"interrupted: collecting the run was interrupted before it finished; {GONE}",
@@ -260,6 +267,66 @@ def test_what_a_void_reason_makes_of_a_run(tmp_path: Path, reason: str, exit: st
     assert (found.fault is not None) == (exit == "harness_error")
     if found.fault is not None:
         assert found.fault in reason
+
+
+def test_a_host_that_looks_like_a_token_changes_nothing(tmp_path: Path) -> None:
+    """The proxy writes down who was asked for, and the line is redacted. It can still be judged:
+    the connection was refused, and a page behind it was looked for."""
+    host = "gh" + "p_" + "a1b2c3d4e5f6" * 3 + ".example.com"
+    log = io.StringIO()
+
+    async def ask() -> None:
+        proxy = await egress.start_connect_server(
+            "127.0.0.1", 0, frozenset(), frozenset({443}), "enforce", log
+        )
+        async with proxy:
+            port = proxy.sockets[0].getsockname()[1]
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            writer.write(f"CONNECT {host}:443 HTTP/1.1\r\n\r\n".encode())
+            await writer.drain()
+            await reader.read()
+            writer.close()
+
+    asyncio.run(asyncio.wait_for(ask(), 10))
+    assert host in log.getvalue()
+    folder = copied("fix", tmp_path)
+    (folder / "proxy.jsonl").write_text(log.getvalue())
+    reasons = spike._redact_and_scan(folder, [b"made-up-known-value-0123456789"])
+    assert host not in (folder / "proxy.jsonl").read_text()
+    assert reasons[0].startswith("redaction_touched_proxy_log: ")
+    assert read(meta(folder, void_reason="; ".join(reasons))) == Ending("ok")
+    [entry] = ending.proxy_log(folder) or []
+    assert (entry.decision, entry.port, entry.host_len) == ("deny", 443, len(host))
+
+
+SECRET_TEXT = {
+    "secret_in_diff", "account_id_in_diff", "agent.diff held a known secret form",
+    "proxy_log_holds_secret", "secret_rename_failed", "account_id_rename_failed",
+    "readback_secret_survived_redaction", "account_id_survived_redaction", "scrub_incomplete",
+    "readback_unreadable", "readback_missing", "readback_secret_capped",
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("code", sorted(ending.WHAT))
+def test_what_an_agent_can_write_to_void_its_run_is_known(tmp_path: Path, code: str) -> None:
+    """Such a run is void like after a fault of ours, but not as often as the agent likes."""
+    reason = f"{code}: x" if re.fullmatch("[a-z_]+", code) else f"{code} x"
+    found = read(meta(copied("fix", tmp_path), void_reason=reason))
+    assert ending.is_secret_text(found.fault) == (code in SECRET_TEXT)
+    if code in SECRET_TEXT:
+        assert found == Ending("harness_error", fault=reason)
+
+
+def test_a_fault_of_ours_is_no_secret_text() -> None:
+    for fault in (None, "quite new", "quite_new: x", "not_run: x", "relay_failed: x"):
+        assert not ending.is_secret_text(fault)
+
+
+def test_which_limit_a_run_went_over_is_told_first(tmp_path: Path) -> None:
+    refused = "tree_refused: a collected tree was refused (name_not_utf8)"
+    skipped = "token-shaped text left after redaction was redacted in place: other (x x1)"
+    assert ending.limit_reason(f"{skipped}; {refused}; diff_too_large: x") == refused
+    assert ending.limit_reason(skipped) is ending.limit_reason(None) is None
 
 
 def test_a_run_of_which_only_its_facts_are_kept_can_still_have_ended_on_a_limit(

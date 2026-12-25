@@ -13,7 +13,7 @@ from tests.docker.conftest import SandboxFactory
 from tests.unit.gitutil import diff_trees
 from tests.unit.tokens import FAKE_OAUTH
 from tryout.sandbox import docker, toy
-from tryout.sandbox.collect import home_tar, tar_workspace
+from tryout.sandbox.collect import UnsafeTreeError, home_tar, tar_workspace
 from tryout.sandbox.egress import read_proxy_log
 
 pytestmark = pytest.mark.docker
@@ -30,6 +30,7 @@ def test_container_hardening(make_sandbox: SandboxFactory) -> None:
     host = info["HostConfig"]
     assert host["ReadonlyRootfs"] is True
     assert host["CapDrop"] == ["ALL"]
+    assert not host["CapAdd"], "to read every file is the packing container's right alone"
     assert "no-new-privileges" in host["SecurityOpt"]
     assert host["PidsLimit"] == 512
     assert host["Memory"] == 2684354560
@@ -117,6 +118,56 @@ def test_diff_survives_agent_commit_and_git_delete(
     if case == "gitignore":
         assert "toy/new.py" in diff and "+X = 1" in diff
     assert ".git/" not in diff
+
+
+def test_what_the_agent_closed_is_collected_all_the_same(
+    make_sandbox: SandboxFactory, toy_image: str, tmp_path: Path
+) -> None:
+    """It owns its files, so it can take the right to read them from itself. A link to a link
+    is here too, as git and tar each have their own idea of one."""
+    box = make_sandbox()
+    base = tar_workspace(box.volume, toy_image, [], tmp_path / "base.tar")
+    close = "chmod 000 notes.txt shut/in.txt shut toy/calc.py"
+    left = f"{FIX}; echo kept > notes.txt; mkdir shut; echo inside > shut/in.txt; {close}"
+    sh(box, f"{left}; ln -s toy one; ln one two", check=True)
+    assert sh(box, "cat notes.txt").returncode != 0, "closed"
+    assert sh(box, "tar -cf /tmp/x.tar .").returncode != 0, "its own user cannot pack it"
+    final = tar_workspace(box.volume, toy_image, [], tmp_path / "final.tar")
+    diff = diff_trees(base, final, secrets=[], ids=[])
+    for line in ("+kept", "+inside", "-    return a - b", "+    return a + b"):
+        assert line in diff, line
+    assert "old mode" not in diff
+
+
+# Each in a workspace of its own, as the first one that is found is told.
+REFUSED = {
+    "a name that is not UTF-8": (r"""touch "$(printf 'f\377.txt')" """, {"name_not_utf8"}),
+    "a folder that is not UTF-8": (r"""mkdir "$(printf 'd\377')" """, {"name_not_utf8"}),
+    "a link named .gitmodules": ("ln -s toy .gitmodules", {"refused_by_git"}),
+    "a name like that of git's folder": ("touch .git:x", {"refused_by_git"}),
+    # Here tar may give up first.
+    "folders in folders": (
+        'python3 -c \'import os\nfor _ in range(20000): os.mkdir("d"); os.chdir("d")\'',
+        {"path_too_long", "not_packed"},
+    ),
+}
+
+
+@pytest.mark.parametrize("what", sorted(REFUSED))
+def test_what_cannot_be_taken_is_a_refused_tree_and_no_fault_of_ours(
+    make_sandbox: SandboxFactory, toy_image: str, tmp_path: Path, what: str
+) -> None:
+    script, codes = REFUSED[what]
+    box = make_sandbox()
+    base = tar_workspace(box.volume, toy_image, [], tmp_path / "base.tar")
+    sh(box, script, check=True)
+    with pytest.raises(UnsafeTreeError) as told:
+        final = tar_workspace(box.volume, toy_image, [], tmp_path / "final.tar")
+        diff_trees(base, final, secrets=[], ids=[])
+    assert told.value.code in codes
+    # It can be removed too: what stays in Docker would stop everything that comes after.
+    box.stop()
+    assert docker.rm_by_label(box.run_id) == []
 
 
 def test_timeout_sends_term_then_kill(make_sandbox: SandboxFactory, tmp_path: Path) -> None:

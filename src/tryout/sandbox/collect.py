@@ -59,7 +59,12 @@ _POLL_S = 0.01
 
 
 class CollectError(RuntimeError):
-    """Reading a tree out of a container failed, timed out or went over its cap."""
+    """Reading a tree out of a container failed, timed out or went over its cap. ``exit_code`` is
+    set if the command ended by itself."""
+
+    def __init__(self, message: str, exit_code: int | None = None) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
 
 
 class OutputCapped(CollectError):
@@ -193,8 +198,13 @@ def stream_to_file(
         message = f"collecting {argv[0]} output {reason}"
         if over_cap.is_set() and not timed_out:
             raise OutputCapped(message, "stdout", max_bytes)
-        raise CollectError(message)
+        raise CollectError(message, None if timed_out or err_over_cap else proc.returncode)
     return dest
+
+
+# How tar ends that gives up on what it finds, or crashes on it (a segmentation fault). docker's own
+# failures have other numbers, and a program that was killed has 128 and more for its signal.
+_TAR_GAVE_UP = (1, 2, 139)
 
 
 def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) -> Path:
@@ -202,7 +212,8 @@ def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) 
     container into ``dest``, capped at ``config.MAX_TAR_BYTES``.
 
     The collector is a root that may read every file, no more: an agent can close a file to its
-    own user (``chmod 000``), and must not keep its work from being collected with that."""
+    own user (``chmod 000``), and must not keep its work from being collected with that. Should
+    tar give up on a workspace all the same, UnsafeTreeError: the reason lies in there."""
     name = f"collect-{secrets.token_hex(6)}"
     excludes = ["--exclude=.git", *(f"--exclude={glob}" for glob in ignore_globs)]
     argv = [
@@ -239,10 +250,12 @@ def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) 
         return stream_to_file(
             argv, dest, max_bytes=config.MAX_TAR_BYTES, timeout_s=config.COLLECT_TIMEOUT_S
         )
-    except CollectError:
+    except CollectError as exc:
         # A cleanup that stalls must not replace the CollectError the caller handles.
         with contextlib.suppress(subprocess.TimeoutExpired):
             docker.run(["rm", "-f", name], check=False)
+        if exc.exit_code in _TAR_GAVE_UP:
+            raise UnsafeTreeError(f"tar gave up on the workspace: {exc}", "not_packed") from exc
         raise
 
 
@@ -256,6 +269,10 @@ def is_git_metadata_name(component: str) -> bool:
         if folded == ".git" or folded == "git~1":
             return True
     return False
+
+
+# PATH_MAX of Linux, where the agent works: nobody can open a file by a longer name.
+_MAX_PATH = 4096
 
 
 def _is_utf8(name: str) -> bool:
@@ -284,6 +301,8 @@ def _check_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
         total += max(member.size, 0)
         if total > config.MAX_TREE_BYTES:
             raise UnsafeTreeError(f"tree exceeds {config.MAX_TREE_BYTES} bytes", "tree_too_large")
+        if max(len(member.name), len(member.linkname)) > _MAX_PATH:
+            raise UnsafeTreeError(f"a path is too long: {member.name[:100]!r}...", "path_too_long")
         if not _is_utf8(member.name):
             raise UnsafeTreeError(f"a name is not UTF-8: {member.name!r}", "name_not_utf8")
         path = PurePosixPath(member.name)
@@ -395,6 +414,11 @@ class HostGit:
             "core.untrackedCache=false",
             "-c",
             "core.autocrlf=false",
+            # Which names git takes is the same on every computer: the strictest rule.
+            "-c",
+            "core.protectHFS=true",
+            "-c",
+            "core.protectNTFS=true",
             "-c",
             "protocol.allow=never",
             "-c",

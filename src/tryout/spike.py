@@ -417,6 +417,10 @@ def _session_reason(code: str) -> str:
     )
 
 
+def _refused_reason(exc: collect.UnsafeTreeError) -> str:
+    return f"tree_refused: a collected tree was refused ({exc.code})"
+
+
 class _MetaOnly(Exception):
     """Redaction cannot be shown complete: keep meta.json only, with this fixed reason."""
 
@@ -513,7 +517,7 @@ def _record_diff(
             f"({_tally(exc.id_kinds)})"
         ]
     except collect.UnsafeTreeError as exc:
-        return [f"tree_refused: a collected tree was refused ({exc.code})"]
+        return [_refused_reason(exc)]
     except Exception as exc:
         # Any other failure (gitleaks, git) voids the run too: no diff, the redacted evidence
         # is kept.
@@ -683,10 +687,11 @@ def _redact_and_scan(
     link targets; none of that voids a run. Other hits (gitleaks rules, token patterns) are
     redacted in place by the scrub and reported as a void reason, so the evidence is kept.
 
-    Any pass that changes proxy.jsonl (the main redaction or the scrub) voids the run
+    Any pass that changes proxy.jsonl (the main redaction or the scrub) is told
     (``redaction_touched_proxy_log``): the proxy writes it on the host, and no credential or
-    identifier belongs in it, so a change means planted values. A name or link target too
-    long once redacted becomes the bare placeholder (a void reason).
+    identifier belongs in it, so a change means planted values. The agent picks the hosts that
+    it asks for, so a campaign makes nothing of that alone (``campaign/ending.py``). A name or
+    link target too long once redacted becomes the bare placeholder (told too).
 
     Raises _MetaOnly (the caller keeps meta.json only) when anything but a known secret form
     is left after the scrub or an entry cannot be renamed, RedactionLimitError past
@@ -948,6 +953,8 @@ def _collect_into(
             f"workspace_too_large: the final workspace was over {capped.limit} bytes and is not "
             "kept"
         )
+    except collect.UnsafeTreeError as exc:
+        got.reasons.append(_refused_reason(exc))
     except (collect.CollectError, OSError) as exc:
         got.reasons.append(
             f"tree_unreadable: the final workspace could not be collected ({type(exc).__name__})"

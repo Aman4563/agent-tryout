@@ -49,7 +49,7 @@ class Ending:
     reset_at: datetime | None = None  # when the provider takes requests again, if it said so
 
 
-What = Literal["limit", "ours", "nothing"]
+What = Literal["limit", "ours", "secret text", "nothing"]
 
 # What each reason that ``void_reason`` can hold says about the run, by its code, or by how it
 # begins where it has none.
@@ -71,6 +71,7 @@ WHAT: dict[str, What] = {
     "gitleaks_memory_capped": "limit",
     # Something was redacted in place, or a value was no use for it. The run is what it was.
     "token-shaped text left after redaction": "nothing",
+    "redaction_touched_proxy_log": "nothing",  # it names the hosts that the agent asked for
     "secret_name_shortened": "nothing",
     "account_id_name_shortened": "nothing",
     "account_id_rejected": "nothing",
@@ -89,21 +90,21 @@ WHAT: dict[str, What] = {
     "redaction_failed": "ours",
     "gitleaks_killed": "ours",
     "interrupted": "ours",
-    "readback_unreadable": "ours",
-    "readback_missing": "ours",
-    "readback_secret_capped": "ours",
-    # What is left cannot be kept, as something in it looks like a secret. It is not the agent's
-    # result, and after a few of them in a row a person looks.
-    "secret_in_diff": "ours",
-    "account_id_in_diff": "ours",
-    "agent.diff held a known secret form": "ours",
-    "proxy_log_holds_secret": "ours",
-    "redaction_touched_proxy_log": "ours",
-    "secret_rename_failed": "ours",
-    "account_id_rename_failed": "ours",
-    "readback_secret_survived_redaction": "ours",
-    "account_id_survived_redaction": "ours",
-    "scrub_incomplete": "ours",
+    # What is left cannot be kept, as something in it looks like a secret, or as the file with the
+    # agent's credentials is not what it was. That can be an accident, so the run is void. But an
+    # agent can do it whenever it isn't done: ``run`` says how often it is void for that.
+    "secret_in_diff": "secret text",
+    "account_id_in_diff": "secret text",
+    "agent.diff held a known secret form": "secret text",
+    "proxy_log_holds_secret": "secret text",
+    "secret_rename_failed": "secret text",
+    "account_id_rename_failed": "secret text",
+    "readback_secret_survived_redaction": "secret text",
+    "account_id_survived_redaction": "secret text",
+    "scrub_incomplete": "secret text",
+    "readback_unreadable": "secret text",
+    "readback_missing": "secret text",
+    "readback_secret_capped": "secret text",
 }
 # Behind a refused tree, that it could not be read at all. The rest is what the agent left in it.
 _NOT_READ = ("(collect_failed)", "(extract_failed)", "(unexpected_error)")
@@ -133,7 +134,18 @@ def _what(reason: str) -> What:
     known = _known(reason)
     if known in ("tree_refused", "session_tree_refused") and any(c in reason for c in _NOT_READ):
         return "ours"
-    return "ours" if known is None else WHAT[known]
+    return "ours" if known is None or is_secret_text(reason) else WHAT[known]
+
+
+def is_secret_text(fault: str | None) -> bool:
+    """Whether a run is void for something that looks like a secret."""
+    known = _known(fault or "")
+    return known is not None and WHAT[known] == "secret text"
+
+
+def limit_reason(void_reason: str | None) -> str | None:
+    """Which limit a run went over, or what was refused of what it left."""
+    return next((r for r in void_reasons(void_reason) if _what(r) == "limit"), None)
 
 
 def proxy_log(folder: Path) -> list[ProxyEntry] | None:

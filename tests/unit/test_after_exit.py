@@ -255,6 +255,20 @@ def test_what_the_agent_made_too_large_is_told_from_what_could_not_be_read(
     assert not (folder / "agent.diff").exists()
 
 
+def test_a_workspace_that_cannot_be_packed_is_what_the_agent_left(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def stream(argv: list[str], dest: Path, **rest: Any) -> Path:
+        if engine.agent_ran and _is_final_tar(argv[1:]):
+            raise collect.CollectError("collecting docker output exit 2: tar: no", 2)
+        return engine.stream(argv, dest, **rest)
+
+    monkeypatch.setattr(collect, "stream_to_file", stream)
+    folder, meta = _run()
+    assert meta["void_reason"] == "tree_refused: a collected tree was refused (not_packed)"
+    assert (folder / "native.ndjson").is_file() and not (folder / "agent.diff").exists()
+
+
 def test_everything_stalling_at_once_keeps_the_run_with_every_reason(
     engine: FakeDocker, capsys: pytest.CaptureFixture[str]
 ) -> None:
