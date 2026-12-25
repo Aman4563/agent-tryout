@@ -187,6 +187,7 @@ def _settle(
     count_attempt: bool,
     now: datetime,
     limits: Limits,
+    free: int,
 ) -> Job:
     """Inside a write transaction."""
     current = _job(conn, job.job_id)
@@ -197,7 +198,7 @@ def _settle(
     reason = error or "unknown"
     if outcome == "retry" and attempts >= limits.max_attempts:
         state = "dropped"
-    elif outcome == "retry" and current.runs >= limits.max_runs:
+    elif outcome == "retry" and current.runs - free >= limits.max_runs:
         state = "dropped"
         reason = f"not finished after {current.runs} runs, the last: {reason}"
     if state == "dropped":
@@ -218,13 +219,16 @@ def finish(
     *,
     now: datetime,
     limits: Limits | None = None,
+    free: int = 0,
 ) -> Job:
     """Settle a claimed job, and return it as it is then. ``count_attempt=False`` gives the
     attempt back, as after a rate limit. A retry with no attempt left, or of a job that has had
     all its runs, is a drop, and every drop is written to the campaign's ``drops.jsonl``.
+    ``free``: how many of its runs are none of those that it can have, as their folders say.
     ValueError if ``job`` is no longer the run that holds it."""
+    limits = limits or Limits()
     with _writing(conn):
-        return _settle(conn, job, outcome, error, count_attempt, _utc(now), limits or Limits())
+        return _settle(conn, job, outcome, error, count_attempt, _utc(now), limits, free)
 
 
 def running(conn: sqlite3.Connection) -> list[Job]:
@@ -253,12 +257,14 @@ def requeue_stale(
     now: datetime,
     remove: Callable[[str], list[str]] = docker.rm_by_label,
     limits: Limits | None = None,
+    free: Callable[[Job], int] = lambda job: 0,
 ) -> list[Job]:
     """Take back the jobs of runs that are gone: remove what they left in Docker, then queue
     them again. The interruption is ours, so it uses no attempt; a job that has had all its runs
-    is dropped. A run that left its grading is done. A job whose leftovers could not be removed
-    stays "running", for the next call. Returns the jobs that were taken back."""
-    now = _utc(now)
+    is dropped. ``free`` tells of a job what it tells ``finish``. A run that left its grading is
+    done. A job whose leftovers could not be removed stays "running", for the next call. Returns
+    the jobs that were taken back."""
+    now, limits = _utc(now), limits or Limits()
     taken = []
     for job in running(conn):
         if job.run_id is None or job.run_id in live_run_ids or remove(job.run_id):
@@ -267,8 +273,9 @@ def requeue_stale(
         graded = (store.run_dir(job.campaign, job.run_id) / "grading.json").is_file()
         outcome: Literal["done", "retry"] = "done" if graded else "retry"
         error = None if graded else "interrupted"
+        without = free(job)
         with _writing(conn):
-            taken.append(_settle(conn, job, outcome, error, graded, now, limits or Limits()))
+            taken.append(_settle(conn, job, outcome, error, graded, now, limits, without))
     return taken
 
 

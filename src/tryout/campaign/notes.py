@@ -38,7 +38,7 @@ def write(campaign: str, day: date, lanes: list[LaneStatus]) -> None:
     ]
     for run in sorted(runs, key=lambda run: run.ended_at):
         ended = f"{run.ended_at.astimezone(UTC):%H:%M}"
-        lines.append(f"| {ended} | {run.run_id} | {words.ENDED[run.exit]} | {result(run)} |")
+        lines.append(f"| {ended} | {run.run_id} | {words.ended(run)} | {result(run)} |")
     done, total = sum(lane.done for lane in lanes), sum(lane.total for lane in lanes)
     lines += ["", f"{done} of {total} jobs have their result."]
     if dropped := sum(lane.dropped for lane in lanes):

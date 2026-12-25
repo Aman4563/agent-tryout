@@ -546,7 +546,7 @@ def test_a_fault_of_ours_is_told_on_the_runs_page(repo: Path) -> None:
 
 
 def test_a_run_that_counts_without_its_change_says_why(repo: Path) -> None:
-    why = "secret_text: the second time in this job, so this run counts: made up"
+    why = "secret_text_again: the second time in this job, so this run counts: made up"
     folder = repo / MAIN / RUN_A
     edit_json(folder / "run.json", lambda data: data.update(exit="over_limit", harness_reason=why))
     untested = NOT_SOLVED | {"failure_mode": "over_limit", "f2p_passed": 0, "p2p_failed": None}

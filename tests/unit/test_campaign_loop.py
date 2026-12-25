@@ -6,12 +6,11 @@ import json
 import shutil
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from tests.unit import campaign_world as world
-from tests.unit.campaign_world import ALL, Left, Scene, recorded
+from tests.unit.campaign_world import ALL, ANSWERED, ERROR, Left, Scene, recorded, relay_says
 from tests.unit.gitutil import commit_all
 from tryout import config, store
 from tryout.campaign import run as run_module
@@ -39,19 +38,6 @@ def scene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Scene:
 def record(run_id: str) -> RunRecord:
     folder = store.run_dir(world.CAMPAIGN, run_id)
     return RunRecord.model_validate_json((folder / "run.json").read_bytes())
-
-
-def relay_log(*entries: dict[str, Any], by_itself: bool = False) -> Left:
-    """A run with a relay log that says this."""
-
-    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
-        recorded("fix")(plan, use, staging)
-        end = {"event": "end", "logged": len(entries), "unlogged": 0, "by_itself": by_itself}
-        lines = [{"ts": "2026-12-24T09:10:00+00:00", "tries": 1, **entry} for entry in entries]
-        text = "".join(json.dumps(line) + "\n" for line in [*lines, end])
-        (staging / "relay.jsonl").write_text(text)
-
-    return left
 
 
 def used(input_tokens: int, output_tokens: int) -> Left:
@@ -108,6 +94,8 @@ def test_an_agent_that_leaves_what_looks_like_a_secret_twice_gets_no_third_run(
     assert scene.names() == [FIRST, AGAIN, *ALL[1:]]
     assert scene.graded == [AGAIN, *ALL[1:]] and scene.jobs()[AGAIN] == "done"
     scene.told("hold a secret", "this run counts")
+    scene.told("the agent left what looks like a secret: changed files hold a secret")
+    assert not [text for text in scene.said if "a fault of this tool" in text]
 
 
 # --- The day's allowance ---
@@ -215,8 +203,10 @@ def test_a_key_that_is_refused_waits_for_a_person(scene: Scene) -> None:
     assert scene.run(resume=True) == "finished"
 
 
-def test_an_outage_gives_a_run_back_once_and_some_time_passes_first(scene: Scene) -> None:
-    fails = relay_log({"outcome": "failed", "reason": "provider-error", "upstream_status": 500})
+def test_an_outage_in_the_middle_gives_a_run_back_once_and_some_time_passes_first(
+    scene: Scene,
+) -> None:
+    fails = relay_says(ANSWERED, ERROR)
     scene.leaves = {FIRST: fails, AGAIN: fails}
     assert scene.run() == "finished"
     assert scene.names()[:3] == [FIRST, AGAIN, ALL[1]]

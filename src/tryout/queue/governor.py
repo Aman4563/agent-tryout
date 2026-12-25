@@ -17,12 +17,22 @@ from tryout import config
 from tryout.agents.base import ExitClass
 from tryout.schema import RunRecord, Strict
 
+# How the reason of a "harness_error" begins where neither the agent nor a mistake of this tool
+# ended the run: a code, a colon, and words.
+NO_ANSWER = "no_answer"  # the model answered nothing: its service was down
+REFUSED = "service_refused"  # nor anything else, and its service called the request a wrong one
+ASLEEP = "asleep"  # the computer slept for too long
+SECRET_TEXT = "secret_text"  # noqa: S105 (a code: the change has something like a secret in it)
+
 
 class Limits(Strict):
     max_containers: int = Field(default=3, ge=1)
     disk_floor_gb: float = Field(default=20, ge=0)
     default_pause_minutes: float = Field(default=30, gt=0)
     max_pause_hours: float = Field(default=24, gt=0)  # then the limit is tried again
+    # After a run in which the model answered nothing, by how many there were in a row. The last
+    # one holds for all that follow, for as long as it takes.
+    outage_pause_minutes: list[float] = Field(default=[30, 60, 120, 240, 360], min_length=1)
     max_harness_errors: int = Field(default=3, ge=1)
     max_relay_faults: int = Field(default=2, ge=0)  # of one job; at one more the lane halts
     max_attempts: int = Field(default=3, ge=1)
@@ -99,21 +109,34 @@ class Governor:
         scan_findings: int,
         disk_free_gb: float,
         relay_faults: int = 0,
+        unanswered: int = 0,
     ) -> list[Action]:
         """Secrets that survived redaction stop everything, and the run is left as it is. A full
         disk stops everything too, but the run is settled first like any other. ``relay_faults``:
-        how many runs of this job the relay has ended, this one included."""
+        how many runs of this job the relay has ended, this one included. ``unanswered``: how many
+        runs of this lane in a row, this one included, had no answer of the model at all."""
         if scan_findings > 0:
             return [HaltAll("redaction failure")]
-        actions = self._settle(run, exit_class, relay_faults)
+        actions = self._settle(run, exit_class, relay_faults, unanswered)
         if disk_free_gb < self._limits.disk_floor_gb:
             actions.append(HaltAll("disk"))
         return actions
 
-    def _settle(self, run: RunRecord, exit_class: ExitClass, relay_faults: int) -> list[Action]:
+    def _settle(
+        self, run: RunRecord, exit_class: ExitClass, relay_faults: int, unanswered: int
+    ) -> list[Action]:
         lane = self._lanes[run.config_id]
         ends = (run.exit, exit_class.kind)
+        code, _, words = (run.harness_reason or "").partition(": ")
+        # Not one of the faults in a row, and not the end of them either.
+        if code == NO_ANSWER:
+            return [PauseLane(self._after_silence(run, unanswered)), Retry(count_attempt=False)]
+        if code == SECRET_TEXT:
+            return [Retry(count_attempt=False)]
         errors = self._errors.pop(lane, 0)
+        # Time does not cure a request that is wrong.
+        if code == REFUSED:
+            return [HaltLane(words), Retry(count_attempt=False)]
         # The provider ended it, not the agent. Some time may cure the provider.
         if run.given_back is not None:
             return [PauseLane(self._until(None)), Retry(count_attempt=False)]
@@ -121,9 +144,13 @@ class Governor:
         if run.exit in _ENDED_BY:
             return [Done(_ENDED_BY[run.exit])]
         if "auth_failed" in ends:
-            return [HaltLane("401: owner sign-in needed"), Retry(count_attempt=False)]
+            stop = HaltLane(f"{exit_class.reason or 401}: owner sign-in needed")
+            return [stop, Retry(count_attempt=False)]
         if "rate_limited" in ends:
-            return [PauseLane(self._until(exit_class.reset_at)), Retry(count_attempt=False)]
+            until = self._until(exit_class.reset_at)
+            if exit_class.reset_at is None and unanswered:
+                until = self._after_silence(run, unanswered)
+            return [PauseLane(until), Retry(count_attempt=False)]
         # Only our own faults end so, never a limit of the agent's: free, within ``max_runs``.
         if run.exit == "harness_error":
             errors += 1
@@ -138,6 +165,12 @@ class Governor:
             return [Retry(count_attempt=False)]
         # A crash is the agent's result.
         return [Done()]
+
+    def _after_silence(self, run: RunRecord, in_a_row: int) -> datetime:
+        """The pause counts from the end of the run: a new runner that has to store it once more
+        stores the same."""
+        steps = self._limits.outage_pause_minutes
+        return run.ended_at + timedelta(minutes=steps[min(max(in_a_row, 1), len(steps)) - 1])
 
     def _until(self, reset_at: datetime | None) -> datetime:
         now = self._clock()

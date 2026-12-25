@@ -274,9 +274,10 @@ def test_the_campaigns_pin_is_what_the_model_is_checked_with(
 def test_a_sample_is_given_back_once(setup: Setup, leaves: Callable[[Left], list[Plan]]) -> None:
     def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
         recorded("fix")(plan, use, staging)
-        end = {"event": "end", "logged": 1, "unlogged": 0, "by_itself": False}
-        entry = {"ts": "2026-12-24T10:00:00+00:00", "tries": 1, **FAILED}
-        (staging / "relay.jsonl").write_text(f"{json.dumps(entry)}\n{json.dumps(end)}\n")
+        end = {"event": "end", "logged": 2, "unlogged": 0, "by_itself": False}
+        known = {"ts": "2026-12-24T10:00:00+00:00", "tries": 1}
+        lines = [{**known, "outcome": "answered"}, {**known, **FAILED}, end]
+        (staging / "relay.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
 
     leaves(left)
     _, first = made(setup, job(runs=1))
@@ -306,7 +307,7 @@ def test_what_looks_like_a_secret_gives_a_job_one_more_run_and_no_second_one(
     folder, second = made(setup, job(runs=2))
     assert second.exit == "over_limit" and not (folder / "agent.diff").exists()
     assert second.harness_reason == (
-        f"secret_text: the second time in this job, so this run counts: {why}"
+        f"secret_text_again: the second time in this job, so this run counts: {why}"
     )
     assert (folder / "trajectory.jsonl").is_file(), "how it worked is still told"
     # Another job has had none.

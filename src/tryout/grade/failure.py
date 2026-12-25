@@ -33,8 +33,9 @@ def not_graded(run: RunRecord) -> FailureMode | None:
 
 
 def _limit(run: RunRecord) -> FailureMode | None:
-    """What cut the run short, its time first. A test run that hung is not one of them."""
-    if run.timed_out or run.exit == "timeout":
+    """What cut the run short, its time first, unless that went by while the model's service was
+    down. A test run that hung is not one of them."""
+    if run.exit != "provider_failed" and (run.timed_out or run.exit == "timeout"):
         return "timeout"
     return _CUT_SHORT.get(run.exit)
 

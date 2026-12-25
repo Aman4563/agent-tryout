@@ -20,7 +20,8 @@ from typing import Any, NoReturn
 import pytest
 
 from tests.unit import campaign_world as world
-from tests.unit.campaign_world import Scene, recorded
+from tests.unit.campaign_world import NO_CONNECTION, Scene, recorded, rejected, relay_says
+from tests.unit.gitutil import commit_all
 from tryout import config
 from tryout.campaign import clock, loop, machine, manifest
 from tryout.queue import db
@@ -119,6 +120,11 @@ class World:
         runs = self.path / "root" / "runs" / world.CAMPAIGN
         kept = sorted(runs.iterdir()) if runs.is_dir() else []
         return {folder.name: {path.name for path in folder.iterdir()} for folder in kept}
+
+    def record(self, run_id: str) -> dict[str, Any]:
+        folder = self.path / "root" / "runs" / world.CAMPAIGN / run_id
+        found: dict[str, Any] = json.loads((folder / "run.json").read_text())
+        return found
 
     def check(self, *runs: str, not_graded: tuple[str, ...] = ()) -> None:
         """It is finished: these runs are kept, all but ``not_graded`` with a result, every job
@@ -265,23 +271,15 @@ def test_killed_after_a_job_was_closed_the_next_one_comes(small: World) -> None:
 
 
 def test_killed_while_a_job_is_given_up_it_is_written_down_once(small: World) -> None:
-    def one_run(scene: Scene) -> None:
-        limits = scene_limits(small)
-        limits.write_text(limits.read_text().replace("max_runs: 10", "max_runs: 1"))
-
-    first = (one_run, leaves(first="refused-key"))
-    assert small.start(*first, dies("after", db, "_record_drop")) is None
-    told = small.start(resume=True)
-    assert told is not None and told["end"] == "stopped", "the key is still refused"
-    told = small.start(resume=True)
+    limits = small.path / "root" / "limits.yaml"
+    limits.write_text(limits.read_text().replace("max_runs: 10", "max_runs: 1"))
+    commit_all(small.path / "root", "one run for each job")
+    assert small.start(leaves(first="no-room"), dies("after", db, "_record_drop")) is None
+    told = small.start()
     assert told is not None and told["end"] == "finished"
     drops = small.path / "root" / "campaigns" / world.CAMPAIGN / "drops.jsonl"
     [line] = [json.loads(line) for line in drops.read_text().splitlines()]
     assert line["task_id"] == "click-1"
-
-
-def scene_limits(small: World) -> Path:
-    return small.path / "root" / "limits.yaml"
 
 
 # --- What a run that has no result leads to ---
@@ -309,16 +307,53 @@ def test_killed_when_the_day_is_used_up_the_next_start_waits_as_well(
     [dies("after", loop, "make"), dies("after", db, "halt_lane"), dies("after", db, "finish")],
     ids=["kept", "stopped", "closed"],
 )
+@pytest.mark.parametrize("refused", ["the key", "the model"])
 def test_killed_when_a_person_is_needed_no_start_goes_on_without_one(
-    small: World, crash: Prepare
+    small: World, crash: Prepare, refused: str
 ) -> None:
-    assert small.start(leaves(first="refused-key"), crash) is None
+    left = {"the key": leaves(first="refused-key"), "the model": plays(rejected(404))}[refused]
+    assert small.start(left, crash) is None
     for _ in range(2):
         told = small.start()
         assert told is not None and (told["end"], told["made"]) == ("stopped", [])
-        assert "uv run tryout secrets cloudflare" in told["said"][-1]
+        look = {"the key": "uv run tryout secrets cloudflare", "the model": "the model's name"}
+        assert look[refused] in told["said"][-1]
     told = small.start(resume=True)
     assert told is not None and told["end"] == "finished"
+    small.check(FIRST, AGAIN, SECOND, not_graded=(FIRST,))
+
+
+def plays(*entries: dict[str, Any]) -> Prepare:
+    """What the relay of the first run has seen."""
+
+    def prepare(scene: Scene) -> None:
+        scene.leaves[FIRST] = relay_says(*entries)
+
+    return prepare
+
+
+@pytest.mark.parametrize(
+    "crash",
+    [
+        dies("after", loop, "make"),
+        dies("after", loop, "_correct"),
+        dies("after", db, "pause_lane"),
+        dies("after", db, "finish"),
+    ],
+    ids=["kept", "booked less", "paused", "closed"],
+)
+def test_killed_in_an_outage_the_next_start_waits_just_as_long(
+    small: World, crash: Prepare
+) -> None:
+    assert small.start(plays(NO_CONNECTION), crash) is None
+    assert small.start(plays(NO_CONNECTION), until=START) is not None
+    small.at = START + timedelta(minutes=25)
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    began = {name: small.record(name)["started_at"] for name in small.folders()}
+    # Its run had ended at 9:10, and the pause of half an hour counts from there.
+    assert datetime.fromisoformat(began[AGAIN]) == START + timedelta(minutes=40)
+    assert small.agents() == [FIRST, AGAIN, SECOND]
     small.check(FIRST, AGAIN, SECOND, not_graded=(FIRST,))
 
 

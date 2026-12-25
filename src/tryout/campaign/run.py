@@ -21,6 +21,7 @@ from tryout.campaign import clock, ending, words
 from tryout.campaign.journal import Journal
 from tryout.campaign.setup import Agent, Keys, Refused, Setup, Task
 from tryout.queue.db import Job
+from tryout.queue.governor import SECRET_TEXT
 from tryout.sandbox import allowance, leftovers
 from tryout.sandbox.container import RelaySetup
 from tryout.sandbox.workspace import populate
@@ -29,7 +30,7 @@ from tryout.secrets.redact import Redactor, scrub_tree
 from tryout.spike import DIFF, Plan, SpikeError, run_once
 
 _SECRET_LEFT = "secret_left: "  # noqa: S105 (a reason, not a secret)
-_SECRET_TEXT = "secret_text: "  # noqa: S105 (the same)
+_FIRST, _AGAIN = f"{SECRET_TEXT}: ", f"{SECRET_TEXT}_again: "  # the second one counts
 _NEW = "new"  # where our own files wait to be looked through
 
 
@@ -246,11 +247,11 @@ def _with_secret_text(job: Job, staging: Path, fault: str) -> ending.Ending:
     The agent may have meant nothing by it, and the job gets one more run. The second time it
     counts, or an agent could throw every bad run away: not solved, and without its change."""
     why = words.plain(fault)
-    if not any((run.harness_reason or "").startswith(_SECRET_TEXT) for run in _earlier(job)):
-        return ending.Ending("harness_error", fault=_SECRET_TEXT + why)
+    if not any((run.harness_reason or "").startswith(_FIRST) for run in _earlier(job)):
+        return ending.Ending("harness_error", fault=_FIRST + why)
     (staging / DIFF).unlink(missing_ok=True)
     counts = f"the second time in this job, so this run counts: {why}"
-    return ending.Ending("over_limit", fault=_SECRET_TEXT + counts)
+    return ending.Ending("over_limit", fault=_AGAIN + counts)
 
 
 def _clear(folder: Path, known: list[bytes]) -> bool:

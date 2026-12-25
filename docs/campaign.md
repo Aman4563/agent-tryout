@@ -9,6 +9,9 @@ this takes days, and the runner does it alone. `NAME` is that of the campaign's 
   allowance is used up, the runner says when it goes on (at 00:05 UTC) and waits.
 - **Watch:** `uv run tryout status NAME` in another window. `campaigns/NAME/days/` has a page for every
   day with a run, and a notice on the screen says when the runner has ended or needs you.
+- **The model's service is down:** there is nothing to do. The runner tries again after half an hour,
+  then after one, two and four hours, then every six, for as long as it takes. No such run is a result
+  and no job is lost to it. After three in a row there is a notice on the screen, then one a day.
 - **Stop:** Ctrl-C, best while it waits: a run that is cut off is made again, and its whole budget
   counts for that day and the next. With `--until 23:30` it begins no run that might not end by then.
 - **Go on:** the same command, also after a crash or a restart. It cleans up, grades what has no result

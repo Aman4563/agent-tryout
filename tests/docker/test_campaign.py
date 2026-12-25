@@ -154,8 +154,8 @@ def test_fake_agent_print_token_is_redacted(
     assert campaign.grading(printed).failure_mode == "no_change"
     first, second = map(campaign.record, leaked)
     assert (first.exit, second.exit) == ("harness_error", "over_limit")
-    for record in (first, second):
-        assert (record.harness_reason or "").startswith("secret_text: ")
+    for record, code in ((first, "secret_text: "), (second, "secret_text_again: ")):
+        assert (record.harness_reason or "").startswith(code)
         assert not (campaign.folder(record.run_id) / "agent.diff").exists()
     assert not (campaign.folder(leaked[0]) / "grading.json").exists()
     counted = campaign.grading(leaked[1])
