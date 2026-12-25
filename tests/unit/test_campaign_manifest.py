@@ -127,7 +127,7 @@ def test_an_image_other_than_the_one_the_task_was_checked_in_is_refused(
     ready: Setup, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(manifest, "image_for", lambda recipe, sha: "sha256:" + "9" * 64)
-    with pytest.raises(Refused, match=r"click-1.*tryout validate --repo click --task click-1`"):
+    with pytest.raises(Refused, match=r"images of click-1, click-2 .*no task to run"):
         manifest.images(ready)
 
 

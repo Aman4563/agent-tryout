@@ -100,6 +100,12 @@ class Watch:
             self.full.set()
         return free
 
+    def no_room(self) -> bool:
+        """Whether the computer's own disk is full by now. The thread may be waiting for an answer
+        of Docker for a long while, so whoever has to know at once asks here."""
+        self._free()
+        return self.full.is_set()
+
     def _look(self) -> None:
         said = self._ask()
         if said is None or len(said) == 2:

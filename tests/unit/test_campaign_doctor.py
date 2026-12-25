@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shlex
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -12,8 +14,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from tests.unit import campaign_world as world
+from tests.unit import factories
 from tests.unit.campaign_world import ALL, Scene, recorded
 from tests.unit.gitutil import commit_all
 from tryout import config, store
@@ -22,6 +26,7 @@ from tryout.campaign import doctor as module
 from tryout.campaign import machine, manifest
 from tryout.campaign.doctor import Check, doctor, next_step
 from tryout.campaign.lock import alone
+from tryout.cli import app
 from tryout.sandbox import allowance, docker
 from tryout.secrets import cloudflare
 
@@ -122,13 +127,13 @@ def wrong_program(scene: Scene, patch: pytest.MonkeyPatch) -> None:
     [
         (new_file, "this tool", "wrong", "not committed"),
         (no_gitleaks, "secret scanner", "wrong", "brew install gitleaks"),
-        (setting(machine, "disk_free_gb", lambda: 24.0), "disk", "wrong", "until there are 25"),
+        (setting(machine, "disk_free_gb", lambda: 24.96), "disk", "wrong", "24.9 GB are free"),
         (lost_runs, "results", "wrong", "4 finished runs are missing"),
         (missing_key, "key", "wrong", "uv run tryout secrets cloudflare"),
         (setting(machine, "network_answers", lambda: False), "network", "wrong", "cannot be"),
         (booked, "allowance", "warning", "too few for a run"),
         (wrong_program, "agent", "wrong", "not the pinned one"),
-        (another_image, "task images", "wrong", "is not the one"),
+        (another_image, "task images", "wrong", "are not those"),
         (another_memory, "as it began", "wrong", "the memory of Docker"),
         (answers(*NOTHING), "sandbox", "wrong", "relay does not answer"),
         (answers(404, 301, 0, 0), "sandbox", "wrong", "reached the internet"),
@@ -272,3 +277,61 @@ def test_one_test_notice_is_sent(
     found = looked()["notices"]
     assert len(scene.notices) == 1 and "test" in scene.notices[0]
     assert found.mark == "ok" and said in found.said
+
+
+@pytest.mark.parametrize("free", [90.0, 8.0])
+def test_doctor_says_how_much_is_free_and_how_much_it_takes(scene: Scene, free: float) -> None:
+    scene.disk = free
+    said = looked()["disk"].said
+    assert f"{free:g} GB are free." in said
+    assert "25 GB to start" in said and "above the 5 GB" in said and "than 20 GB" in said
+
+
+@pytest.mark.parametrize("began", [False, True], ids=["before the start", "in the middle"])
+def test_an_image_that_is_not_the_one_of_the_check_can_be_got_past(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, began: bool
+) -> None:
+    """The command that the message names is run, as it stands."""
+    made = factories.task
+    # A commit for each task, so that each has an image of its own.
+    monkeypatch.setattr(
+        factories, "task", lambda pr: made(pr).model_copy(update={"base_sha": str(pr) * 40})
+    )
+    world.build(config.REPO_ROOT, world.HOSTED_CONFIG)
+    if began:
+        scene.run(until=scene.time.now() + timedelta(minutes=15))
+    other = "sha256:" + "9" * 64
+    real = manifest.image_for
+    monkeypatch.setattr(
+        manifest, "image_for", lambda recipe, sha: other if sha == "1" * 40 else real(recipe, sha)
+    )
+    found = looked()["task images"]
+    assert found.mark == "wrong" and "tryout validate" not in found.said
+    [command] = re.findall(r"`uv run tryout (freeze [^`]+)`", found.said)
+    done = CliRunner().invoke(app, shlex.split(command))
+    assert done.exit_code == 0, done.output
+    assert {check.mark for check in looked().values()} == {"ok"}
+    assert scene.run() == "finished"
+    assert {name.partition(".")[0] for name in scene.names()[1 if began else 0 :]} == {"click-2"}
+    report = ["report", "--campaign", world.CAMPAIGN, "--out", "report"]
+    built = CliRunner().invoke(app, report)
+    assert built.exit_code == 0, built.output
+    written = "".join(path.read_text() for path in (config.REPO_ROOT / "report").rglob("*.md"))
+    assert "its image is gone" in written
+
+
+@pytest.mark.parametrize("ran", [False, True], ids=["before the start", "in the middle"])
+def test_of_no_task_left_it_says_so_and_names_no_drop(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, ran: bool
+) -> None:
+    if ran:
+        scene.run(until=scene.time.now() + timedelta(hours=1))
+        assert scene.plans
+    monkeypatch.setattr(manifest, "image_for", lambda recipe, sha: "sha256:" + "9" * 64)
+    said = looked()["task images"].said
+    assert "click-1, click-2" in said and "no task" in said and "--drop" not in said
+    commands = re.findall(r"`uv run tryout ([^`]+)`", said)
+    assert bool(commands) is ran
+    for command in commands:
+        done = CliRunner().invoke(app, shlex.split(command))
+        assert done.exit_code == 0, done.output

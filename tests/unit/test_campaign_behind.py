@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from tests.unit import campaign_world as world
 from tests.unit.campaign_world import (
@@ -24,14 +25,18 @@ from tests.unit.campaign_world import (
     recorded,
     relay_says,
 )
+from tests.unit.test_campaign_full_disk import UNSAVED
 from tests.unit.test_campaign_outage import nth, record, runs, scene_in
 from tryout import config, freeze
-from tryout.campaign import notes
+from tryout.campaign import notes, stills
+from tryout.campaign.lock import alone
 from tryout.campaign.status import status
+from tryout.cli import app
 from tryout.sandbox import allowance
 from tryout.spike import Plan
 
 FIRST, SECOND = ALL[:2]
+PAGES = f"campaigns/{world.CAMPAIGN}/days/"
 CROWDED = relay_says(ANSWERED, NO_ROOM, exit=1)
 # What ends a run after the model had begun to answer.
 NEVER: dict[str, Left] = {
@@ -86,13 +91,14 @@ def test_all_other_jobs_end_with_their_result_in_their_usual_order(
 
 
 def test_two_such_jobs_take_turns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The service may never have room for the first of them, and tomorrow for the second."""
-    scene = scene_in(tmp_path, monkeypatch)
+    """The service may never have room for the first of them, and tomorrow for the second. How many
+    runs put a job behind the others is a setting."""
+    scene = scene_in(tmp_path, monkeypatch, limits={"behind_after": 2})
     scene.leaves = {nth(n): CROWDED for n in range(1, 40)}
     scene.leaves |= {nth(n, SECOND): CROWDED for n in range(1, 6)}
     plays_for(scene, hours=12)
-    in_front = [nth(n, of) for of in (FIRST, SECOND) for n in (1, 2, 3)]
-    turns = [nth(n, of) for n in (4, 5, 6) for of in (FIRST, SECOND)]
+    in_front = [nth(n, of) for of in (FIRST, SECOND) for n in (1, 2)]
+    turns = [nth(n, of) for n in (3, 4, 5, 6) for of in (FIRST, SECOND)]
     assert scene.names()[:15] == [*in_front, *ALL[2:], *turns, nth(7)]
     assert scene.graded == [*ALL[2:], nth(6, SECOND)]
 
@@ -207,14 +213,14 @@ def test_status_and_the_page_say_how_to_finish_if_nothing_else_is_left(scene: Sc
     number = seen[1].partition("click-1, pass 1 (hosted), after ")[2].partition(" runs")[0]
     assert int(number) > 10 and "Only 1 job is left" in seen[1]
     assert f"To finish without it, stop the runner with Ctrl-C and {build}" in seen[1]
-    # What it waits for is still the last line.
-    assert "stood still since" in seen[1].splitlines()[-1]
+    # What it waits for comes before that.
+    assert seen[1].index("stood still since") < seen[1].index("Only 1 job is left")
     # Now nobody is at work.
     tried = len(scene.names()) - len(ALL[1:])
     for said in (page(24), status(world.CAMPAIGN)):
         assert "Only 1 job is left, and no run of it has given a result: click-1, pass 1 " in said
         assert f"after {tried} runs" in said and f"To finish without it, {build}" in said
-    where = "The page of the day says why."
+    where = "says what ended its runs."
     assert where in status(world.CAMPAIGN) and where not in page(24)
 
 
@@ -263,7 +269,7 @@ def test_three_runs_without_a_result_put_a_job_behind_the_others(scene: Scene) -
     [said] = [line for line in scene.said if "come first" in line]
     assert said.startswith(head)
     # ``status`` names it and the page, and the page has its table.
-    assert head in seen[0] and "The page of the day says why." in seen[0]
+    assert head in seen[0] and f"{PAGES}2026-12-24.md says what ended its runs." in seen[0]
     assert head in seen[1] and "What came then" in seen[1]
 
 
@@ -293,3 +299,72 @@ def test_the_agent_is_suspected_only_after_errors_of_the_service(
     assert "has had 4 runs and no result." in said
     assert ("more runs will not help" in said) is its_doing
     assert ("the next run may well give a result" in said) is not its_doing
+
+
+@pytest.mark.parametrize("jobs", [3, 4])
+def test_status_gives_many_waiting_jobs_one_line(scene: Scene, jobs: int) -> None:
+    """An outage hits them all. Why the campaign stands still is what the owner looks for."""
+    seen: list[str] = []
+    scene.leaves = {nth(n, of): CROWDED for of in ALL[:jobs] for n in range(1, 4)}
+    scene.leaves |= {nth(4, of): pressed for of in ALL}
+    scene.service = lambda: None
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    with alone(world.CAMPAIGN):
+        scene.time.pass_(minutes=1)
+        kept = stills.Stills(world.CAMPAIGN, str, lambda day: None)
+        kept.read()
+        kept.start()
+        kept.begin("Docker does not answer", "Start Docker Desktop.")
+        seen.append(status(world.CAMPAIGN))
+    [said] = seen
+    lines = said.splitlines()
+    paragraphs = [line for line in lines if "come first" in line]
+    if jobs == 3:
+        assert len(paragraphs) == 3
+    else:
+        assert not paragraphs
+        [one] = [line for line in lines if line.startswith("4 jobs have had 3 runs or more")]
+        assert "say what ended" in one
+    first = next(at for at, line in enumerate(lines) if "had 3 runs" in line)
+    assert said.index("Docker does not answer") < said.index(lines[first])
+
+
+def test_status_points_to_no_page_that_says_nothing_of_the_job(scene: Scene) -> None:
+    """Its third run was cut off, and left nothing that a page could tell."""
+
+    def cut_off(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        pressed()
+
+    scene.leaves = {nth(1): CROWDED, nth(2): CROWDED, nth(3): cut_off}
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    scene.leaves = {SECOND: cut_off}
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    said = status(world.CAMPAIGN)
+    assert "has had 3 runs and no result" in said
+    assert "what ended" not in said and "page of the day" not in said
+
+
+def test_the_report_that_status_names_can_be_built(scene: Scene) -> None:
+    scene.leaves = {nth(n): CROWDED for n in range(1, 60)}
+    plays_for(scene, hours=14)
+    command = f"tryout report --campaign {world.CAMPAIGN}"
+    assert command in status(world.CAMPAIGN)
+    built = CliRunner().invoke(app, command.split()[1:])
+    assert built.exit_code == 0, built.output
+
+
+@pytest.mark.parametrize("lost", [3, 2], ids=["most", "half"])
+def test_an_agent_that_fills_the_disk_itself_is_named(scene: Scene, lost: int) -> None:
+    full = recorded("fix", void_reason=UNSAVED, disk_full=True)
+    scene.leaves = {nth(n): full if n <= lost else CROWDED for n in range(1, 5)}
+    scene.leaves |= {nth(5): pressed}
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    notes.write(world.CAMPAIGN, scene.time.now().date())
+    said = page(scene.time.now().day)
+    assert "has had 4 runs and no result." in said
+    assert ("or this agent does so itself" in said) is (lost == 3)
+    assert ("the next run may well give a result" in said) is (lost == 2)

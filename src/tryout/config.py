@@ -78,7 +78,7 @@ MAX_WORKSPACE_BYTES = 2 * 1024 * 1024 * 1024
 MAX_WORKSPACE_ENTRIES = 200_000
 DISK_LOOK_S = 30.0  # between two looks at it
 # With less free, the computer's disk is full: whatever fails is taken to fail for that.
-FULL_DISK_BYTES = 1_000_000_000
+FULL_DISK_BYTES = 5_000_000_000
 MAX_CREDENTIAL_BYTES = 1024 * 1024  # a credential file read back after the run
 # agent.diff: over it, the run is void and keeps no diff (an honest 127 MiB diff took 143 s of
 # the 300 s budget to make, redact and scan, with git at 372 MiB, under its 512 MiB cap).

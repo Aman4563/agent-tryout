@@ -132,7 +132,7 @@ def _why(error: Exception, campaign: str) -> tuple[str, str]:
     """Why a runner ended by an error, and what to do."""
     again = words.start_again(campaign)
     if isinstance(error, (Refused, LedgerError)):  # it says so itself
-        return str(error).rstrip("."), again
+        return str(error).rstrip("."), f"{words.PUT_RIGHT}. {again}"
     if isinstance(error, GaveUp):
         return error.reason, error.todo
     log = config.LOGS / f"{campaign}.jsonl"

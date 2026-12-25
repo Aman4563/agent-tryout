@@ -61,18 +61,20 @@ def status(campaign_id: str) -> str:
         ]
     elif open_ or not lanes:
         lines.append(f"No runner is at work.{_last_runner(campaign_id, kept, still)}")
-        if any(lane.state != "halted" for lane in lanes) or not lanes:
+        # Only one runner can be at work, and none begins without the finished runs.
+        if who is not None:
+            lines[-1] += (
+                f" Campaign {who.campaign} is, and there can be only one: start this one when "
+                "that has ended."
+            )
+        elif not missing and (not lanes or any(lane.state != "halted" for lane in lanes)):
             how = "Go on" if lanes or unread else "Start it"
+            if still is not None and still.over and still.todo.startswith(words.PUT_RIGHT):
+                how = f"{words.PUT_RIGHT}, then {how[0].lower()}{how[1:]}"
             lines[-1] += f" {how} with `uv run tryout run {campaign_id}`."
         lines += [f"{job.run_id} was cut off, and is looked at first." for job in at_work]
     if lanes:
         lines += ["", *_table(setup, lanes, mine, waits), ""]
-    if notes.only_left(unfinished):
-        lines += [words.only_left(unfinished, campaign_id, mine), ""]
-    else:
-        behind = load_limits().behind_after
-        for job in (job for job in unfinished if job.ended() >= behind):
-            lines += [f"{words.waits_behind(job, job.ended())} The page of the day says why.", ""]
     floor = load_limits().disk_floor_gb
     if waits and still is not None:
         lines.append(words.stands_still(still.reason, still.todo, still.since))
@@ -89,7 +91,25 @@ def status(campaign_id: str) -> str:
             lines.append(f"{lane.lane} goes on at {words.when(lane.until)}: {lane.reason}.")
         elif not waits and (silence := ending.silence(_runs_of(setup, lane.lane))):
             lines.append(words.silence(silence))
+    for said in _waiting(campaign_id, unfinished, mine):
+        lines += [said] if lines[-1] == "" else ["", said]
     return "\n".join(lines).rstrip()
+
+
+def _waiting(campaign_id: str, unfinished: list[Job], at_work: bool) -> list[str]:
+    """The jobs that have had many runs, in a paragraph each, or in one line if they are many."""
+    if notes.only_left(unfinished):
+        told = notes.told_in(campaign_id, unfinished)
+        return [words.only_left(unfinished, campaign_id, at_work, told=told)]
+    most = load_limits().behind_after
+    behind = [job for job in unfinished if job.ended() >= most]
+    if len(behind) > 3:  # an outage hits many at once
+        told = notes.told_in(campaign_id, behind)
+        return [f"{words.many_wait(len(behind), most)} {told}".rstrip()]
+    return [
+        f"{words.waits_behind(job, job.ended())} {notes.told_in(campaign_id, [job])}".rstrip()
+        for job in behind
+    ]
 
 
 def _last_runner(campaign_id: str, kept: Kept, still: Still | None) -> str:
