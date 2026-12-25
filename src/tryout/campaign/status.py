@@ -9,7 +9,7 @@ from contextlib import closing
 from datetime import timedelta
 from statistics import median
 
-from tryout import config, store
+from tryout import config, freeze, store
 from tryout.campaign import clock, ending, machine, notes, stills, words
 from tryout.campaign.lock import holder
 from tryout.campaign.setup import Setup, load
@@ -75,6 +75,8 @@ def status(campaign_id: str) -> str:
         lines += [f"{job.run_id} was cut off, and is looked at first." for job in at_work]
     if lanes:
         lines += ["", *_table(setup, lanes, mine, waits), ""]
+    if out := sorted(freeze.dropped() & set(setup.campaign.task_ids)):
+        lines += [words.left_out(out), ""]
     floor = load_limits().disk_floor_gb
     if waits and still is not None:
         lines.append(words.stands_still(still.reason, still.todo, still.since))

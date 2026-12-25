@@ -73,6 +73,10 @@ def _page(campaign: str, day: date, lanes: list[LaneStatus], open_: list[Job]) -
         lines += _now(lanes, {still.reason for still in stood if still.ended is None})
         if only_left(open_):
             lines += ["", words.only_left(open_, campaign, kept.running)]
+    today = day == stills.day_of(clock.now())
+    out = freeze.dropped() & set(store.load_campaign(campaign).task_ids)
+    if out and (today or any(run.task_id in out for run in runs)):
+        lines += ["", words.left_out(sorted(out))]
     for tried in _behind(until_now):
         lines += ["", *_ends(tried)]
     return "\n".join(lines) + "\n"

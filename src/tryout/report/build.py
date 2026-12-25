@@ -20,6 +20,7 @@ from tryout import config, store
 from tryout.agents.base import load_decisions
 from tryout.grade.failure import not_graded
 from tryout.mine.freshness import freshness, load_cutoffs
+from tryout.queue.governor import TASK_DROPPED
 from tryout.report import md
 from tryout.report.data import (
     Agreement,
@@ -369,6 +370,8 @@ def _with_runs(reason: str, items: list[Item]) -> str:
     counts = tally([i.graded for i in items if _countable(i)])
     text = f"{reason}; runs left out: {len(items)}, solved: {counts.solved}"
     text += f", waiting for a person: {counts.unread}" if counts.unread else ""
+    aside = sum((i.run.harness_reason or "").startswith(f"{TASK_DROPPED}: ") for i in items)
+    text += f", set aside, as its task was dropped: {aside}" if aside else ""
     ungraded = sum(not _countable(i) for i in items)
     return text + (f", never graded: {ungraded}" if ungraded else "")
 

@@ -65,7 +65,8 @@ service can come and go all day, so there are at most two notices a day for each
   runner with Ctrl-C and build the report. It says that it is not final, and how many runs are
   missing.
 - **A fault of this tool spoils a task:** `uv run tryout freeze --drop TASK --harness-fault "why"`. It is
-  run no more and the report names it; the frozen list itself never changes. Commit `tasks/drops.jsonl`.
+  run and graded no more, a run of it that has no grade is kept and counts against no agent, and the report
+  names it; the frozen list itself never changes. Commit `tasks/drops.jsonl`.
 
 ## What to leave alone until the end
 

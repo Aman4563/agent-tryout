@@ -30,6 +30,7 @@ from tryout.queue import db
 from tryout.queue.db import Job, LaneStatus
 from tryout.queue.governor import (
     NO_ANSWER,
+    TASK_DROPPED,
     Action,
     Done,
     Governor,
@@ -438,6 +439,8 @@ class Runner:
         for tried in range(GRADING_TRIES):
             if tried:
                 clock.sleep(BETWEEN_TRIES_S)
+            if run.task_id in freeze.dropped():  # also if it was dropped since the last try
+                return self._set_aside(run)
             if not self.patience.for_docker(self._too_late):
                 return None
             try:
@@ -453,13 +456,38 @@ class Runner:
             if not_graded(graded):
                 self.say(f"Our own grader could not judge {run.run_id}, so it counts for nothing.")
             return graded
+        if run.task_id in freeze.dropped():
+            return self._set_aside(run)
         db.halt_lane(self.conn, self.setup.lanes[run.config_id], words.UNGRADED)
         return None
+
+    def _set_aside(self, run: RunRecord) -> RunRecord:
+        """A run of a dropped task that has no grade yet gets none. It is kept, and says why."""
+        reason = f"{TASK_DROPPED}: its task was dropped, after the run ended {run.exit}"
+        changed = run.model_copy(update={"exit": "harness_error", "harness_reason": reason})
+        store.write_json_atomic(store.run_dir(self.id, run.run_id) / "run.json", changed)
+        self.journal.step("set aside", reason, changed)
+        self.say(f"{run.run_id} is not graded: its task was dropped.")
+        return changed
+
+    def _take_out(self, job: Job, run: RunRecord) -> None:
+        """The job of a dropped task is over with this run, whatever it ended with. Nothing that
+        it ended with holds the lane: what is wrong beyond this task, the next run meets too."""
+        self._book_less(job, run)
+        if held_a_key(run):
+            self._halt_all(words.KEY_FOUND)
+        if not_graded(run):
+            db.discard(self.conn, job)
+            self.journal.step("closed", "its task was dropped", job)
+        else:  # it has its grade
+            self._finish(job, "done", None)
 
     def _close(self, job: Job, run: RunRecord) -> None:
         """Settle the job by what is in the run's folder. What else follows from it, a pause or a
         stop, is stored first: after a crash in between, the job is still open and it all comes
         again."""
+        if job.task_id in freeze.dropped():
+            return self._take_out(job, run)
         silence = self._silence(job.lane)
         self._book_less(job, run)
         actions = self._decide(job, run, len(silence))

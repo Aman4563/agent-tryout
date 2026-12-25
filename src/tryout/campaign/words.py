@@ -14,7 +14,14 @@ from datetime import datetime, timedelta
 from tryout import config
 from tryout.grade.gates import shown
 from tryout.queue.db import Job
-from tryout.queue.governor import ASLEEP, DISK_FULL, NO_ANSWER, REFUSED, SECRET_TEXT
+from tryout.queue.governor import (
+    ASLEEP,
+    DISK_FULL,
+    NO_ANSWER,
+    REFUSED,
+    SECRET_TEXT,
+    TASK_DROPPED,
+)
 from tryout.schema import FailureMode, RunExit, RunRecord
 
 ENDED: dict[RunExit, str] = {
@@ -34,6 +41,7 @@ ENDED: dict[RunExit, str] = {
 # What ended a run whose reason begins with one of these: no fault of this tool.
 _NO_FAULT = {
     NO_ANSWER: "the model's service gave no answer",
+    TASK_DROPPED: "its task was dropped",
     REFUSED: "the model's service refused the first request",
     ASLEEP: "the run was lost to a sleep of this computer",
     DISK_FULL: "the run was lost to a full disk",
@@ -281,6 +289,15 @@ def other_images(tasks: list[str], others: int, campaign: str, ran: bool) -> str
 
 # Before the command to go on, after a refusal: alone, it would be refused again.
 PUT_RIGHT = "Put that right first"
+
+
+def left_out(tasks: list[str]) -> str:
+    one = len(tasks) == 1
+    return (
+        f"{', '.join(tasks)} {'was' if one else 'were'} dropped for a fault of this tool: "
+        f"{'it is' if one else 'they are'} run and graded no more, and nothing that was left to "
+        "grade counts against the agent."
+    )
 
 
 def start_again(campaign: str) -> str:

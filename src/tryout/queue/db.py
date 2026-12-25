@@ -145,6 +145,15 @@ def leave_out(conn: sqlite3.Connection, task_ids: set[str]) -> int:
         )
 
 
+def discard(conn: sqlite3.Connection, job: Job) -> None:
+    """Take a claimed job out of the queue: it gets no result, and waits for none."""
+    with _writing(conn):
+        conn.execute(
+            "DELETE FROM jobs WHERE job_id = ? AND state = 'running' AND run_id = ?",
+            (job.job_id, job.run_id),
+        )
+
+
 def claim_next(
     conn: sqlite3.Connection, lane: str, now: datetime, limits: Limits | None = None
 ) -> Job | None:
