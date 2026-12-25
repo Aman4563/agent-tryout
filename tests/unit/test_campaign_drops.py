@@ -39,3 +39,10 @@ def test_a_campaign_whose_tasks_are_all_dropped_is_finished(scene: Scene) -> Non
         freeze.drop_task(task_id, "a fault of ours")
     assert scene.run() == "finished", scene.said
     assert scene.names() == []
+
+
+def test_a_dropped_task_is_not_queued_again_by_a_later_start(scene: Scene) -> None:
+    freeze.drop_task("click-2", "a fault of ours")
+    scene.run(enqueue_only=True)
+    assert scene.jobs() == {"click-1 1": "queued", "click-1 2": "queued"}
+    assert scene.told("enqueued") == "enqueued 2"

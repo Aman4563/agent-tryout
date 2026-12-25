@@ -18,5 +18,5 @@ this takes days, and the runner does it alone. `NAME` is that of the campaign's 
 - **Change nothing it runs with:** this folder (take another worktree for other work), Docker's size and
   images. Otherwise it refuses to go on, until all is as it was or you accept the change with
   `--amend-manifest --reason "why"`, which the report shows. The script's check refuses such a change,
-  so accept it once with `uv run tryout run NAME --amend-manifest --reason "why"`.
+  so accept it once with `caffeinate -i uv run tryout run NAME --amend-manifest --reason "why"`.
 - **At the end:** `uv run tryout report --campaign NAME`. The runs are in `runs/NAME/`.
