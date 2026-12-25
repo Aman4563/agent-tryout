@@ -14,7 +14,7 @@ from tryout import config
 from tryout.agents import opencode
 from tryout.campaign import clock, machine, manifest, words
 from tryout.campaign.lock import holder
-from tryout.campaign.loop import MARGIN
+from tryout.campaign.loop import MARGIN, check_results
 from tryout.campaign.setup import Setup, check_scanner, keys, load
 from tryout.sandbox import allowance, docker, leftovers
 from tryout.sandbox.container import RELAY_URL, AgentSandbox, RelaySetup
@@ -60,6 +60,7 @@ def doctor(campaign_id: str) -> list[Check]:
     look("secret scanner", _gitleaks)
     look("disk", _disk)
     look("other runners", _others)
+    look("results", partial(_results, campaign_id))
     if setup is not None and _hosted(setup):
         look("key", partial(_key, setup))
         look("network", _network)
@@ -114,6 +115,11 @@ def _others() -> str:
             "runner is refused as long as it is."
         )
     return "None is at work."
+
+
+def _results(campaign_id: str) -> str:
+    check_results(campaign_id)
+    return "Every finished run is in its folder."
 
 
 def _key(setup: Setup) -> str:

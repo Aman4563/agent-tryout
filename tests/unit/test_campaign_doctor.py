@@ -20,12 +20,12 @@ from tryout.campaign import doctor as module
 from tryout.campaign import machine, manifest
 from tryout.campaign.doctor import Check, doctor
 from tryout.campaign.lock import alone
-from tryout.sandbox import allowance
+from tryout.sandbox import allowance, docker
 from tryout.secrets import cloudflare
 
 NAMES = [
-    "campaign", "this tool", "secret scanner", "disk", "other runners", "key", "network",
-    "allowance", "agent", "Docker", "task images", "as it began", "sandbox", "power",
+    "campaign", "this tool", "secret scanner", "disk", "other runners", "results", "key",
+    "network", "allowance", "agent", "Docker", "task images", "as it began", "sandbox", "power",
 ]  # fmt: skip
 OK = (404, 0, 0, 0)  # what a container with a relay gets to see: the relay, and nothing else
 NOTHING = (0, 0, 0, 0)
@@ -99,6 +99,13 @@ def no_gitleaks(scene: Scene, patch: pytest.MonkeyPatch) -> None:
     patch.setattr(shutil, "which", lambda name: None if name == "gitleaks" else real(name))
 
 
+def lost_runs(scene: Scene, patch: pytest.MonkeyPatch) -> None:
+    patch.setattr(docker, "by_label", lambda run_id: [])
+    patch.setattr(docker, "rm_by_label", lambda run_id: [])
+    scene.run()
+    shutil.rmtree(config.REPO_ROOT / "runs")
+
+
 def wrong_program(scene: Scene, patch: pytest.MonkeyPatch) -> None:
     def fetch(name: str) -> Path:
         raise pins.PinError("the sha256 of the download is not the pinned one")
@@ -112,6 +119,7 @@ def wrong_program(scene: Scene, patch: pytest.MonkeyPatch) -> None:
         (new_file, "this tool", "wrong", "not committed"),
         (no_gitleaks, "secret scanner", "wrong", "brew install gitleaks"),
         (setting(machine, "disk_free_gb", lambda: 24.0), "disk", "wrong", "until there are 25"),
+        (lost_runs, "results", "wrong", "4 finished runs are missing"),
         (missing_key, "key", "wrong", "uv run tryout secrets cloudflare"),
         (setting(machine, "network_answers", lambda: False), "network", "wrong", "cannot be"),
         (booked, "allowance", "warning", "too few for a run"),
@@ -161,7 +169,7 @@ def test_a_campaign_that_cannot_be_run_is_the_first_thing_said(scene: Scene) -> 
     assert "frozen task changed: click-1" in first.said
     assert {check.name: check.mark for check in others} == {
         "this tool": "ok", "secret scanner": "ok", "disk": "ok", "other runners": "ok",
-        "Docker": "wrong", "power": "ok",
+        "results": "ok", "Docker": "wrong", "power": "ok",
     }  # fmt: skip
 
 

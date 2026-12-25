@@ -164,6 +164,19 @@ def little_room(floor_gb: float) -> str:
     return f"less than {floor_gb:g} GB of the disk are free"
 
 
+def missing(runs: list[str], campaign: str) -> str:
+    """Finished runs whose folders are not where they belong."""
+    names = ", ".join(runs[:3]) + (f" and {len(runs) - 3} more" if len(runs) > 3 else "")
+    folder, queue = config.REPO_ROOT / "runs" / campaign, config.QUEUE_DIR / f"{campaign}.sqlite"
+    return (
+        f"{count(len(runs), 'finished run is', 'finished runs are')} missing in {folder}: {names}. "
+        "There is no other copy of a result, so nothing is started. Did the campaign run in "
+        "another folder? Start it there. Was something moved? Bring it back. Is it gone for good? "
+        f"Move {queue} away: the next start takes over what is there, and makes only the rest "
+        "again."
+    )
+
+
 def start_again(campaign: str) -> str:
     return f"Go on with `uv run tryout run {campaign}`: every finished run is kept."
 

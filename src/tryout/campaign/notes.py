@@ -28,15 +28,17 @@ def result(run: RunRecord) -> str:
 
 def write(campaign: str, day: date) -> None:
     """The page of ``day``, by the clock of UTC, by which the allowance goes. A day has none if
-    nothing ran and nothing stood still for long. A page that can't be written now, as on a full
-    disk, is no reason to stop: the next one is made anew."""
+    nothing ran and nothing stood still for long. It stays as it is while finished runs are missing,
+    or it would lose what it says of them. A page that can't be written now, as on a full disk, is
+    no reason to stop: the next one is made anew."""
     with contextlib.suppress(Exception):
-        if text := _page(campaign, day):
+        lanes, missing = _queue(campaign)
+        if not missing and (text := _page(campaign, day, lanes)):
             path = config.REPO_ROOT / "campaigns" / campaign / "days" / f"{day.isoformat()}.md"
             store.write_bytes_atomic(path, text.encode())
 
 
-def _page(campaign: str, day: date) -> str | None:
+def _page(campaign: str, day: date, lanes: list[LaneStatus]) -> str | None:
     runs = [run for run in store.list_runs(campaign) if stills.day_of(run.ended_at) == day]
     stood = [
         still
@@ -55,7 +57,7 @@ def _page(campaign: str, day: date) -> str | None:
         lines.append("No run ended on this day.")
     if stood:
         lines += ["", "The campaign stood still:", "", *(_line(still, day) for still in stood)]
-    if lanes := _lanes(campaign):
+    if lanes:
         lines += ["", *_so_far(lanes, {still.reason for still in stood if still.ended is None})]
     return "\n".join(lines) + "\n"
 
@@ -73,12 +75,13 @@ def _at(moment: datetime, day: date) -> str:
     return f"{moment:%H:%M}" if moment.date() == day else f"{moment:%H:%M on %-d %B}"
 
 
-def _lanes(campaign: str) -> list[LaneStatus]:
+def _queue(campaign: str) -> tuple[list[LaneStatus], list[str]]:
+    """What it says of the lanes, and which finished runs are missing."""
     path = config.QUEUE_DIR / f"{campaign}.sqlite"
     if not path.is_file():
-        return []
+        return [], []
     with closing(db.init_db(path)) as conn:
-        return db.lane_status(conn)
+        return db.lane_status(conn), db.missing(conn)
 
 
 def _so_far(lanes: list[LaneStatus], said: set[str]) -> list[str]:

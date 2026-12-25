@@ -248,6 +248,17 @@ def running(conn: sqlite3.Connection) -> list[Job]:
     return [_job(conn, row["job_id"]) for row in rows.fetchall()]
 
 
+def missing(conn: sqlite3.Connection) -> list[str]:
+    """The runs that gave a job its result, and whose folder is not in ``runs/``, where it is the
+    only copy."""
+    rows = conn.execute("SELECT campaign, run_id FROM jobs WHERE state = 'done' ORDER BY run_id")
+    return [
+        row["run_id"]
+        for row in rows.fetchall()
+        if not (store.run_dir(row["campaign"], row["run_id"]) / "run.json").is_file()
+    ]
+
+
 def adopt(conn: sqlite3.Connection, run: RunRecord) -> bool:
     """Tell the queue of a run that it does not know, as after its file was lost. The job counts
     as at work under that name, to be settled by what the run's folder says."""

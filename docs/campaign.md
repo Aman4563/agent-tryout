@@ -28,4 +28,8 @@ this takes days, and the runner does it alone. `NAME` is that of the campaign's 
   images. Otherwise it refuses to go on, until all is as it was or you accept the change with
   `--amend-manifest --reason "why"`, which the report shows. The script's check refuses such a change,
   so accept it once with `uv run tryout run NAME --amend-manifest --reason "why"`.
+- **`runs/` is the only copy of the results** until the report is made, and git does not know it. If
+  the campaign runs in a worktree of its own, lock that with `git worktree lock FOLDER`: otherwise
+  `git worktree remove` deletes the results with it, without a question. Every start looks whether all
+  finished runs are there, and begins nothing if one is missing.
 - **At the end:** `uv run tryout report --campaign NAME`. The runs are in `runs/NAME/`.

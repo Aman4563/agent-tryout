@@ -26,9 +26,10 @@ def status(campaign_id: str) -> str:
     path = config.QUEUE_DIR / f"{campaign_id}.sqlite"
     lanes: list[LaneStatus] = []
     at_work: list[Job] = []
+    missing: list[str] = []
     if path.is_file():
         with closing(db.init_db(path)) as conn:
-            lanes, at_work = db.lane_status(conn), db.running(conn)
+            lanes, at_work, missing = db.lane_status(conn), db.running(conn), db.missing(conn)
     who = holder()
     mine = who is not None and who.campaign == campaign_id
     kept = stills.look(campaign_id)
@@ -41,6 +42,8 @@ def status(campaign_id: str) -> str:
     lines = [f"Campaign {campaign_id}: {done} of {total} jobs have their result."]
     if not lanes:
         lines = [f"Campaign {campaign_id} has not begun."]
+    if missing:
+        lines.append(words.missing(missing, campaign_id))
     if who is not None and mine:
         lines.append(f"A runner has been at work since {words.when(who.since)}.")
         lines += [

@@ -144,6 +144,7 @@ def _open(
 ) -> tuple[sqlite3.Connection, Manifest, int]:
     """The queue with every job in it, what the runs are made with, and how many jobs are new."""
     campaign, say = setup.campaign, patience.journal.say
+    check_results(campaign.id)
     patience.for_docker()
     before = manifest.read(campaign.id)
     images = manifest.images(setup)
@@ -158,6 +159,17 @@ def _open(
     except BaseException:
         conn.close()
         raise
+
+
+def check_results(campaign: str) -> None:
+    """Refuse to go on without the runs that are finished: in the wrong folder, or if somebody took
+    them away, the queue would still say that they are done."""
+    path = config.QUEUE_DIR / f"{campaign}.sqlite"
+    if not path.is_file():
+        return
+    with closing(db.init_db(path)) as conn:
+        if gone := db.missing(conn):
+            raise Refused(words.missing(gone, campaign))
 
 
 def _leave_out_dropped(
@@ -325,6 +337,10 @@ class Runner:
         job = db.claim_next(self.conn, lane.lane, now)
         if job is None:
             db.halt_lane(self.conn, lane.lane, words.LEFTOVERS)
+            return
+        if not _never_booked(str(job.run_id)):
+            self.say(f"{job.run_id} had begun once before, and its folder is gone.")
+            self._finish(job, "retry", "lost", count_attempt=False)
             return
         self.journal.step("claimed", of=job)
         done = sum(status.done + status.dropped for status in db.lane_status(self.conn))
@@ -607,7 +623,8 @@ def _correct(run_id: str, tokens: tuple[int, int], a_run: float) -> float:
 
 def _never_booked(run_id: str) -> bool:
     """Whether a run has used nothing, as its agent never began. Then its booking is gone, and it
-    can be made under the same name."""
+    can be made under the same name. A name that has used something is not free, also if the queue
+    knows nothing of it, as after its file was lost."""
     with allowance._bookings() as found:
         booking = found.get(run_id)
         if booking is not None and (booking.end is None or booking.cost > 0):
