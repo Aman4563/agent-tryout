@@ -73,6 +73,11 @@ ignore_globs:
   - __pycache__
   - "*.pyc"
   - .pytest_cache
+  # A virtual environment beside the code holds a link to the image's Python, and one link out of
+  # the workspace gets all of a change refused. Such a folder is no part of any fix.
+  - .venv
+  - venv
+  - .tox
 target_package: click
 # The test runner that click gives its users, and its documentation: neither is a test.
 split_overrides:

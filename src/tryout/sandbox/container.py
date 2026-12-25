@@ -351,7 +351,8 @@ class AgentSandbox:
         says which stream. The same goes for a workspace over its cap (see ``disk``). If a file
         cannot be written, as on a full disk, the agent is killed too, and ``unwritten`` says so.
         But if its workspace is over the cap then, the agent filled the disk itself, and that
-        alone is told. On timeout: SIGTERM to every process but PID 1, ``grace_s`` seconds, then
+        alone is told. It is killed also once the computer's disk is full, whoever filled it.
+        On timeout: SIGTERM to every process but PID 1, ``grace_s`` seconds, then
         SIGKILL. After any exit, processes the agent left behind are killed
         (``kill_leftovers``); a cleanup that fails or stalls is recorded, never raised.
         ``wall_s`` leaves that last cleanup out.
@@ -417,7 +418,10 @@ class AgentSandbox:
         try:
             try:
                 while proc.poll() is None:
-                    if over_cap.is_set() or unwritten.is_set() or watch.over.is_set():
+                    # A full disk ends it too: a deleted file that is still open is in no count
+                    # of the workspace, and could go on to take all that is left.
+                    stop = over_cap.is_set() or unwritten.is_set()
+                    if stop or watch.over.is_set() or watch.full.is_set():
                         # Killing the docker client would leave the agent running in the container.
                         self._signal_all("KILL")
                         self._reap(proc, _KILL_WAIT_S)
@@ -448,7 +452,8 @@ class AgentSandbox:
         return ExecResult(
             exit_code=code,
             timed_out=timed_out,
-            oom=code == 137 and not timed_out and not lost and cap is None,
+            # Also 137 if we ended it for a full disk.
+            oom=code == 137 and not (timed_out or lost or watch.full.is_set()) and cap is None,
             wall_s=wall_s,
             capped=cap,
             unwritten=lost,
