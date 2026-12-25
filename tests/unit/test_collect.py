@@ -69,7 +69,34 @@ def test_diff_trees_ignores_dotgit_and_forces_ignored_files(staging: Path) -> No
     assert "+two" in diff
     assert "new.log" in diff and "+hidden by gitignore" in diff
     assert "secret/x.py" in diff
-    assert list(staging.iterdir()) == [], "diff_trees must clean up after itself"
+    assert not staging.exists(), "all of it happens beside the diff"
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_both_trees_are_unpacked_beside_the_diff_and_leave_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    """That is the run's own folder. If the run is killed in the middle, the next start removes
+    it, and with it what the agent left."""
+    run = tmp_path / "run"
+    run.mkdir()
+    seen: list[tuple[Path, list[str]]] = []
+    real = collect._scan_changed
+
+    def scan(git: collect.HostGit, tree: Path, work: Path, *rest: Any) -> None:
+        seen.append((work.parent, sorted(path.name for path in tree.iterdir())))
+        if fails:
+            raise RuntimeError("made up")
+        real(git, tree, work, *rest)
+
+    monkeypatch.setattr(collect, "_scan_changed", scan)
+    final = make_tar({"./a.txt": b"two\n"})
+    try:
+        write_diff(BASE, final, run / "agent.diff", secrets=[], ids=[])
+    except RuntimeError:
+        assert fails
+    assert seen == [(run, ["a.txt"])]
+    assert [path.name for path in run.iterdir()] == ([] if fails else ["agent.diff"])
 
 
 def test_diff_trees_deletion_and_no_change() -> None:

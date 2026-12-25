@@ -22,11 +22,12 @@ import pytest
 from tests.unit import campaign_world as world
 from tests.unit.campaign_world import NO_CONNECTION, Scene, recorded, rejected, relay_says
 from tests.unit.gitutil import commit_all
+from tests.unit.trees import tar_of
 from tryout import config
 from tryout.campaign import clock, loop, machine, manifest
 from tryout.queue import db
-from tryout.sandbox import allowance
-from tryout.spike import Plan
+from tryout.sandbox import allowance, collect
+from tryout.spike import DIFF, Plan
 
 START = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)
 FIRST, SECOND = "click-1.hosted.s1.a1", "click-2.hosted.s1.a1"
@@ -419,3 +420,49 @@ def test_the_day_pages_do_not_depend_on_who_wrote_them(small: World) -> None:
 
 def test_what_the_tests_leave_is_not_in_the_real_places() -> None:
     assert not (config.REPO_ROOT / "campaigns" / world.CAMPAIGN).exists()
+
+
+# --- In the middle of a file ---
+
+
+def in_the_diff(scene: Scene) -> None:
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        collect._scan_changed = lambda *args: die()
+        base, final = (tar_of({"a.py": f"x = {number}\n"}) for number in (1, 2))
+        collect.write_diff(base, final, staging / DIFF, secrets=[], ids=[])
+
+    scene.leaves[FIRST] = left
+
+
+def test_killed_while_the_change_is_written_both_workspaces_go_with_the_run(small: World) -> None:
+    """The one before the agent and the one after it are unpacked then."""
+    assert small.start(in_the_diff) is None
+    assert list((small.path / "cache" / "staging").rglob("a.py")), "it was in the middle"
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    small.check(AGAIN, SECOND)
+
+
+@pytest.mark.parametrize("nth", [1, 2], ids=["booked", "settled"])
+def test_killed_while_the_allowance_is_written_the_last_one_stands(small: World, nth: int) -> None:
+    ledger = small.path / "cache" / "allowance.json"
+
+    def in_the_ledger(scene: Scene) -> None:
+        real, writes = os.replace, count(1)
+
+        def replace(source: Any, to: Any) -> None:
+            if Path(to) == ledger and next(writes) == nth:
+                die()
+            real(source, to)
+
+        os.replace = replace
+
+    assert small.start(in_the_ledger) is None
+    booked = json.loads(ledger.read_text()) if ledger.exists() else {}
+    # What a run used is not known if its runner died: its whole budget counts.
+    assert {name: found["end"] for name, found in booked.items()} == (
+        {FIRST: None} if nth > 1 else {}
+    )
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    small.check(AGAIN, SECOND)

@@ -672,7 +672,8 @@ def write_diff(
     The diff goes from git straight to a file in the private work folder, never through
     memory, and moves to ``dest`` only once whole: over ``config.MAX_DIFF_BYTES``, or with git
     over ``GIT_DIFF_MAX_BYTES`` of memory, git is stopped and DiffTooLargeError raised, and no
-    diff is written.
+    diff is written. The work folder, with both trees, lies beside ``dest``, in the run's own
+    folder: what removes that of a run that was killed removes it too.
 
     Raises UnsafeTreeError if either tree fails the member checks, SecretInTreeError if a
     changed file holds a secret (its message also names new identifiers, if any), and
@@ -681,8 +682,7 @@ def write_diff(
     and a git call gets only the time left: past it, RedactionBudgetError. The work folder is
     removed on every path.
     """
-    config.STAGING.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=config.STAGING, prefix="diff-") as tmp:
+    with tempfile.TemporaryDirectory(dir=dest.parent, prefix="diff-") as tmp:
         git_dir, tree = Path(tmp) / "git", Path(tmp) / "tree"
         tree.mkdir()
         git = HostGit(git_dir, tree, deadline=deadline)
@@ -706,7 +706,7 @@ def write_diff(
                 "diff", "--cached", "--binary", "--no-color", "--no-ext-diff", "HEAD",
                 max_bytes=config.MAX_DIFF_BYTES,
             )  # fmt: skip
-        shutil.move(patch, dest)
+        os.replace(patch, dest)
 
 
 def _safe_home_path(rel: str) -> str:
