@@ -33,6 +33,7 @@ class Limits(Strict):
     # After a run in which the model answered nothing, by how many there were in a row. The last
     # one holds for all that follow, for as long as it takes.
     outage_pause_minutes: list[float] = Field(default=[30, 60, 120, 240, 360], min_length=1)
+    fault_pause_minutes: float = Field(default=5, ge=0)  # after a fault of ours, which may pass
     max_harness_errors: int = Field(default=3, ge=1)
     max_relay_faults: int = Field(default=2, ge=0)  # of one job; at one more the lane halts
     max_attempts: int = Field(default=3, ge=1)
@@ -107,20 +108,16 @@ class Governor:
         run: RunRecord,
         exit_class: ExitClass,
         scan_findings: int,
-        disk_free_gb: float,
         relay_faults: int = 0,
         unanswered: int = 0,
     ) -> list[Action]:
-        """Secrets that survived redaction stop everything, and the run is left as it is. A full
-        disk stops everything too, but the run is settled first like any other. ``relay_faults``:
-        how many runs of this job the relay has ended, this one included. ``unanswered``: how many
-        runs of this lane in a row, this one included, had no answer of the model at all."""
+        """Secrets that survived redaction stop everything, and the run is left as it is.
+        ``relay_faults``: how many runs of this job the relay has ended, this one included.
+        ``unanswered``: how many runs of this lane in a row, this one included, had no answer of
+        the model at all."""
         if scan_findings > 0:
             return [HaltAll("redaction failure")]
-        actions = self._settle(run, exit_class, relay_faults, unanswered)
-        if disk_free_gb < self._limits.disk_floor_gb:
-            actions.append(HaltAll("disk"))
-        return actions
+        return self._settle(run, exit_class, relay_faults, unanswered)
 
     def _settle(
         self, run: RunRecord, exit_class: ExitClass, relay_faults: int, unanswered: int
@@ -139,7 +136,7 @@ class Governor:
             return [HaltLane(words), Retry(count_attempt=False)]
         # The provider ended it, not the agent. Some time may cure the provider.
         if run.given_back is not None:
-            return [PauseLane(self._until(None)), Retry(count_attempt=False)]
+            return [PauseLane(self._until(run, None)), Retry(count_attempt=False)]
         # Before what the output reads like: a spent budget can read like a rate limit.
         if run.exit in _ENDED_BY:
             return [Done(_ENDED_BY[run.exit])]
@@ -147,7 +144,7 @@ class Governor:
             stop = HaltLane(f"{exit_class.reason or 401}: owner sign-in needed")
             return [stop, Retry(count_attempt=False)]
         if "rate_limited" in ends:
-            until = self._until(exit_class.reset_at)
+            until = self._until(run, exit_class.reset_at)
             if exit_class.reset_at is None and unanswered:
                 until = self._after_silence(run, unanswered)
             return [PauseLane(until), Retry(count_attempt=False)]
@@ -162,18 +159,20 @@ class Governor:
                 stop = HaltLane(f"{errors} harness errors in a row")
                 return [Retry(count_attempt=False), stop]
             self._errors[lane] = errors
-            return [Retry(count_attempt=False)]
+            pause = PauseLane(run.ended_at + timedelta(minutes=self._limits.fault_pause_minutes))
+            return [pause, Retry(count_attempt=False)]
         # A crash is the agent's result.
         return [Done()]
 
+    # Pauses count from the end of the run: a new runner that has to store one once more stores the
+    # same.
+
     def _after_silence(self, run: RunRecord, in_a_row: int) -> datetime:
-        """The pause counts from the end of the run: a new runner that has to store it once more
-        stores the same."""
         steps = self._limits.outage_pause_minutes
         return run.ended_at + timedelta(minutes=steps[min(max(in_a_row, 1), len(steps)) - 1])
 
-    def _until(self, reset_at: datetime | None) -> datetime:
+    def _until(self, run: RunRecord, reset_at: datetime | None) -> datetime:
         now = self._clock()
         if reset_at is not None and reset_at.tzinfo is not None and reset_at > now:
             return min(reset_at, now + timedelta(hours=self._limits.max_pause_hours))
-        return now + timedelta(minutes=self._limits.default_pause_minutes)
+        return run.ended_at + timedelta(minutes=self._limits.default_pause_minutes)

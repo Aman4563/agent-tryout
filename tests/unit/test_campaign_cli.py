@@ -22,7 +22,7 @@ from tryout import cli, config
 from tryout.campaign import doctor, loop
 from tryout.campaign.doctor import Check
 from tryout.cli import app
-from tryout.sandbox import docker
+from tryout.sandbox import docker, leftovers
 
 
 @pytest.fixture
@@ -99,6 +99,20 @@ def test_a_mistake_of_its_own_is_told_and_its_details_are_kept(
     assert last["step"] == "crashed" and "in fails" in last["detail"]
 
 
+def test_what_fails_for_ten_minutes_is_no_mistake_and_is_told_in_a_sentence(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def slow() -> None:
+        raise subprocess.TimeoutExpired(["docker", "ps", "-aq"], 60)
+
+    monkeypatch.setattr(leftovers, "sweep", slow)
+    result = tryout("run", "small")
+    assert result.exit_code == 1 and "mistake" not in result.output
+    last = result.output.strip().splitlines()[-1]
+    assert "`docker ps` did not end within 60 seconds, again and again for ten minutes" in last
+    assert "restart" in last and "uv run tryout run small" in last
+
+
 def test_ctrl_c_ends_it_and_says_how_to_go_on(
     scene: Scene, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -147,9 +161,11 @@ def waiting(folder: Path, **how: Any) -> subprocess.Popen[bytes]:
     return subprocess.Popen(argv, env=env, cwd=here, **how)
 
 
-@pytest.mark.parametrize("sent", [signal.SIGINT, signal.SIGTERM])
+@pytest.mark.parametrize(
+    ("sent", "why"), [(signal.SIGINT, "Ctrl-C"), (signal.SIGTERM, "shut down")]
+)
 def test_a_runner_that_waits_ends_at_once_when_it_is_told_to(
-    scene: Scene, tmp_path: Path, sent: signal.Signals
+    scene: Scene, tmp_path: Path, sent: signal.Signals, why: str
 ) -> None:
     process = waiting(tmp_path, stdout=subprocess.PIPE)
     try:
@@ -160,6 +176,7 @@ def test_a_runner_that_waits_ends_at_once_when_it_is_told_to(
         rest = process.communicate(timeout=20)[0]
         assert process.returncode == 130 and b"Stopped" in rest
         assert time.monotonic() - began < 10
+        assert why in tryout("status", "small").output
     finally:
         process.kill()
         process.wait(timeout=10)
@@ -178,6 +195,7 @@ def test_a_closed_window_ends_it_and_is_no_mistake(scene: Scene, tmp_path: Path)
         process.wait(timeout=20)
         log = config.LOGS / "small.jsonl"
         assert "crashed" not in (log.read_text() if log.exists() else "")
+        assert "its window was closed" in tryout("status", "small").output
     finally:
         process.kill()
         process.wait(timeout=10)

@@ -35,7 +35,18 @@ nothing, a job loses nothing either: such a run is none of the attempts or runs 
   network. The first two are a pause in the queue, so *after a crash* the next start waits as well,
   or goes on if the time has come. How long an outage has lasted, and so the length of the pause, is
   counted from the folders of the runs. The others are looked at again before every run.
+- Failing: a step of the runner's own fails, and may pass. It is tried again for ten minutes, by a
+  clock that sleeps with the computer. A claim of which nothing came is taken back, so that all the
+  tries cost a job none of its runs. *After a crash* the ten minutes begin anew.
 - Stopped for a person: the queue says why, and it stays so over every restart, until the owner
   starts it with ``--resume``.
 - Finished: every job is ``done`` or ``dropped``. Another start changes nothing.
+
+**A standstill** of more than ten minutes, whatever the reason, is told on the screen, in
+``status`` and on the page of the day. ``stills.py`` keeps it in a file beside the queue: why, since
+when, until when, and whether the owner has heard of it. *After a crash* the next runner goes on
+with it if the reason is still there. It is told first and written down as told then, so a crash in
+between tells it twice, and never not at all. A runner that ends leaves its reason in the same file.
+One that is cut off cannot, so the next one writes down how long nobody was at work, by the last
+sign of life.
 """

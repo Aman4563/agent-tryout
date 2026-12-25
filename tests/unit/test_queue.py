@@ -30,6 +30,7 @@ from tryout.queue.db import (
     requeue_stale,
     resume_lane,
     running,
+    unclaim,
 )
 from tryout.queue.governor import Governor, Limits, PauseLane, Retry
 from tryout.schema import Campaign
@@ -175,7 +176,7 @@ def test_429_pauses_lane_until_reset(conn: sqlite3.Connection) -> None:
     governor = Governor(LANES, clock=lambda: T)
     record = factories.run_record().model_copy(update={"config_id": "one", "exit": "rate_limited"})
     reset = T + timedelta(minutes=10)
-    actions = governor.decide(record, ExitClass("rate_limited", reset), 0, 100.0)
+    actions = governor.decide(record, ExitClass("rate_limited", reset), 0)
     assert actions == [PauseLane(reset), Retry(count_attempt=False)]
     pause_lane(conn, "a", reset, "rate limited")
     finish(conn, job, "retry", "rate_limited", count_attempt=False, now=T)
@@ -318,6 +319,20 @@ def test_finish_tells_what_became_of_the_job(conn: sqlite3.Connection) -> None:
     dropped = finish(conn, claim(conn), "retry", "x", count_attempt=False, now=T, limits=limits)
     assert dropped.state == "dropped"
     assert finish(conn, claim(conn), "done", None, now=T).state == "done"
+
+
+def test_a_claim_of_which_nothing_came_is_as_if_it_had_not_been(conn: sqlite3.Connection) -> None:
+    enqueue(conn, campaign(tasks=1), LANES)
+    first = claim(conn)
+    for _ in range(20):
+        unclaim(conn, first)
+        again = claim(conn)
+        assert (again.run_id, again.runs, again.attempts) == (first.run_id, 1, 1)
+    # Only the run that holds the job can let it go.
+    finish(conn, again, "retry", "x", now=T)
+    second = claim(conn)
+    unclaim(conn, first)
+    assert running(conn) == [second]
 
 
 def test_a_lane_that_stands_still_says_why(conn: sqlite3.Connection) -> None:

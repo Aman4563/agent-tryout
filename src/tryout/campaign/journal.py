@@ -3,6 +3,7 @@ file that stays on this computer."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -26,14 +27,21 @@ class Journal:
     def path(self) -> Path:
         return config.LOGS / f"{self.campaign}.jsonl"
 
+    def clean(self, text: str) -> str:
+        """The text without anything that looks like a secret."""
+        return Redactor(self.known).redact_text(text)[0]
+
     def step(self, step: str, detail: str = "", of: Job | RunRecord | None = None) -> None:
+        """Write a line. If the disk is full or the file gone there is none, and the work goes
+        on."""
         line = {
             "ts": clock.now().isoformat(timespec="seconds"),
             "run_id": of.run_id if of else None,
             "lane": self.lanes.get(of.config_id) if of else None,
             "step": step,
-            "detail": Redactor(self.known).redact_text(detail)[0],
+            "detail": self.clean(detail),
         }
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with open(self.path, "a", encoding="utf-8") as log:
-            log.write(json.dumps(line, ensure_ascii=False) + "\n")
+        with contextlib.suppress(OSError):
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.path, "a", encoding="utf-8") as log:
+                log.write(json.dumps(line, ensure_ascii=False) + "\n")

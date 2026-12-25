@@ -460,7 +460,7 @@ def _ending_as_on_ctrl_c() -> Iterator[None]:
     def interrupt(number: int, frame: FrameType | None) -> None:
         for each in signals:
             signal.signal(each, signal.SIG_IGN)
-        raise KeyboardInterrupt
+        raise KeyboardInterrupt(number)  # a campaign says which one it was
 
     before = {each: signal.getsignal(each) for each in signals}
     for each in signals:
@@ -481,6 +481,7 @@ def _in_plain_words(command: str, campaign: str) -> Iterator[None]:
     """Whatever goes wrong is told in a sentence. The exit code is 2 for something that is
     refused, 130 after Ctrl-C and 1 for the rest."""
     from tryout.campaign.journal import Journal
+    from tryout.campaign.patience import GaveUp
     from tryout.campaign.setup import Refused
     from tryout.sandbox.allowance import LedgerError
 
@@ -489,7 +490,7 @@ def _in_plain_words(command: str, campaign: str) -> Iterator[None]:
             yield
     except typer.Exit:
         raise
-    except (Refused, LedgerError) as error:
+    except (Refused, LedgerError, GaveUp) as error:
         _tell(f"tryout {command}: {error}", err=True)
         raise typer.Exit(2 if isinstance(error, Refused) else 1) from None
     except KeyboardInterrupt:  # what that means was said where it happened

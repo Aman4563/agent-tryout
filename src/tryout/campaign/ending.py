@@ -31,13 +31,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
+from tryout import store
 from tryout.agents.base import AgentAdapter, ExitClass, RawArtifacts
 from tryout.grade.apply import HarnessVoid
 from tryout.grade.gates import check_egress
 from tryout.queue.governor import NO_ANSWER, REFUSED
 from tryout.sandbox.egress import ProxyEntry, read_proxy_log
 from tryout.sandbox.relay import TEMPLATE_TOKENS, RelayEntry, RelayLog, read_relay_log
-from tryout.schema import AgentConfig, Event, RunExit, TokenLimits, log_complete
+from tryout.schema import AgentConfig, Event, RunExit, RunRecord, TokenLimits, log_complete
 
 OUTAGE = "the model's service failed at the end of the run"
 BROKEN_REPLIES = (
@@ -217,6 +218,20 @@ def answered(folder: Path) -> bool | None:
     """Whether the model answered at all in a kept run, or None if there is no telling."""
     log = relay_log(folder)
     return None if log is None else _answered(log)
+
+
+def silence(runs: list[RunRecord]) -> list[RunRecord]:
+    """Which of these runs of a lane came after the model's last answer, the first of them first.
+    It is read from their folders, so it is the same after a restart. A run of which there is no
+    telling is left out."""
+    row: list[RunRecord] = []
+    for run in sorted(runs, key=lambda run: run.ended_at, reverse=True):
+        spoke = answered(store.run_dir(run.campaign, run.run_id))
+        if spoke:
+            break
+        if spoke is False:
+            row.append(run)
+    return row[::-1]
 
 
 def _answered(log: RelayLog) -> bool:

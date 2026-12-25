@@ -231,6 +231,17 @@ def finish(
         return _settle(conn, job, outcome, error, count_attempt, _utc(now), limits, free)
 
 
+def unclaim(conn: sqlite3.Connection, job: Job) -> None:
+    """Take back a claim of which nothing came: no agent began, and nothing of its run is left. The
+    next claim takes the same name."""
+    with _writing(conn):
+        conn.execute(
+            "UPDATE jobs SET state = 'retry', attempts = attempts - 1, runs = runs - 1,"
+            " run_id = NULL WHERE job_id = ? AND state = 'running' AND run_id = ?",
+            (job.job_id, job.run_id),
+        )
+
+
 def running(conn: sqlite3.Connection) -> list[Job]:
     """The jobs that a run holds, or held when its runner died."""
     rows = conn.execute("SELECT job_id FROM jobs WHERE state = 'running' ORDER BY run_id")

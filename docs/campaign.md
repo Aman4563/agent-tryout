@@ -7,8 +7,12 @@ this takes days, and the runner does it alone. `NAME` is that of the campaign's 
   campaign needs, as `uv run tryout doctor NAME` does, and stops with what is missing. Leave the window
   and the computer's lid open: it only keeps the Mac from falling asleep by itself. When the day's
   allowance is used up, the runner says when it goes on (at 00:05 UTC) and waits.
-- **Watch:** `uv run tryout status NAME` in another window. `campaigns/NAME/days/` has a page for every
-  day with a run, and a notice on the screen says when the runner has ended or needs you.
+- **Watch:** `uv run tryout status NAME` in another window says how far it is and, if it stands still,
+  why and since when. A notice on the screen comes when it has stood still for ten minutes, once for
+  each reason, and when the runner ends. `campaigns/NAME/days/` has a page for every day with a run or
+  a standstill.
+- **Docker or the network is gone:** the runner waits, however long it takes, and goes on by itself.
+  Anything else that fails is tried again for ten minutes. Then the runner ends and says why.
 - **The model's service is down:** there is nothing to do. The runner tries again after half an hour,
   then after one, two and four hours, then every six, for as long as it takes. No such run is a result
   and no job is lost to it. After three in a row there is a notice on the screen, then one a day.

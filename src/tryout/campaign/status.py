@@ -9,12 +9,13 @@ from datetime import timedelta
 from statistics import median
 
 from tryout import config, store
-from tryout.campaign import clock, words
+from tryout.campaign import clock, ending, stills, words
 from tryout.campaign.lock import holder
 from tryout.campaign.setup import Setup, load
+from tryout.campaign.stills import Kept, Still
 from tryout.grade.failure import not_graded
 from tryout.queue import db
-from tryout.queue.db import LaneStatus
+from tryout.queue.db import Job, LaneStatus
 from tryout.queue.governor import load_limits
 from tryout.sandbox import allowance
 from tryout.schema import RunRecord
@@ -23,42 +24,74 @@ from tryout.schema import RunRecord
 def status(campaign_id: str) -> str:
     setup = load(campaign_id)
     path = config.QUEUE_DIR / f"{campaign_id}.sqlite"
-    if not path.is_file():
-        start = f"uv run tryout run {campaign_id}"
-        return f"Campaign {campaign_id} has not begun. Start it with `{start}`."
-    with closing(db.init_db(path)) as conn:
-        lanes, at_work = db.lane_status(conn), db.running(conn)
+    lanes: list[LaneStatus] = []
+    at_work: list[Job] = []
+    if path.is_file():
+        with closing(db.init_db(path)) as conn:
+            lanes, at_work = db.lane_status(conn), db.running(conn)
     who = holder()
     mine = who is not None and who.campaign == campaign_id
+    kept = stills.look(campaign_id)
+    # What it stands still for now, or what ended the last runner.
+    still = next((still for still in kept.stills[-1:] if still.ended is None), None)
+    waits = mine and still is not None and not still.over
+    open_ = [lane for lane in lanes if lane.done + lane.dropped < lane.total]
+
     done, total = sum(lane.done for lane in lanes), sum(lane.total for lane in lanes)
     lines = [f"Campaign {campaign_id}: {done} of {total} jobs have their result."]
+    if not lanes:
+        lines = [f"Campaign {campaign_id} has not begun."]
     if who is not None and mine:
         lines.append(f"A runner has been at work since {words.when(who.since)}.")
         lines += [
             f"Now: {job.task_id}, pass {job.sample} of {setup.campaign.samples}, as {job.run_id}."
             for job in at_work
         ]
-    elif open_ := [lane for lane in lanes if lane.done + lane.dropped < lane.total]:
-        lines.append("No runner is at work.")
-        if any(lane.state != "halted" for lane in open_):
-            lines[-1] += f" Go on with `uv run tryout run {campaign_id}`."
+    elif open_ or not lanes:
+        lines.append(f"No runner is at work.{_last_runner(campaign_id, kept, still)}")
+        if any(lane.state != "halted" for lane in lanes) or not lanes:
+            how = "Go on" if lanes else "Start it"
+            lines[-1] += f" {how} with `uv run tryout run {campaign_id}`."
         lines += [f"{job.run_id} was cut off, and is looked at first." for job in at_work]
-    lines += ["", *_table(setup, lanes, mine), ""]
+    if lanes:
+        lines += ["", *_table(setup, lanes, mine, waits), ""]
+    if waits and still is not None:
+        lines.append(words.stands_still(still.reason, still.todo, still.since))
     floor = load_limits().disk_floor_gb
-    for lane in lanes:
+    for lane in open_:
         if lane.state == "halted":
             why = words.stopped(lane.reason or "", campaign_id, floor)
             lines.append(f"{lane.lane} waits for you. {why}")
-        elif _waits(lane) and lane.until is not None:
+        elif not waits and _waits(lane) and lane.until is not None:
             lines.append(f"{lane.lane} goes on at {words.when(lane.until)}: {lane.reason}.")
+        elif not waits and (silence := ending.silence(_runs_of(setup, lane.lane))):
+            lines.append(words.silence(silence))
     return "\n".join(lines).rstrip()
+
+
+def _last_runner(campaign_id: str, kept: Kept, still: Still | None) -> str:
+    """How the last runner ended, if it was not at the end of the campaign."""
+    if still is not None and still.over:
+        return f" The last one stopped at {words.when(still.since)}: {still.reason}."
+    sign = stills.last_sign(campaign_id)
+    if not kept.running or sign is None:
+        return ""
+    return (
+        " The last one was cut off, as by a crash or a power cut. Its last sign is from "
+        f"{words.when(sign)}."
+    )
+
+
+def _runs_of(setup: Setup, lane: str) -> list[RunRecord]:
+    runs = store.list_runs(setup.campaign.id)
+    return [run for run in runs if setup.lanes.get(run.config_id) == lane]
 
 
 def _waits(lane: LaneStatus) -> bool:
     return lane.state == "paused" and lane.until is not None and lane.until > clock.now()
 
 
-def _table(setup: Setup, lanes: list[LaneStatus], at_work: bool) -> list[str]:
+def _table(setup: Setup, lanes: list[LaneStatus], at_work: bool, waits: bool) -> list[str]:
     head = ("agent", "state", "done", "to be made again", "given up", "still to do")
     rows = [head]
     for lane in lanes:
@@ -68,7 +101,7 @@ def _table(setup: Setup, lanes: list[LaneStatus], at_work: bool) -> list[str]:
             state = "finished"
         elif lane.state == "halted":
             state = "waits for you"
-        elif _waits(lane):
+        elif waits or _waits(lane):
             state = "waits"
         rows.append(
             (lane.lane, state, f"{lane.done}/{lane.total}", str(lane.retry), str(lane.dropped),
@@ -86,11 +119,7 @@ def _still(setup: Setup, lane: LaneStatus, left: int) -> str:
     allowance spreads it."""
     if not left:
         return "nothing"
-    runs = [
-        run
-        for run in store.list_runs(setup.campaign.id)
-        if setup.lanes.get(run.config_id) == lane.lane and not not_graded(run)
-    ]
+    runs = [run for run in _runs_of(setup, lane.lane) if not not_graded(run)]
     said = "not known yet"
     if runs:
         minutes = median((run.ended_at - run.started_at).total_seconds() / 60 for run in runs)

@@ -11,7 +11,7 @@ import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from tryout import config, freeze, store
@@ -20,9 +20,11 @@ from tryout.campaign import clock, ending, machine, manifest, notes, words
 from tryout.campaign.grading import Trouble, grade_kept
 from tryout.campaign.journal import Journal
 from tryout.campaign.lock import alone
+from tryout.campaign.patience import LONG_S, PASSING, GaveUp, Patience
 from tryout.campaign.run import held_a_key, make
-from tryout.campaign.setup import Keys, Setup, check_scanner, load
+from tryout.campaign.setup import Keys, Refused, Setup, check_scanner, load
 from tryout.campaign.setup import keys as read_keys
+from tryout.campaign.stills import Stills, day_of
 from tryout.grade.failure import not_graded
 from tryout.queue import db
 from tryout.queue.db import Job, LaneStatus
@@ -39,7 +41,8 @@ from tryout.queue.governor import (
     load_limits,
 )
 from tryout.sandbox import allowance, docker, leftovers
-from tryout.schema import Manifest, RunRecord
+from tryout.sandbox.allowance import LedgerError
+from tryout.schema import Campaign, Manifest, RunRecord
 
 End = Literal["finished", "time", "stopped"]
 
@@ -62,21 +65,11 @@ def run_campaign(
     for a change of what the campaign began with. Refused if it can't be run as it is."""
     setup = load(campaign_id)
     keys = Keys(None, {}) if enqueue_only else read_keys(setup)
-    with _runner(setup, keys, until, amend, say) as runner:
+    with _runner(setup, keys, until, amend, say, only_queue=enqueue_only) as runner:
         if enqueue_only:
             say(f"enqueued {runner.added}")
             return None
-        say(f"Campaign {campaign_id}: {runner.have()}.")
-        if resume:
-            runner.resume()
-        try:
-            runner.recover()
-            end = runner.work()
-        except KeyboardInterrupt:
-            runner.interrupted()
-            raise
-        runner.conclude(end)
-        return end
+        return runner.go_on(resume)
 
 
 def grade_campaign(campaign_id: str, *, say: Callable[[str], None] = print) -> list[str]:
@@ -84,12 +77,7 @@ def grade_campaign(campaign_id: str, *, say: Callable[[str], None] = print) -> l
     those that still have no grading."""
     setup = load(campaign_id)
     with _runner(setup, read_keys(setup), None, None, say) as runner:
-        try:
-            runner.recover()
-        except KeyboardInterrupt:
-            runner.interrupted()
-            raise
-        return [run.run_id for run in runner.ungraded()]
+        return runner.only_grade()
 
 
 @contextmanager
@@ -99,54 +87,82 @@ def _runner(
     until: datetime | None,
     amend: str | None,
     say: Callable[[str], None],
+    *,
+    only_queue: bool = False,
 ) -> Iterator[Runner]:
+    """The one runner on this computer. However it ends, it leaves the reason for ``status`` and
+    for the page of the day, and shows it on the screen, unless the owner has just stopped it. Who
+    is refused before that reads why where the command was given."""
     check_scanner()
-    campaign = setup.campaign
-    journal = Journal(campaign.id, say, setup.lanes, keys.known())
-    with alone(campaign.id):
+    name = setup.campaign.id
+    journal = Journal(name, say, setup.lanes, keys.known())
+    with alone(name):
+        stills = Stills(name, journal.clean, lambda day: notes.write(name, day))
+        patience = Patience(name, journal, stills)
+        if not only_queue:
+            stills.start()
+        runner = None
         try:
-            _wait_for_docker(journal, lambda: False)
-        except KeyboardInterrupt:
-            say("Stopped. Nothing had begun.")
+            conn, made_with, added = patience.through(lambda: _open(setup, patience, amend))
+            with closing(conn):
+                runner = Runner(
+                    setup, made_with, keys, conn, journal, stills, patience, until, added
+                )
+                yield runner
+        except KeyboardInterrupt as stop:
+            if runner is None:
+                say("Stopped. Nothing had begun.")
+            number = stop.args[0] if stop.args else None  # of the signal, if it was one
+            if not only_queue:
+                stills.stop(words.signalled(number), words.start_again(name), notice=bool(number))
             raise
-        before = manifest.read(campaign.id)
-        images = manifest.images(setup)
-        made_with = manifest.keep(setup, images, clock.now().astimezone(UTC).date(), amend)
-        if before is not None and len(made_with.amendments) > len(before.amendments):
-            changed = made_with.amendments[-1]["changed"]
-            say(f"The change is written down, and all further runs are made with it: {changed}.")
-        with closing(db.init_db(config.QUEUE_DIR / f"{campaign.id}.sqlite")) as conn:
-            added = db.enqueue(conn, campaign, setup.lanes)
-            runner = Runner(setup, made_with, keys, conn, journal, until, added)
-            runner.added -= runner._leave_out_dropped()
-            yield runner
+        except Exception as error:
+            if not only_queue:
+                stills.stop(*_why(error, name))
+            raise
 
 
-def _wait_for_docker(journal: Journal, too_late: Callable[[], bool]) -> bool:
-    return _wait_for(
-        lambda: machine.docker_answers(),
-        "Docker does not answer. Start Docker Desktop: the campaign goes on by itself as soon as "
-        "it does.",
-        journal,
-        too_late,
-    )
+def _why(error: Exception, campaign: str) -> tuple[str, str]:
+    """Why a runner ended by an error, and what to do."""
+    again = words.start_again(campaign)
+    if isinstance(error, (Refused, LedgerError)):  # it says so itself
+        return str(error).rstrip("."), again
+    if isinstance(error, GaveUp):
+        return error.reason, error.todo
+    log = config.LOGS / f"{campaign}.jsonl"
+    more = f"{again} If it stops once more, the last line of {log} has the details."
+    return f"a mistake of its own, {type(error).__name__}: {error}", more
 
 
-def _wait_for(
-    there: Callable[[], bool], missing: str, journal: Journal, too_late: Callable[[], bool]
-) -> bool:
-    """False if it got too late meanwhile."""
-    if there():
-        return True
-    journal.say(missing)
-    journal.step("waits", missing)
-    while not there():
-        if too_late():
-            return False
-        clock.sleep(clock.STEP_S)
-    journal.say("It does again.")
-    journal.step("goes on")
-    return True
+def _open(
+    setup: Setup, patience: Patience, amend: str | None
+) -> tuple[sqlite3.Connection, Manifest, int]:
+    """The queue with every job in it, what the runs are made with, and how many jobs are new."""
+    campaign, say = setup.campaign, patience.journal.say
+    patience.for_docker()
+    before = manifest.read(campaign.id)
+    images = manifest.images(setup)
+    made_with = manifest.keep(setup, images, clock.now().astimezone(UTC).date(), amend)
+    if before is not None and len(made_with.amendments) > len(before.amendments):
+        changed = made_with.amendments[-1]["changed"]
+        say(f"The change is written down, and all further runs are made with it: {changed}.")
+    conn = db.init_db(config.QUEUE_DIR / f"{campaign.id}.sqlite")
+    try:
+        added = db.enqueue(conn, campaign, setup.lanes)
+        return conn, made_with, added - _leave_out_dropped(conn, campaign, say)
+    except BaseException:
+        conn.close()
+        raise
+
+
+def _leave_out_dropped(
+    conn: sqlite3.Connection, campaign: Campaign, say: Callable[[str], None]
+) -> int:
+    """A task that was dropped since the campaign began is not run any more."""
+    if count := db.leave_out(conn, freeze.dropped() & set(campaign.task_ids)):
+        jobs = words.count(count, "job")
+        say(f"{jobs} of dropped tasks are not run: tasks/drops.jsonl says why.")
+    return count
 
 
 @dataclass
@@ -156,6 +172,8 @@ class Runner:
     keys: Keys
     conn: sqlite3.Connection
     journal: Journal
+    stills: Stills
+    patience: Patience
     until: datetime | None
     added: int  # jobs that were not in the queue before
     limits: Limits = field(default_factory=load_limits)
@@ -170,6 +188,38 @@ class Runner:
         lanes = db.lane_status(self.conn)
         done, total = sum(lane.done for lane in lanes), sum(lane.total for lane in lanes)
         return f"{done} of {total} jobs have their result"
+
+    def go_on(self, resume: bool) -> End:
+        """From where the last runner got to until the end of the campaign, or of this runner."""
+
+        def begin() -> None:
+            self.say(f"Campaign {self.id}: {self.have()}.")
+            if resume:
+                self.resume()
+
+        def work() -> End:
+            if not self.patience.for_docker(self._too_late):
+                return "time"
+            self.recover()
+            return self.work()
+
+        try:
+            self.patience.through(begin)
+            end = self.patience.through(work)
+            self.patience.through(lambda: self.conclude(end))
+        except KeyboardInterrupt:
+            self.interrupted()
+            raise
+        return end
+
+    def only_grade(self) -> list[str]:
+        try:
+            self.patience.through(self.recover)
+        except KeyboardInterrupt:
+            self.interrupted()
+            raise
+        self.stills.finish()
+        return [run.run_id for run in self.ungraded()]
 
     # --- What an earlier runner did not get to ---
 
@@ -236,7 +286,7 @@ class Runner:
 
     def work(self) -> End:
         while True:
-            self._leave_out_dropped()
+            _leave_out_dropped(self.conn, self.setup.campaign, self.say)
             unfinished = [s for s in db.lane_status(self.conn) if s.done + s.dropped < s.total]
             lanes = [lane for lane in unfinished if lane.state != "halted"]
             if not lanes:
@@ -247,20 +297,14 @@ class Runner:
             if self._too_late(start):
                 return "time"
             if start > now:
-                self._wait(lane, start, now)
+                self._wait(lane, start)
             elif not self._computer_is_ready(lane):
                 return "time"
-            elif machine.disk_free_gb() < self.limits.disk_floor_gb:
+            elif not self._has_room():
                 self._halt_all(words.DISK)
             else:
                 self._next(lane)
-
-    def _leave_out_dropped(self) -> int:
-        """A task that was dropped since the campaign began is not run any more."""
-        if count := db.leave_out(self.conn, freeze.dropped() & set(self.setup.campaign.task_ids)):
-            jobs = words.count(count, "job")
-            self.say(f"{jobs} of dropped tasks are not run: tasks/drops.jsonl says why.")
-        return count
+            self.patience.works()
 
     def _next(self, lane: LaneStatus) -> None:
         """Take the lane's next job, if there is room for it in the day."""
@@ -290,6 +334,12 @@ class Runner:
             db.pause_lane(self.conn, job.lane, full.reset_at + MARGIN, words.ALLOWANCE)
             self._finish(job, "retry", words.ALLOWANCE, count_attempt=False)
             return
+        except PASSING:
+            # It is tried again and again, which is not to cost the job one run after the other.
+            if _never_booked(str(job.run_id)):
+                db.unclaim(self.conn, job)
+            raise
+        self.stills.progress()
         took = words.how_long(run.ended_at - run.started_at)
         why = f": {words.plain(run.harness_reason)}" if run.harness_reason else ""
         self.say(f"After {took}, {words.ended(run)}{why}.")
@@ -309,29 +359,27 @@ class Runner:
         longest = timedelta(minutes=self.setup.campaign.p90_job_minutes)
         return (start or clock.now()) + longest > self.until
 
-    def _wait(self, lane: LaneStatus, start: datetime, now: datetime) -> None:
+    def _wait(self, lane: LaneStatus, start: datetime) -> None:
         reason = lane.reason or ""
-        self.journal.step("waits", f"{lane.lane} until {start.isoformat()}: {reason}")
-        self.say(
-            f"{reason[:1].upper()}{reason[1:]}. The campaign goes on by itself at "
-            f"{words.when(start)}, in {words.how_long(start - now)}. Leave this running, or stop "
-            f"it with Ctrl-C and start it again later with `uv run tryout run {self.id}`."
-        )
-        clock.wait_until(start)
+        silence = self._silence(lane.lane) if reason in (words.SILENCE, words.SERVICE) else []
+        # An outage began with its first run, and has notices of its own.
+        since = silence[0].started_at if silence else None
+        self.patience.until(start, reason, since=since, quiet=bool(silence))
 
     def _computer_is_ready(self, lane: LaneStatus) -> bool:
         """Wait until it is. False if it got too late meanwhile."""
-        if not _wait_for_docker(self.journal, self._too_late):
+        if not self.patience.for_docker(self._too_late):
             return False
-        if not self._cost(lane.lane):
-            return True  # a scripted agent needs no network
-        return _wait_for(
-            lambda: machine.network_answers(),
-            "The model's service cannot be reached. The campaign goes on by itself as soon as the "
-            "network is back.",
-            self.journal,
-            self._too_late,
-        )
+        # A scripted agent needs no network.
+        return not self._cost(lane.lane) or self.patience.for_network(self._too_late)
+
+    def _has_room(self) -> bool:
+        """Whether enough of the disk is free. It may be freed again, for ten minutes."""
+        floor, began = self.limits.disk_floor_gb, clock.awake()
+        return self.patience.for_(
+            lambda: machine.disk_free_gb() >= floor, words.little_room(floor), words.MAKE_ROOM,
+            lambda: clock.awake() - began >= LONG_S,
+        )  # fmt: skip
 
     # --- From a kept run to a settled job ---
 
@@ -340,9 +388,8 @@ class Runner:
         if graded is None:
             return  # its result is still to come, and it keeps its job
         self._close(job, graded)
-        day = clock.now().astimezone(UTC).date()
-        for each in {day, graded.ended_at.astimezone(UTC).date()}:
-            notes.write(self.id, each, db.lane_status(self.conn))
+        for day in {day_of(clock.now()), day_of(graded.ended_at)}:
+            notes.write(self.id, day)
 
     def _graded(self, run: RunRecord) -> RunRecord | None:
         """The run's record once it has what it is to have. None if it can't be graded now: then
@@ -351,7 +398,7 @@ class Runner:
             return run
         known = self.keys.known()
         for _ in range(GRADING_TRIES):
-            if not _wait_for_docker(self.journal, self._too_late):
+            if not self.patience.for_docker(self._too_late):
                 return None
             try:
                 graded = grade_kept(
@@ -378,7 +425,7 @@ class Runner:
             match action:
                 case PauseLane(until):
                     wait = self._why_no_more(run, until)
-                    if wait == words.SILENCE and _is_news(silence):
+                    if wait in (words.SILENCE, words.SERVICE) and _is_news(silence):
                         machine.notify(words.silent(silence, until))
                     # Only the end of the provider's day is told by its clock.
                     margin = MARGIN if wait == words.ALLOWANCE else timedelta()
@@ -414,7 +461,7 @@ class Runner:
             if (other.task_id, other.config_id, other.sample)
             == (job.task_id, job.config_id, job.sample)
         )
-        actions = self.governor.decide(run, seen, 0, machine.disk_free_gb(), faults, unanswered)
+        actions = self.governor.decide(run, seen, 0, faults, unanswered)
         return [*actions, HaltAll(words.KEY_FOUND)] if held_a_key(run) else actions
 
     def _why_no_more(self, run: RunRecord, until: datetime) -> str:
@@ -422,24 +469,17 @@ class Runner:
             return words.SILENCE
         if run.given_back:
             return words.OUTAGE
+        if run.exit == "harness_error":
+            return words.OURS
         reset = allowance.next_reset(clock.now())
         return words.ALLOWANCE if until == reset else words.SERVICE
 
     # --- Runs without an answer of the model ---
 
     def _silence(self, lane: str) -> list[RunRecord]:
-        """The lane's runs since the model last answered, the first of them first. Read from their
-        folders, so it is the same after a restart. Where there is no telling, a run is left out."""
-        row: list[RunRecord] = []
-        for run in sorted(self._runs(), key=lambda run: run.ended_at, reverse=True):
-            if self.setup.lanes[run.config_id] != lane:
-                continue
-            answered = ending.answered(store.run_dir(self.id, run.run_id))
-            if answered:
-                break
-            if answered is False:
-                row.append(run)
-        return row[::-1]
+        return ending.silence(
+            [run for run in self._runs() if self.setup.lanes[run.config_id] == lane]
+        )
 
     def _free(self, job: Job) -> int:
         """How many runs of a job are none of those that it can have: no agent was at work."""
@@ -509,7 +549,11 @@ class Runner:
             why = " ".join(words.stopped(reason, self.id, floor) for reason in sorted(halted))
             text = f"The campaign waits for you. {why} {self.have()}."
         self.journal.step("ends", end)
-        notes.write(self.id, clock.now().astimezone(UTC).date(), lanes)
+        if end == "finished":
+            self.stills.finish()
+        else:
+            self.stills.stop(words.NO_TIME if end == "time" else words.NEEDS_YOU, notice=False)
+        notes.write(self.id, day_of(clock.now()))
         self.say(text)
         machine.notify(". ".join(text.split(". ")[:2]))  # there is little room for a notice
 
@@ -547,16 +591,23 @@ def _correct(run_id: str, tokens: tuple[int, int], a_run: float) -> float:
     return cost
 
 
+def _never_booked(run_id: str) -> bool:
+    """Whether a run has used nothing, as its agent never began. Then its booking is gone, and it
+    can be made under the same name."""
+    with allowance._bookings() as found:
+        booking = found.get(run_id)
+        if booking is not None and (booking.end is None or booking.cost > 0):
+            return False
+        found.pop(run_id, None)
+    return True
+
+
 def _is_news(silence: list[RunRecord]) -> bool:
     """Whether an outage is worth a notice again: after three runs without an answer in a row, as
     it may be over in an hour, and then with the first one of every day."""
     if len(silence) <= 3:
         return len(silence) == 3
-    return _day(silence[-2].ended_at) != _day(silence[-1].ended_at)
-
-
-def _day(moment: datetime) -> date:
-    return moment.astimezone(UTC).date()
+    return day_of(silence[-2].ended_at) != day_of(silence[-1].ended_at)
 
 
 def _free_at(lane: LaneStatus, now: datetime) -> datetime:

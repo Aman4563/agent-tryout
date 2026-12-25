@@ -89,12 +89,15 @@ def around(
     *configs: dict[str, Any],
     name: str,
     frozen: bool = True,
+    limits: dict[str, Any] | None = None,
     **changes: Any,
 ) -> None:
-    """Write what the campaign ``name`` on these tasks needs beside them, and commit it all."""
+    """Write what the campaign ``name`` on these tasks needs beside them, and commit it all.
+    ``limits`` go into limits.yaml."""
     slug, tasks = recipe.slug, list(hashes)
     document = {"repos": [{"slug": slug, "task_ids": tasks, "task_hashes": hashes}]}
-    put(root, "limits.yaml", (REPO / "limits.yaml").read_bytes())
+    all_limits = {**yaml.safe_load((REPO / "limits.yaml").read_text()), **(limits or {})}
+    put(root, "limits.yaml", yaml.safe_dump(all_limits))
     put(root, f"recipes/{slug}.yaml", yaml.safe_dump(recipe.model_dump(mode="json")))
     decisions = json.loads((REPO / "spike" / "decisions.json").read_text())
     decisions["agents"]["opencode"]["mode"] = "container"
@@ -201,16 +204,34 @@ class Clock:
     def __init__(self, start: datetime = datetime(2026, 12, 24, 9, 0, tzinfo=UTC)) -> None:
         self.at = start
         self.slept: list[float] = []
+        self.lid_closed = timedelta()
+        self._later: list[tuple[datetime, Callable[[], None]]] = []
 
     def now(self) -> datetime:
         return self.at
 
+    def awake(self) -> float:
+        """The clock that stands still while the computer sleeps."""
+        return (self.at - self.lid_closed).timestamp()
+
     def sleep(self, seconds: float) -> None:
         self.slept.append(seconds)
-        self.at += timedelta(seconds=seconds)
+        self.pass_(seconds=seconds)
 
     def pass_(self, **time: float) -> None:
         self.at += timedelta(**time)
+        while self._later and self._later[0][0] <= self.at:
+            self._later.pop(0)[1]()
+
+    def close_lid(self, **time: float) -> None:
+        """The computer sleeps for this long."""
+        self.lid_closed += timedelta(**time)
+        self.pass_(**time)
+
+    def later(self, do: Callable[[], None], **time: float) -> None:
+        """Something that happens by itself, this long from now."""
+        self._later.append((self.at + timedelta(**time), do))
+        self._later.sort(key=lambda planned: planned[0])
 
 
 ALL = [f"{task}.hosted.s{n}.a1" for n in (1, 2) for task in TASKS]  # the runs, if all goes well
@@ -257,6 +278,7 @@ class Scene:
             patch(config, name, path)
         patch(clock, "now", time.now)
         patch(clock, "sleep", time.sleep)
+        patch(clock, "awake", time.awake)
         patch(allowance, "datetime", Now)
         patch(cloudflare, "load", lambda: cloudflare.Credential(**HOSTED))
         patch(run, "run_once", self._run_once)
@@ -267,6 +289,12 @@ class Scene:
         patch(machine, "network_answers", lambda: self.network)
         patch(machine, "disk_free_gb", lambda: self.disk)
         patch(machine, "notify", self._notify)
+
+    def gone(self, what: str, after: timedelta, how_long: timedelta) -> None:
+        """Docker or the network is gone in this time from now."""
+        begin, end = after.total_seconds(), (after + how_long).total_seconds()
+        self.time.later(lambda: setattr(self, what, False), seconds=begin)
+        self.time.later(lambda: setattr(self, what, True), seconds=end)
 
     def _notify(self, text: str) -> None:
         self.notices.append(text)
