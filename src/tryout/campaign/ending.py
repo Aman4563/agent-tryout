@@ -16,24 +16,26 @@ only whether the agent ended well, and without a relay which model it names. In 
    begins with ``no_answer``, or with ``service_refused`` if the request itself is wrong.
 4. A limit that the agent ran into is its own result: ``over_limit``, ``timeout``, ``oom`` and
    ``out_of_budget``. The change that it left is graded.
-5. The provider failed at the end, or took a request for a wrong one: ``provider_failed`` and
-   ``request_rejected``. Graded too. An agent asks again until its time is up, so this also holds
-   for a run that waited for the provider then.
+5. The provider failed at the end: ``provider_failed``. An agent asks again until its time is up,
+   so this also holds for a run that waited for the provider then. It is given back. But if the
+   provider took a request for a wrong one, ``request_rejected``, that is the agent's own result.
 6. Otherwise the agent ended by itself, ``ok`` or ``error``.
 
 Between 3 and 4, a run is void if something that it left looks like a secret, as that cannot be
 kept. It is the agent's own doing, so ``run`` lets it pass once for each job.
 
-A run is given back, once for each sample, where the relay's log shows that the provider ended it
-after the model had begun to answer: by an outage, or by replies that broke off and still used up
-the token budget.
+A run is given back where the relay's log shows that the provider ended it after the model had begun
+to answer: by an outage, or by replies that broke off and still used up the token budget. It is
+made again and never graded, however often that happens. An agent might bring it about itself, as
+with a request that the service cannot take and answers with an error, and no log shows whether it
+did. So a job that this happens to again and again is named on the page of the day with what ended
+each of its runs, and a person decides.
 """
 
 from __future__ import annotations
 
 import json
 import re
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -47,7 +49,7 @@ from tryout.grade.gates import check_egress, shown
 from tryout.queue.governor import ASLEEP, DISK_FULL, NO_ANSWER, REFUSED
 from tryout.sandbox.egress import ProxyEntry, read_proxy_log
 from tryout.sandbox.relay import TEMPLATE_TOKENS, RelayEntry, RelayLog, read_relay_log
-from tryout.schema import AgentConfig, Event, RunExit, RunRecord, TokenLimits, log_complete
+from tryout.schema import AgentConfig, RunExit, RunRecord, TokenLimits
 
 OUTAGE = "the model's service failed at the end of the run"
 BROKEN_REPLIES = (
@@ -200,15 +202,12 @@ def read(
     folder: Path,
     adapter: AgentAdapter,
     cfg: AgentConfig,
-    events: Sequence[Event],
     *,
     pin: str | None,
-    retried: bool,
     lost: str | None = None,
 ) -> Ending:
-    """How the run in ``folder`` ended. ``pin``: the model that has to have answered.
-    ``retried``: the sample was given back before, which is done once. ``lost``: what may have
-    spoiled it, as ``lost_to`` said when it ended."""
+    """How the run in ``folder`` ended. ``pin``: the model that has to have answered. ``lost``: what
+    may have spoiled it, as ``lost_to`` said when it ended."""
     meta = json.loads((folder / "meta.json").read_text(encoding="utf-8"))
     at_work = bool(meta.get("disk_full"))  # the agent was, on a full disk
     if at_work:
@@ -258,8 +257,7 @@ def read(
         cause = BROKEN_REPLIES
     if cause and spoiled:
         return spoiled
-    # A log with gaps could hide what the agent did about it, and a person looks at that run.
-    return Ending(kind, given_back=None if retried or not log_complete(events) else cause)
+    return Ending(kind, given_back=cause)
 
 
 def lost_to(full: bool) -> str | None:
@@ -318,9 +316,11 @@ def silence(runs: list[RunRecord]) -> list[RunRecord]:
 
 
 def is_free(run: RunRecord) -> bool:
-    """Whether a run is none of those that its job can have: no agent was at work, the computer
-    slept, or its disk was full."""
+    """Whether a run is none of those that its job can have: the computer slept, or its disk was
+    full, or the model's service had no room, failed or gave no answer at all."""
     if _was_lost_to(ASLEEP, run) or found_no_room(run):
+        return True
+    if run.exit == "rate_limited" or run.given_back is not None:
         return True
     return answered(store.run_dir(run.campaign, run.run_id)) is False
 
@@ -337,6 +337,25 @@ def _was_lost_to(what: str, run: RunRecord) -> bool:
 def _answered(log: RelayLog) -> bool:
     """A reply that was cut where the budget ends is one."""
     return any(entry.outcome in ("answered", "cut") for entry in log.entries)
+
+
+def came_to(run: RunRecord) -> tuple[int | None, str]:
+    """How far a run came that says nothing about the agent: how many requests its model had
+    answered, or None if there is no telling, and what ended it."""
+    log = relay_log(store.run_dir(run.campaign, run.run_id))
+    if log is None:
+        return None, words.ended(run)
+    answers = sum(entry.outcome in ("answered", "cut") for entry in log.entries)
+    code = (run.harness_reason or "").partition(": ")[0]
+    if run.exit == "out_of_budget":
+        return answers, "replies that broke off used up its tokens"
+    tried = [entry for entry in log.entries if entry.tries]
+    by_the_service = run.given_back or run.exit == "rate_limited" or code == NO_ANSWER
+    if not by_the_service or not tried:
+        return answers, words.ended(run)
+    # An agent that is stopped as its time is up may just have asked again.
+    failed = [e for e in tried if e.outcome not in ("answered", "cut", "stopped")]
+    return answers, _in_place_of_one((failed or tried)[-1])
 
 
 def _without_an_answer(log: RelayLog) -> str:
@@ -356,9 +375,18 @@ def _in_place_of_one(entry: RelayEntry) -> str:
     """What came instead of an answer."""
     if entry.reason == "no-connection":
         return "no connection to the service"
-    if entry.upstream_status not in (0, 200):
-        return f"the service answered with the error {entry.upstream_status}"
-    return "the reply broke off" if entry.upstream_status == 200 else "no reply came in time"
+    if entry.outcome == "allowance":
+        return "the day's free allowance was used up"
+    if entry.reason in ("too-big", "too-long"):
+        return "the reply ran on past its limit"
+    status = entry.upstream_status
+    # The service has a number of its own for what went wrong, and a list of them.
+    code = f", code {entry.upstream_code}" if entry.upstream_code else ""
+    if entry.outcome == "rate" or status == 429:
+        return f"the service had no room ({status}{code})"
+    if status not in (0, 200):
+        return f"the service answered with the error {status}{code}"
+    return f"the reply broke off{code}" if status == 200 else "no reply came in time"
 
 
 def _down_at_the_end(log: RelayLog) -> bool:

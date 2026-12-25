@@ -7,7 +7,9 @@ the runner in each of the states below and starts it again.
 
 **A job** is one task, one agent and one pass. It may take several runs, each with its own name.
 
-1. Waiting: ``queued``, or ``retry`` after a run that did not count. Nothing else of it exists.
+1. Waiting: ``queued``, or ``retry`` after a run that did not count. Nothing else of it exists. The
+   jobs are made one whole pass after the other. Only one that has had ten runs (``max_runs``) waits
+   behind all that have had fewer.
 2. At work: ``running`` in the queue, under the name of its run. There are containers, a volume and
    output that may hold secrets, all under that name, and a lock on it that dies with the runner.
    *After a crash* the next start removes all of it and says so, and the job waits again. That is no
@@ -21,11 +23,14 @@ the runner in each of the states below and starts it again.
 5. Closed: ``done``, or ``dropped`` with a line in ``drops.jsonl``, or back to 1.
 
 A run that says nothing about the agent goes from 3 to 5 and is never graded: a fault of ours, a key
-that is refused, no allowance left, a model that answered nothing, a sleep of the computer, a full
-disk, or the provider's one fault that is forgiven. Its folder stays, and the report counts it
-apart. What follows from such a run, a pause or a stop, is read from its folder, so a crash before 5
-does not lose it. A run without an answer of the model and one that was lost to a sleep or to a full
-disk are none of the attempts or runs that a job can have.
+that is refused, no allowance left, a sleep of the computer, a full disk, or a service that gave no
+answer, had no room or failed. Its folder stays, and the report counts it apart. What follows from
+such a run, a pause or a stop, is read from its folder, so a crash before 5 does not lose it.
+
+Ten faults of ours, and the job is given up. The service, a sleep and a full disk cost a job
+nothing, so it can be made again without an end. It waits behind the others then, and keeps none
+from its turn. The page of the day says what ended each of its runs: an agent can bring that about
+itself, and only a person can tell. If nothing else is left, that person says when it is enough.
 
 **A campaign** is one of these.
 
@@ -52,9 +57,9 @@ disk are none of the attempts or runs that a job can have.
 
 **A standstill** of more than ten minutes, whatever the reason, is told on the screen, in
 ``status`` and on the page of the day. ``stills.py`` keeps it in a file beside the queue: why, since
-when, until when, and whether the owner has heard of it. *After a crash* the next runner goes on
-with it if the reason is still there. It is told first and written down as told then, so a crash in
-between tells it twice, and never not at all. A runner that ends leaves its reason in the same file.
-One that is cut off cannot, so the next one writes down how long nobody was at work, by the last
-sign of life.
+when, until when, whether the owner has heard of it, and when it was over: if it comes back, it is
+told again. *After a crash* the next runner goes on with it if the reason is still there. It is told
+first and written down as told then, so a crash in between tells it twice, and never not at all. A
+runner that ends leaves its reason in the same file. One that is cut off cannot, so the next one
+writes down how long nobody was at work, by the last sign of life.
 """

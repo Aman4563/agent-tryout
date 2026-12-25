@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from tests.unit import campaign_world as world
-from tests.unit.campaign_world import ALL, ANSWERED, ERROR, Left, Scene, recorded, relay_says
+from tests.unit.campaign_world import ALL, Left, Scene, recorded
 from tests.unit.gitutil import commit_all
 from tryout import config, store
 from tryout.campaign import run as run_module
@@ -203,21 +203,11 @@ def test_a_key_that_is_refused_waits_for_a_person(scene: Scene) -> None:
     assert scene.run(resume=True) == "finished"
 
 
-def test_an_outage_in_the_middle_gives_a_run_back_once_and_some_time_passes_first(
-    scene: Scene,
-) -> None:
-    fails = relay_says(ANSWERED, ERROR)
-    scene.leaves = {FIRST: fails, AGAIN: fails}
-    assert scene.run() == "finished"
-    assert scene.names()[:3] == [FIRST, AGAIN, ALL[1]]
-    assert record(AGAIN).started_at - record(FIRST).ended_at >= timedelta(minutes=30)
-    # The second time it is graded as it stands.
-    assert scene.graded[:2] == [AGAIN, ALL[1]]
-
-
-def test_a_job_that_never_ends_well_is_given_up(scene: Scene) -> None:
-    scene.leaves = {FIRST.replace(".a1", f".a{n}"): recorded("no-room") for n in range(1, 11)}
-    assert scene.run() == "finished"
+def test_a_job_that_fails_ten_times_by_a_fault_of_ours_is_given_up(scene: Scene) -> None:
+    """Whatever breaks it, more runs do not help. A person has looked at it three times by then."""
+    ours = recorded("fix", void_reason="proxy_not_stopped: it did not answer")
+    scene.leaves = {FIRST.replace(".a1", f".a{n}"): ours for n in range(1, 11)}
+    assert [scene.run(resume=True) for _ in range(4)] == ["stopped"] * 3 + ["finished"]
     assert scene.jobs()[FIRST.replace(".a1", ".a10")] == "dropped"
     assert scene.told("click-1", "given up", "10 runs")
     assert "drops.jsonl" in scene.told("Finished", "3 of 4")

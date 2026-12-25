@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 
 from tryout import config
 from tryout.grade.gates import shown
+from tryout.queue.db import Job
 from tryout.queue.governor import ASLEEP, DISK_FULL, NO_ANSWER, REFUSED, SECRET_TEXT
 from tryout.schema import FailureMode, RunExit, RunRecord
 
@@ -49,7 +50,6 @@ RESULTS: dict[FailureMode, str] = {
     "out_of_memory": "not solved: it ran out of memory",
     "out_of_budget": "not solved: it ran out of tokens",
     "over_limit": "not solved: it left too much, or what cannot be kept",
-    "provider_failed": "not solved: the model's service failed",
     "request_rejected": "not solved: the model's service refused a request",
     "no_change": "not solved: it changed nothing",
     "build_break": "not solved: with its change, the tests cannot start",
@@ -76,6 +76,7 @@ WHEN_IT_IS_BACK = "The campaign goes on by itself as soon as the network is back
 FULL = "the disk is full"
 LITTLE_ROOM = "too little of the disk is free"
 ROOM = (FULL, LITTLE_ROOM)
+BY_ITSELF = (*ROOM, SERVICE, OUTAGE)  # come and go without anybody, or with every run
 FAILS = "a step fails on this computer"
 TRIED_AGAIN = "It is tried again for ten minutes."
 GONE = "no runner was at work, as after a crash or a power cut"
@@ -180,6 +181,44 @@ def is_full(floor_gb: float, at_work: bool) -> str:
     """It is, and no standstill has said so yet."""
     todo = make_room(floor_gb) if at_work else f"Make room until {floor_gb:g} GB are free."
     return f"{sentence(FULL)} {todo}"
+
+
+def job(of: RunRecord | Job) -> str:
+    return f"{of.task_id}, pass {of.sample} ({of.config_id})"
+
+
+def waits_behind(of: RunRecord | Job, runs: int) -> str:
+    """A job that is made again, but keeps no other from its turn any more."""
+    return (
+        f"{job(of)}, has had {count(runs, 'run')} and no result. None of them says anything about "
+        "the agent, so it is made again. But all jobs that have had fewer runs come first."
+    )
+
+
+# Below what ended the runs of such a job.
+THE_SAME = (
+    "Did most of them end in the same way, after as many answers? Then the agent may ask for "
+    "something that the service cannot do, and more runs will not help."
+)
+
+
+def only_left(jobs: list[Job], campaign: str, at_work: bool, *, on_page: bool = False) -> str:
+    """All other jobs are closed, and these may never be. It has no end then, unless a person makes
+    one. ``on_page``: for the page of the day, which says what ended their runs."""
+    one = len(jobs) == 1
+    tried = "; ".join(f"{job(each)}, after {count(each.ended(), 'run')}" for each in jobs)
+    why = "" if on_page else " The page of the day says why."
+    stop = "stop the runner with Ctrl-C and " if at_work else ""
+    return (
+        f"Only {count(len(jobs), 'job is', 'jobs are')} left, and no run of {_it(one)} has given a "
+        f"result: {tried}.{why} The campaign goes on trying for as long as you let it. To finish "
+        f"without {_it(one)}, {stop}build the report with `uv run tryout report --campaign "
+        f"{campaign}`. It counts what there is, and says how many runs are missing."
+    )
+
+
+def _it(one: bool) -> str:
+    return "it" if one else "them"
 
 
 def missing(runs: list[str], campaign: str) -> str:

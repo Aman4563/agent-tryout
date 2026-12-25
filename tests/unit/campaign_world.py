@@ -251,7 +251,7 @@ ALL = [f"{task}.hosted.s{n}.a1" for n in (1, 2) for task in TASKS]  # the runs, 
 
 class Scene:
     """The campaign ``small`` with all that is outside of the runner played: the sandbox, the
-    grader, Docker, the network, the disk, the key and the time. Each run takes ten minutes, and
+    grader, Docker, the network, the disk, the key and the time. Each run takes ``minutes``, and
     leaves what ``service`` says for its time, or ``leaves`` for its name, or the recording of a run
     that went well."""
 
@@ -263,6 +263,7 @@ class Scene:
         start: datetime | None = None,
     ) -> None:
         self.time = Clock(start) if start else Clock()
+        self.minutes = 10  # that each run takes
         self.leaves: dict[str, Left] = {}
         self.service: Callable[[], Left | None] = lambda: None  # what it does to every run now
         self.grades: dict[str, Callable[[RunRecord], Grading]] = {}
@@ -334,7 +335,7 @@ class Scene:
             docker.volume_create(f"ws-{plan.run_id}", labels={"tryout.run": plan.run_id})
         use.unknown()
         left = self.service() or self.leaves.get(plan.run_id, recorded("fix"))
-        self.time.pass_(minutes=10)
+        self.time.pass_(minutes=self.minutes)
         try:
             left(plan, use, staging)
         except SpikeError:

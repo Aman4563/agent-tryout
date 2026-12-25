@@ -38,7 +38,9 @@ class Limits(Strict):
     max_harness_errors: int = Field(default=3, ge=1)
     max_relay_faults: int = Field(default=2, ge=0)  # of one job; at one more the lane halts
     max_attempts: int = Field(default=3, ge=1)
-    max_runs: int = Field(default=10, ge=1)  # also those that were given back
+    # Of one job, those that end by a fault of ours. The others cost it nothing, but after as many
+    # of any kind it waits behind the other jobs.
+    max_runs: int = Field(default=10, ge=1)
 
 
 def load_limits() -> Limits:
@@ -82,7 +84,6 @@ _ENDED_BY = {
     "oom": "the run used up its memory",
     "out_of_budget": "the run used up its token budget",
     "over_limit": "too much output, or a change or workspace over the size limits",
-    "provider_failed": "the model's service failed, and the run is not made again",
     "request_rejected": "the model's service took a request of the agent for a wrong one",
 }
 

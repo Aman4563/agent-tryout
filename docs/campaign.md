@@ -13,12 +13,15 @@ this takes days, and the runner does it alone. `NAME` is that of the campaign's 
 - **"No runner is at work."**: it says how the last one ended. Start it again, as below. Nothing is lost.
   It is always so after a restart of the computer, as the runner does not start by itself.
 - **"… waits for you."**: do what the line says, then start it with `--resume`.
+- **"Only 1 job is left, and no run of it has given a result"**: all others are done. Let it go on
+  trying, or finish without that job, as the line says.
 - **Every job has its result**: build the report.
 
 `campaigns/NAME/days/` has a page for every day with a run or a standstill: what ran, what stood still
 and why. Notices on the screen say the same while you are there: when the campaign has stood still for
-ten minutes, once for each reason, and when the runner ends. So expect one on every day, when the
-allowance is used up.
+ten minutes, and when the runner ends. So expect one on every day, when the allowance is used up. What
+lasts is told once, and what was over and comes back is told again. Room on the disk and the model's
+service can come and go all day, so there are at most two notices a day for each such reason.
 
 ## Start, stop, go on
 
@@ -47,9 +50,14 @@ allowance is used up.
   a row; raise the disk usage limit in the settings of Docker Desktop (to lower it deletes all images),
   and add `--resume`.
 - **Anything else that fails** is tried again for ten minutes. Then the runner ends and says why.
-- **The model's service is down:** there is nothing to do. The runner tries again after half an hour,
-  then after one, two and four hours, then every six, for as long as it takes. No such run is a result
-  and no job is lost to it. After three in a row there is a notice on the screen, then one a day.
+- **The model's service is down, is crowded, or fails in the middle of a run:** there is nothing to do.
+  No such run is a result, no job is lost to it, and the runner tries again after half an hour. If there
+  is no answer at all, it waits for one, two and four hours next, then for six each time, and there is a
+  notice after three such runs in a row, then one a day.
+- **A job never gets through:** after ten runs it waits behind all others, and the page of the day says
+  what ended its runs, and after how many answers. If that is mostly the same, the agent may ask for
+  something that the service cannot do. Nothing ends such a job but you: when no other is left, stop the
+  runner with Ctrl-C and build the report. It says that it is not final, and how many runs are missing.
 - **A fault of this tool spoils a task:** `uv run tryout freeze --drop TASK --harness-fault "why"`. It is
   run no more and the report names it; the frozen list itself never changes. Commit `tasks/drops.jsonl`.
 

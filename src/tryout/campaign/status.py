@@ -10,7 +10,7 @@ from datetime import timedelta
 from statistics import median
 
 from tryout import config, store
-from tryout.campaign import clock, ending, machine, stills, words
+from tryout.campaign import clock, ending, machine, notes, stills, words
 from tryout.campaign.lock import holder
 from tryout.campaign.setup import Setup, load
 from tryout.campaign.stills import Kept, Still
@@ -26,13 +26,14 @@ def status(campaign_id: str) -> str:
     setup = load(campaign_id)
     path = config.QUEUE_DIR / f"{campaign_id}.sqlite"
     lanes: list[LaneStatus] = []
-    at_work: list[Job] = []
+    unfinished: list[Job] = []
     missing: list[str] = []
     full, unread = machine.disk_is_full(), ""
     if path.is_file():
         try:
             with closing(db.init_db(path)) as conn:
-                lanes, at_work, missing = db.lane_status(conn), db.running(conn), db.missing(conn)
+                lanes, missing = db.lane_status(conn), db.missing(conn)
+                unfinished = db.unfinished(conn)
         except sqlite3.OperationalError as error:  # on a full disk it opens only beside a runner
             unread = words.failure(error)
     who = holder()
@@ -42,6 +43,7 @@ def status(campaign_id: str) -> str:
     still = next((still for still in kept.stills[-1:] if still.ended is None), None)
     waits = mine and still is not None and not still.over
     open_ = [lane for lane in lanes if lane.done + lane.dropped < lane.total]
+    at_work = [job for job in unfinished if job.state == "running"]
 
     done, total = sum(lane.done for lane in lanes), sum(lane.total for lane in lanes)
     lines = [f"Campaign {campaign_id}: {done} of {total} jobs have their result."]
@@ -65,6 +67,8 @@ def status(campaign_id: str) -> str:
         lines += [f"{job.run_id} was cut off, and is looked at first." for job in at_work]
     if lanes:
         lines += ["", *_table(setup, lanes, mine, waits), ""]
+    if notes.only_left(unfinished):
+        lines += [words.only_left(unfinished, campaign_id, mine), ""]
     floor = load_limits().disk_floor_gb
     if waits and still is not None:
         lines.append(words.stands_still(still.reason, still.todo, still.since))

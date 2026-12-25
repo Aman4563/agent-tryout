@@ -127,7 +127,6 @@ Set aside: some tests of beta-2 ask for more than the issue tells, so they do no
 | out of memory | 0 | 0 | 1 | 0 |
 | out of budget | 0 | 0 | 0 | 1 |
 | over a size limit | 0 | 0 | 0 | 1 |
-| the model's service failed | 0 | 0 | 0 | 0 |
 | the model's service refused a request | 0 | 0 | 0 | 0 |
 | harness error (not counted) | 0 | 0 | 1 | 0 |
 | rate limited (not counted) | 0 | 0 | 0 | 0 |

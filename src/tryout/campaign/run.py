@@ -251,10 +251,8 @@ def _read(
     if whole:  # the names in the agent's own log are its text
         named = ending.models(raw, agent.adapter, agent.cfg)
         usage = usage.model_copy(update={"model_ids": named})
-    ended = ending.read(
-        staging, agent.adapter, agent.cfg, events,
-        pin=setup.campaign.model_pins.get(job.config_id), retried=_given_back(job), lost=lost,
-    )  # fmt: skip
+    pin = setup.campaign.model_pins.get(job.config_id)
+    ended = ending.read(staging, agent.adapter, agent.cfg, pin=pin, lost=lost)
     if ending.filled_the_disk(meta["void_reason"]) and ending.answered(staging) is not False:
         # That is its own doing, whatever else went wrong: a full disk breaks everything.
         ended = ending.Ending("over_limit")
@@ -281,11 +279,6 @@ def _earlier(job: Job) -> list[RunRecord]:
     this = (job.task_id, job.config_id, job.sample)
     runs = store.list_runs(job.campaign)
     return [run for run in runs if (run.task_id, run.config_id, run.sample) == this]
-
-
-def _given_back(job: Job) -> bool:
-    """Whether this task, agent and pass had its one free run for the provider's faults."""
-    return any(run.given_back is not None for run in _earlier(job))
 
 
 def _with_secret_text(job: Job, staging: Path, fault: str) -> ending.Ending:

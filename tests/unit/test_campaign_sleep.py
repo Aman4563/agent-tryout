@@ -102,13 +102,11 @@ def test_a_run_that_a_sleep_spoiled_is_made_again_at_once(scene: Scene, left: Le
 
 def test_it_stops_nothing_however_often_it_happens(scene: Scene) -> None:
     """The lid is closed in twelve runs of one job. That is more than a job can have, and none of
-    them is one of those, nor its free run for the faults of the service."""
+    them is one of those."""
     lost = list(LOST.values())
     scene.leaves = {nth(n): asleep(scene, lost[n % len(lost)], hours=26) for n in range(1, 13)}
-    scene.leaves[nth(13)] = relay_says(ANSWERED, ERROR, exit=1)
     assert scene.run() == "finished"
-    assert record(nth(13)).given_back is not None and record(nth(14)).exit == "ok"
-    assert scene.jobs()[nth(14)] == "done"
+    assert scene.jobs()[nth(13)] == "done" and record(nth(13)).exit == "ok"
 
 
 @pytest.mark.parametrize("left", [not_made, not_read])

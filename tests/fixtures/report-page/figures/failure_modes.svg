@@ -17,7 +17,7 @@
 <rect x="360" y="45" width="10" height="10" fill="#6a4ce2"/>
 <text x="375.0" y="54.0" text-anchor="start" fill="#191919">fails the tests</text>
 <rect x="540" y="45" width="10" height="10" fill="#ec4647"/>
-<text x="555.0" y="54.0" text-anchor="start" fill="#191919">stopped by the model&#x27;s service</text>
+<text x="555.0" y="54.0" text-anchor="start" fill="#191919">request refused</text>
 <text x="202.0" y="92.0" text-anchor="end" fill="#191919">fake-a</text>
 <g><title>fake-a, solved: 7</title><rect x="210.0" y="79.0" width="400.5" height="18" fill="#257de0"/></g>
 <g><title>fake-a, waiting for a person: 1</title><rect x="612.5" y="79.0" width="55.5" height="18" fill="#f47230"/></g>

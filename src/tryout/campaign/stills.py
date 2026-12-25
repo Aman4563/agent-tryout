@@ -2,8 +2,12 @@
 
 It is kept in a file beside the queue, so that ``status`` and the page of the day can say it while
 the runner waits, and also when it is gone. What lasts for more than ten minutes is told on the
-screen too, once for each reason until a run is made again. Room on the disk can come and go with
-every run, so that is told twice a day at most.
+screen too: once, for as long as it lasts. If it is over and comes back, that is news again, also if
+nothing was done in between: whoever has just started Docker does not look whether it stays. Only a
+row of short standstills, each of ten minutes at most, is told once for each reason.
+
+Some things come and go by themselves, or with every run: room on the disk, and the model's service
+if it is crowded or fails. Each of them is told twice a day at most.
 
 Nothing here raises. A campaign goes on if this cannot be written, as on a full disk, and the owner
 is told all the same. It is kept in memory then, and written as soon as it can be. A file that is
@@ -35,6 +39,7 @@ class Still(Strict):
     until: datetime | None = None  # when it goes on, if that is known
     ended: datetime | None = None
     over: bool = False  # the runner itself has ended
+    told: list[datetime] = Field(default_factory=list)  # when there was a notice of it
 
     def is_long(self) -> bool:
         return (self.ended or clock.now()) - self.since > NEWS
@@ -47,7 +52,9 @@ class Still(Strict):
 
 class Kept(Strict):
     stills: list[Still] = Field(default_factory=list)
-    told: list[str] = Field(default_factory=list)  # the reasons that were told since the last run
+    # The reasons that were told since the last run, and when each was over again. None: it was not,
+    # as far as its runner knew.
+    told: dict[str, datetime | None] = Field(default_factory=dict)
     running: bool = False  # a runner has begun and has not said that it ends
 
 
@@ -107,6 +114,8 @@ class Stills:
         self._saved: bool | None = None  # None: the file is not ours yet
         # Since when nothing was done and nothing told, whatever the reasons were.
         self._idle: datetime | None = None
+        # Since when a reason is back that was told, and was over for a moment.
+        self._back: datetime | None = None
         self._day = day_of(clock.now())
 
     # --- A runner ---
@@ -116,7 +125,7 @@ class Stills:
         stood still already."""
         mine, self._kept, self._saved = self._kept, look(self.campaign), True
         self._kept.stills += mine.stills
-        self._kept.told += mine.told
+        self._kept.told |= mine.told
 
     def start(self) -> None:
         """What the last runner stood still for is over. One that was cut off could not say so."""
@@ -131,8 +140,9 @@ class Stills:
 
     def stop(self, reason: str, todo: str = "", *, notice: bool = True) -> None:
         """The runner ends, and there is something left to do."""
-        self.end()
-        now = clock.now()
+        now, last = clock.now(), self._last()
+        if last is not None and last.ended is None:
+            self._close(last, now)  # not ``end``: the next runner may find it as it is
         reason, todo = self._clean(reason), self._clean(todo)
         still = Still(reason=reason, todo=todo, since=now, over=True)
         self._kept.stills.append(still)
@@ -163,14 +173,35 @@ class Stills:
         now, last = clock.now(), self._last()
         if last is None or not self._goes_on(last, reason, since, now):
             self.end()
+            self._comes(reason, since or now, until)
             last = Still(reason=reason, since=since or now)
             self._kept.stills.append(last)
+        elif last.ended is not None:
+            self._comes(reason, since or now, until)
         last.todo, last.until, last.ended = self._clean(todo), until, None
         if quiet:
-            self._idle = None
+            self._idle = self._back = None
         elif self._idle is None and reason not in self._kept.told:
             self._idle = now
         self._save()
+
+    def _comes(self, reason: str, since: datetime, until: datetime | None) -> None:
+        """It is there again, or for the first time. What was told is news if it was away for ten
+        minutes. If it was away for less, it is once it has lasted for ten minutes again."""
+        self._back = None
+        if reason not in self._kept.told:
+            return
+        over = away = self._kept.told[reason]
+        if over is None:
+            # The last runner ended while it was there. It may have been away since then, but for a
+            # pause that has the same end.
+            seen = [still for still in self._kept.stills if still.reason == reason]
+            if seen and (until is None or seen[-1].until != until):
+                away = seen[-1].ended
+        if away is not None and since - away >= NEWS:
+            del self._kept.told[reason]
+        elif over is not None:
+            self._back = clock.now()
 
     @staticmethod
     def _goes_on(last: Still, reason: str, since: datetime | None, now: datetime) -> bool:
@@ -187,13 +218,13 @@ class Stills:
         if last is None or last.ended is not None or (last.until and now >= last.until):
             return
         self._sign()
-        often = last.reason in words.ROOM and self._today(last.reason) >= 2
-        news = last.reason not in self._kept.told and not often
-        if news and self._idle is not None and now - self._idle > NEWS:
-            last.since = min(last.since, self._idle)
-            self._idle = None
+        often = last.reason in words.BY_ITSELF and self._told_today(last.reason) >= 2
+        if (since := self._news_since(last)) and not often:
+            last.since = min(last.since, since)
+            self._idle = self._back = None
             machine.notify(words.stands_still(last.reason, last.todo, last.since))
-            self._kept.told.append(last.reason)
+            last.told.append(now)
+            self._kept.told[last.reason] = None
             self._save()
             self._page(day_of(now))
         if self._day != day_of(now):
@@ -205,14 +236,19 @@ class Stills:
         """It goes on, or stands still for another reason from now on."""
         last = self._last()
         if last is not None and last.ended is None:
-            self._close(last, at or clock.now())
+            at = at or clock.now()
+            if self._news_since(last):
+                self._idle = None  # not told, as it was often enough today: that is done with
+            if last.reason in self._kept.told:
+                self._kept.told[last.reason] = at
+            self._close(last, at)
             self._save()
 
     def progress(self) -> None:
         """A run was made or graded, so whatever comes now is new."""
-        self._idle = None
+        self._idle = self._back = None
         if self._kept.told:
-            self._kept.told = []
+            self._kept.told = {}
             self._save()
 
     def slept(self, how: timedelta, since: datetime) -> None:
@@ -231,10 +267,15 @@ class Stills:
 
     # ---
 
-    def _today(self, reason: str) -> int:
-        """How often it has stood still for that on this day, for long and before this time."""
-        today, before = day_of(clock.now()), self._kept.stills[:-1]
-        return sum(still.reason == reason and today in still.days() for still in before)
+    def _news_since(self, last: Still) -> datetime | None:
+        """Since when there is something to tell, if that is more than ten minutes ago."""
+        since = self._back if last.reason in self._kept.told else self._idle
+        return since if since is not None and clock.now() - since > NEWS else None
+
+    def _told_today(self, reason: str) -> int:
+        """How many notices told that on this day."""
+        told = [at for still in self._kept.stills if still.reason == reason for at in still.told]
+        return sum(day_of(at) == day_of(clock.now()) for at in told)
 
     def _last(self) -> Still | None:
         return self._kept.stills[-1] if self._kept.stills else None

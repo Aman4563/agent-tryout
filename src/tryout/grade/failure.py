@@ -14,6 +14,7 @@ NOT_GRADED: dict[str, FailureMode] = {
     "harness_error": "harness_error",
     "auth_failed": "harness_error",  # the harness could not sign the agent in
     "rate_limited": "rate_limited",
+    "provider_failed": "given_back",
 }
 
 
@@ -22,7 +23,6 @@ _CUT_SHORT: dict[str, FailureMode] = {
     "oom": "out_of_memory",
     "out_of_budget": "out_of_budget",
     "over_limit": "over_limit",
-    "provider_failed": "provider_failed",
     "request_rejected": "request_rejected",
 }
 
@@ -33,9 +33,8 @@ def not_graded(run: RunRecord) -> FailureMode | None:
 
 
 def _limit(run: RunRecord) -> FailureMode | None:
-    """What cut the run short, its time first, unless that went by while the model's service was
-    down. A test run that hung is not one of them."""
-    if run.exit != "provider_failed" and (run.timed_out or run.exit == "timeout"):
+    """What cut the run short, its time first. A test run that hung is not one of them."""
+    if run.timed_out or run.exit == "timeout":
         return "timeout"
     return _CUT_SHORT.get(run.exit)
 

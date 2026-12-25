@@ -125,4 +125,8 @@ def test_a_clock_that_is_put_back_right_after_a_pause_stops_nothing(
     monkeypatch.setattr(machine, "docker_answers", answers)
     assert scene.run() == "finished"
     assert moved == [RESET] and record(ALL[2]).started_at == RESET
-    assert len(scene.notices) == 2, "one for the pause, and one at the end"
+    # One for the pause and one at the end. The pause was over, so what is left of it is news again
+    # if it takes more than ten minutes.
+    long = back > timedelta(minutes=10)
+    assert ["allowance" in text for text in scene.notices] == [True, *[True] * long, False]
+    assert scene.heard[1] - (RESET - back) <= timedelta(minutes=11) or not long

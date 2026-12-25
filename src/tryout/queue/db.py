@@ -62,6 +62,10 @@ class Job(Strict):
     runs: int  # all that were started; the number in ``run_id``
     run_id: str | None
 
+    def ended(self) -> int:
+        """How many of its runs are over."""
+        return self.runs - (self.state == "running")
+
 
 class LaneStatus(Strict):
     lane: str
@@ -141,10 +145,14 @@ def leave_out(conn: sqlite3.Connection, task_ids: set[str]) -> int:
         )
 
 
-def claim_next(conn: sqlite3.Connection, lane: str, now: datetime) -> Job | None:
-    """Take the lane's next job, every first sample before any second one. None if there is
-    none, or the lane is halted or still paused."""
-    now = _utc(now)
+def claim_next(
+    conn: sqlite3.Connection, lane: str, now: datetime, limits: Limits | None = None
+) -> Job | None:
+    """Take the lane's next job, every first sample before any second one. One that has had all the
+    runs that a job can have, and is not given up as they cost it nothing, comes after all others:
+    it might never get its result. Such jobs take turns. None if there is no job, or the lane is
+    halted or still paused."""
+    now, limits = _utc(now), limits or Limits()
     with _writing(conn):
         held = conn.execute("SELECT * FROM lanes WHERE lane = ?", (lane,)).fetchone()
         if held is not None:
@@ -153,8 +161,8 @@ def claim_next(conn: sqlite3.Connection, lane: str, now: datetime) -> Job | None
             conn.execute("DELETE FROM lanes WHERE lane = ?", (lane,))
         row = conn.execute(
             "SELECT * FROM jobs WHERE lane = ? AND state IN ('queued', 'retry')"
-            ' ORDER BY sample, "order" LIMIT 1',
-            (lane,),
+            ' ORDER BY MAX(runs, ?), sample, "order" LIMIT 1',
+            (lane, limits.max_runs - 1),
         ).fetchone()
         if row is None:
             return None
@@ -246,6 +254,14 @@ def unclaim(conn: sqlite3.Connection, job: Job) -> None:
 def running(conn: sqlite3.Connection) -> list[Job]:
     """The jobs that a run holds, or held when its runner died."""
     rows = conn.execute("SELECT job_id FROM jobs WHERE state = 'running' ORDER BY run_id")
+    return [_job(conn, row["job_id"]) for row in rows.fetchall()]
+
+
+def unfinished(conn: sqlite3.Connection) -> list[Job]:
+    """The jobs that have no result yet and are not given up, one whole pass after the other."""
+    rows = conn.execute(
+        "SELECT job_id FROM jobs WHERE state NOT IN ('done', 'dropped') ORDER BY sample, \"order\""
+    )
     return [_job(conn, row["job_id"]) for row in rows.fetchall()]
 
 

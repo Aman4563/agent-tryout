@@ -1,5 +1,5 @@
-"""The model's service is down, for hours or days. No run without an answer of the model is a
-result, no job is lost to it, and the campaign goes on by itself when the service is back."""
+"""The model's service is down, for hours or days, or fails while a run is going on. No such run is
+a result, no job is lost to it, and the campaign goes on by itself when the service is back."""
 
 from __future__ import annotations
 
@@ -180,21 +180,33 @@ def test_a_service_that_has_no_room_from_the_first_request_on_is_the_same(scene:
     assert waited == [HOUR / 2, HOUR, 3 * HOUR]
 
 
-def test_it_is_not_the_one_free_run_for_the_services_faults(scene: Scene) -> None:
+def test_so_does_one_that_the_service_ended_later_however_often(scene: Scene) -> None:
+    """The model had begun to answer, and an agent that gets no further has not failed at its task.
+    Graded, it would be blamed for the service."""
     broke_down = relay_says(ANSWERED, ERROR, exit=1)
-    scene.leaves = {FIRST: DOWN, nth(2): broke_down, nth(3): DOWN, nth(4): broke_down}
+    scene.leaves = {FIRST: DOWN} | {nth(n): broke_down for n in (2, 3, 4, 5)}
     assert scene.run() == "finished"
-    given_back = [record(nth(n)).given_back is not None for n in (1, 2, 3, 4)]
-    assert given_back == [False, True, False, False]
-    # The second one that the model had begun is graded as it stands, and named.
-    assert scene.graded[0] == nth(4) and record(nth(4)).exit == "provider_failed"
+    cut_off = [record(nth(n)) for n in (2, 3, 4, 5)]
+    assert all(run.exit == "provider_failed" and run.given_back is not None for run in cut_off)
+    assert scene.graded == [nth(6), *ALL[1:]]
+    # It gets the same time to pass after each of them.
+    assert [record(nth(n + 1)).started_at - record(nth(n)).ended_at for n in (2, 3, 4, 5)] == [
+        HOUR / 2
+    ] * 4
 
 
-def test_it_is_none_of_the_runs_that_a_job_can_have(scene: Scene) -> None:
-    """Ten of them, and here are fourteen without an answer and nine that were cut off later."""
+@pytest.mark.parametrize(
+    "left",
+    [DOWN, recorded("no-room"), relay_says(ANSWERED, ERROR, exit=1)],
+    ids=["no answer", "no room", "it failed later"],
+)
+def test_it_is_none_of_the_runs_that_a_job_can_have(scene: Scene, left: Left) -> None:
+    """Those are ten, and here are fourteen that the service ended and nine by a fault of ours."""
+    ours = recorded("fix", void_reason="proxy_not_stopped: x")
     names = [nth(n) for n in range(1, 24)]
-    scene.leaves = dict.fromkeys(names, DOWN) | dict.fromkeys(names[14:], recorded("no-room"))
-    assert scene.run() == "finished"
+    scene.leaves = dict.fromkeys(names, left) | dict.fromkeys(names[14:], ours)
+    # A person looks at every third fault of ours in a row.
+    assert [scene.run(resume=True) for _ in range(4)] == ["stopped"] * 3 + ["finished"]
     assert scene.jobs()[nth(24)] == "done" and record(nth(24)).exit == "ok"
 
 
@@ -237,10 +249,9 @@ def test_a_run_that_waited_for_the_service_when_its_time_was_up_did_not_use_it_u
     waited = relay_says(ANSWERED, *[last] * 9, STOPPED, exit=143, timed_out=True)
     scene.leaves = {FIRST: waited, nth(2): waited}
     assert scene.run() == "finished"
-    first, second = record(FIRST), record(nth(2))
-    assert first.exit == second.exit == "provider_failed" and first.timed_out
-    assert first.given_back is not None and second.given_back is None
-    assert FIRST not in scene.graded and scene.graded[0] == nth(2)
+    for run in (record(FIRST), record(nth(2))):
+        assert run.exit == "provider_failed" and run.timed_out and run.given_back is not None
+    assert scene.graded[0] == nth(3)
 
 
 def test_a_run_whose_model_was_at_work_when_its_time_was_up_used_it_up(scene: Scene) -> None:
@@ -328,6 +339,22 @@ def test_all_that_is_booked_for_an_outage_leaves_room_for_a_whole_run(
     assert begun.started_at - asked[-1].ended_at == 6 * HOUR and begun.started_at.day == 24
     used = allowance.neurons(30_444, 72) * (len(runs()) - len(asked))
     assert allowance.left() == pytest.approx(A_RUN - used)
+
+
+def test_a_run_over_midnight_leaves_room_for_a_whole_one_on_both_days(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It is booked on both, and another program books on the new day before it has ended."""
+    scene = scene_in(tmp_path, monkeypatch, start=datetime(2026, 12, 24, 23, 55, tzinfo=UTC))
+    scene.leaves = {FIRST: relay_says(SILENT, SILENT, SILENT, exit=1)}
+    scene.time.later(
+        lambda: allowance.book("another", LIMITS["small"], scene.time.now()), minutes=8
+    )
+    assert scene.run() == "finished"
+    first, second = record(FIRST), record(nth(2))
+    assert first.started_at.day == 24 and first.ended_at.day == 25 and code(first) == "no_answer"
+    # So the next run begins when it is its turn, and not only on the day after.
+    assert second.started_at - first.ended_at == HOUR / 2
 
 
 # --- What the owner hears of it ---

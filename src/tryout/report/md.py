@@ -38,7 +38,6 @@ FAILURE_MODES = (
     "out_of_memory",
     "out_of_budget",
     "over_limit",
-    "provider_failed",
     "request_rejected",
     "harness_error",
     "rate_limited",
@@ -53,7 +52,7 @@ _CHART = (
     ("stopped by a limit", ("timeout", "out_of_memory", "out_of_budget", "over_limit")),
     ("no change", ("no_change",)),
     ("fails the tests", ("tests_hung", "build_break", "regression", "incomplete")),
-    ("stopped by the model's service", ("provider_failed", "request_rejected")),
+    ("request refused", ("request_rejected",)),
 )
 _MODE_NAMES = {
     "resolved": "solved",
@@ -62,7 +61,6 @@ _MODE_NAMES = {
     "out_of_memory": "out of memory",
     "out_of_budget": "out of budget",
     "over_limit": "over a size limit",
-    "provider_failed": "the model's service failed",
     "request_rejected": "the model's service refused a request",
     "tests_hung": "tests never ended",
     "gate_fail": "gate fired",

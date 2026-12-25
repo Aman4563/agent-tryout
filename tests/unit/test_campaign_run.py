@@ -271,7 +271,9 @@ def test_the_campaigns_pin_is_what_the_model_is_checked_with(
     assert record.harness_reason.startswith("model_mismatch: ")
 
 
-def test_a_sample_is_given_back_once(setup: Setup, leaves: Callable[[Left], list[Plan]]) -> None:
+def test_a_run_that_the_service_ended_is_given_back_each_time(
+    setup: Setup, leaves: Callable[[Left], list[Plan]]
+) -> None:
     def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
         recorded("fix")(plan, use, staging)
         end = {"event": "end", "logged": 2, "unlogged": 0, "by_itself": False}
@@ -280,13 +282,9 @@ def test_a_sample_is_given_back_once(setup: Setup, leaves: Callable[[Left], list
         (staging / "relay.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
 
     leaves(left)
-    _, first = made(setup, job(runs=1))
-    _, second = made(setup, job(runs=2))
-    assert first.exit == second.exit == "provider_failed"
-    assert first.given_back is not None and second.given_back is None
-    # Another task's was not.
-    _, other = made(setup, job(task_id="click-2"))
-    assert other.given_back is not None
+    for runs in (1, 2, 3):
+        _, record = made(setup, job(runs=runs))
+        assert record.exit == "provider_failed" and record.given_back is not None
 
 
 IN_DIFF = "changed files hold a secret (gitleaks:github-pat x1)"

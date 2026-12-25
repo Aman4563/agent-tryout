@@ -246,7 +246,7 @@ class RunRecord(Strict):
     timed_out: bool
     log_cut: bool = False  # the agent's log lacks its last line's end; see ``log_cut``
     # Why the provider's faults, and not the agent, ended the run. Then it says nothing about the
-    # agent and is made again, once for each sample. ``exit`` still tells how it ended.
+    # agent and is made again, however often that happens. ``exit`` still tells how it ended.
     given_back: str | None = None
     usage: Usage
     synthetic: bool
@@ -333,7 +333,6 @@ FailureMode = Literal[
     "out_of_memory",
     "out_of_budget",
     "over_limit",
-    "provider_failed",
     "request_rejected",
     "tests_hung",
     "harness_error",

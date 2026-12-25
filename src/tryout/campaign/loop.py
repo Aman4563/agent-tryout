@@ -341,7 +341,7 @@ class Runner:
             reset = allowance.next_reset(now)
             db.pause_lane(self.conn, lane.lane, reset + MARGIN, words.ALLOWANCE)
             return
-        job = db.claim_next(self.conn, lane.lane, now)
+        job = db.claim_next(self.conn, lane.lane, now, self.limits)
         if job is None:
             held = {held.lane: held.state for held in db.lane_status(self.conn)}
             # A pause that was over goes on if the clock was put back a little. And on a full disk
@@ -567,6 +567,11 @@ class Runner:
             self.say(
                 f"{job.task_id}, pass {job.sample}, is given up after {settled.runs} runs without "
                 f"a result. The last one: {words.plain(why or '')}. The report names it."
+            )
+        elif settled.state == "retry" and settled.runs == self.limits.max_runs:
+            self.say(
+                f"{words.waits_behind(settled, settled.runs)} The page of the day says what ended "
+                "its runs."
             )
         elif settled.state == "retry":
             self.say("That says nothing about the agent, so the run is made again.")

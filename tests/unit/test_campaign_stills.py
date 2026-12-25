@@ -7,6 +7,7 @@ import errno
 import signal
 import sqlite3
 import subprocess
+from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,7 +16,17 @@ from typing import Any
 import pytest
 
 from tests.unit import campaign_world as world
-from tests.unit.campaign_world import ALL, NO_CONNECTION, Scene, recorded, relay_says, solved
+from tests.unit.campaign_world import (
+    ALL,
+    ANSWERED,
+    ERROR,
+    NO_CONNECTION,
+    Left,
+    Scene,
+    recorded,
+    relay_says,
+    solved,
+)
 from tests.unit.test_campaign_loop import used
 from tryout import config, store
 from tryout.campaign import loop, machine, manifest, notes, run, stills
@@ -124,6 +135,200 @@ def test_docker_that_is_gone_after_every_run_is_told_every_time(scene: Scene) ->
     scene.service = lambda: left
     assert scene.run() == "finished"
     assert sum("Docker does not answer" in text for text in scene.notices) == len(ALL)
+
+
+# --- What comes back ---
+
+DOCKER, NETWORK = "Docker does not answer", "service cannot be reached"
+LITTLE, ALLOWANCE = "too little of the disk is free", "allowance is used up"
+DAYS = timedelta(days=2)
+
+
+def after_the_first(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, then: Callable[[], None]
+) -> None:
+    """Something happens as soon as the first run has its result, so no run and no grading is made
+    from then on. No step works without Docker."""
+
+    def graded(found: RunRecord) -> Grading:
+        then()
+        return solved(found)
+
+    scene.grades = {FIRST: graded}
+    fails(monkeypatch, "sweep", SLOW, lambda: not scene.docker)
+
+
+def docker_again_at_once(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Somebody starts Docker, and it is gone again before anything was done with it."""
+    started = scene.time.now() + 70 * MINUTE
+
+    def then() -> None:
+        scene.docker = False
+        scene.gone("docker", 62 * MINUTE, DAYS)
+        scene.time.later(lambda: setattr(scene, "docker", True), hours=1)
+
+    after_the_first(scene, monkeypatch, then)
+    fails(monkeypatch, "sweep", SLOW, lambda: started <= scene.time.now() < started + 3 * MINUTE)
+    return [("24 09:20", DOCKER), ("24 10:22", DOCKER)]
+
+
+def docker_and_the_network_in_turn(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, str]]:
+    def then() -> None:
+        scene.docker = False
+        scene.gone("network", 50 * MINUTE, 70 * MINUTE)
+        scene.time.later(lambda: setattr(scene, "docker", True), hours=1)
+        scene.gone("docker", 110 * MINUTE, DAYS)
+
+    after_the_first(scene, monkeypatch, then)
+    return [("24 09:20", DOCKER), ("24 10:20", NETWORK), ("24 11:20", DOCKER)]
+
+
+def room_before_and_after_the_end_of_the_day(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> list[tuple[str, str]]:
+    """The last run of the day was made, so there is none before the next day."""
+    scene.leaves = dict.fromkeys(ALL, FULL_DAY)
+    for hours, free in ((0.3, 12.0), (2, 90.0), (12, 12.0), (72, 90.0)):
+        scene.time.later(lambda free=free: setattr(scene, "disk", free), hours=hours)
+    return [("24 09:30", LITTLE), ("24 11:10", ALLOWANCE), ("25 00:15", LITTLE)]
+
+
+@pytest.mark.parametrize(
+    "happens",
+    [
+        docker_again_at_once,
+        docker_and_the_network_in_turn,
+        room_before_and_after_the_end_of_the_day,
+    ],
+)
+def test_what_comes_back_and_lasts_is_told_again_though_nothing_was_done_in_between(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, happens: Callable[..., list[tuple[str, str]]]
+) -> None:
+    """Whoever was told once and put it right would never hear of it for days."""
+    expected = happens(scene, monkeypatch)
+    assert scene.run() == "finished"
+    told = list(zip(scene.heard, scene.notices, strict=True))[:-1]
+    assert [f"{at:%d %H:%M}" for at, _ in told] == [at for at, _ in expected]
+    for (_, text), (_, reason) in zip(told, expected, strict=True):
+        assert reason in text
+
+
+def power_fails() -> None:
+    raise SystemExit(9)
+
+
+def test_so_it_is_if_it_was_over_before_the_power_failed(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def then() -> None:
+        scene.docker = False
+        scene.time.later(lambda: setattr(scene, "docker", True), hours=1)
+        scene.gone("network", 50 * MINUTE, 60 * MINUTE)
+        scene.time.later(power_fails, minutes=62)
+
+    after_the_first(scene, monkeypatch, then)
+    with pytest.raises(SystemExit):
+        scene.run()
+    scene.docker = False
+    scene.time.later(lambda: setattr(scene, "docker", True), days=2)
+    assert scene.run() == "finished"
+    told = [at for at, text in zip(scene.heard, scene.notices, strict=True) if DOCKER in text]
+    assert [f"{at:%d %H:%M}" for at in told] == ["24 09:20", "24 10:22"]
+
+
+def test_so_it_is_if_somebody_put_it_right_while_no_runner_was_at_work(scene: Scene) -> None:
+    """The computer was restarted for it. There is no run before the next day, and then Docker is
+    gone once more."""
+
+    def graded(found: RunRecord) -> Grading:
+        scene.docker = False
+        scene.time.later(power_fails, minutes=30)
+        return solved(found)
+
+    scene.leaves = dict.fromkeys(ALL, FULL_DAY)
+    scene.grades = {ALL[1]: graded}
+    with pytest.raises(SystemExit):
+        scene.run()
+    scene.docker = True
+    scene.gone("docker", timedelta(hours=8), DAYS)
+    assert scene.run() == "finished"
+    told = [at for at, text in zip(scene.heard, scene.notices, strict=True) if DOCKER in text]
+    assert [f"{at:%d %H:%M}" for at in told] == ["24 09:30", "25 00:15"]
+
+
+def test_after_a_run_whatever_comes_is_new(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Docker is gone again at once, and then the network: each of them for less than ten minutes,
+    but nothing is done for fourteen."""
+
+    def second(found: RunRecord) -> Grading:
+        scene.docker = False
+        scene.time.later(lambda: setattr(scene, "docker", True), minutes=7)
+        scene.gone("network", 6 * MINUTE, 8 * MINUTE)
+        return solved(found)
+
+    def first() -> None:
+        scene.docker = False
+        scene.time.later(lambda: setattr(scene, "docker", True), minutes=20)
+
+    scene.minutes = 3
+    after_the_first(scene, monkeypatch, first)
+    scene.grades[ALL[1]] = second
+    assert scene.run() == "finished"
+    told = list(zip(scene.heard, scene.notices, strict=True))[:-1]
+    assert [f"{at:%H:%M}" for at, _ in told] == ["09:13", "09:36"]
+    assert DOCKER in told[0][1] and NETWORK in told[1][1]
+    assert here(record(ALL[1]).ended_at) in told[1][1], "since when nothing was done"
+
+
+@pytest.mark.parametrize(
+    ("left", "reason"),
+    [
+        (recorded("no-room"), "took no more requests"),
+        (relay_says(ANSWERED, ERROR, exit=1), "service failed"),
+    ],
+    ids=["no room", "it fails"],
+)
+def test_a_service_that_comes_and_goes_is_told_twice_a_day_at_most(
+    scene: Scene, left: Left, reason: str
+) -> None:
+    """The campaign waits after each run that it cuts off, more than twenty times a day, and nobody
+    can do anything about it."""
+
+    def pressed() -> None:
+        raise KeyboardInterrupt
+
+    scene.service = lambda: left
+    scene.time.later(pressed, days=3)
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    told = [at for at, text in zip(scene.heard, scene.notices, strict=True) if reason in text]
+    assert Counter(at.day for at in told) == {24: 2, 25: 2, 26: 2, 27: 2}
+    assert page(25).count(reason) > 20, "the page has all of them"
+
+
+def test_what_is_told_no_more_on_a_day_is_not_mixed_up_with_what_comes_after_it(
+    scene: Scene,
+) -> None:
+    """The third failure of the day has no notice, and the wait for the next day has one."""
+    fails_late = relay_says(ANSWERED, ERROR, exit=1)
+
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        fails_late(plan, use, staging)
+        use.tokens = (250_000, 8_000)  # four of them, and the day is used up
+
+    scene.leaves = {FIRST.replace(".a1", f".a{n}"): left for n in (1, 2, 3, 4)}
+    assert scene.run() == "finished"
+    failed, used_up = "the model's service failed, and some time may help", "allowance is used up"
+    assert [failed in text for text in scene.notices] == [True, True, False, False]
+    assert used_up in scene.notices[2] and here(record(FIRST).ended_at) not in scene.notices[2]
+    lines = [line for line in page(24).splitlines() if line.startswith("- ")]
+    assert lines[-2:] == [
+        f"- 11:10 to 11:40: {failed}.",
+        "- 11:40 to 00:05 on 25 December: the day's free allowance is used up.",
+    ]
+    assert here(datetime(2026, 12, 24, 11, 40, tzinfo=UTC)) in scene.notices[2]
 
 
 def test_the_wait_for_the_next_day_is_told_with_its_end(scene: Scene) -> None:

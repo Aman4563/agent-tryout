@@ -83,11 +83,33 @@ def test_a_run_without_an_answer_of_the_model_is_not_counted_and_says_why(scene:
     assert "not counted, because" in page.read_text() and "no connection" in page.read_text()
 
 
+def test_without_a_job_that_never_gets_through_the_report_says_how_much_is_missing(
+    scene: Scene,
+) -> None:
+    """If nothing else is left, a person stops the runner and builds the report, as ``status`` says.
+    No command closes such a job, so the report is not a final one."""
+
+    def pressed() -> None:
+        raise KeyboardInterrupt
+
+    fails = relay_says(ANSWERED, ERROR, exit=1)
+    scene.leaves = {name(1, 1, n): fails for n in range(1, 60)}
+    scene.time.later(pressed, hours=20)
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    data, text = report()
+    row = data["groups"]["pooled"]["hosted"]
+    assert (row["planned_runs"], row["runs"], row["solved"]) == (6, 5, 5)
+    assert row["not_counted"] == len(data["excluded"]["given_back"]) > 10
+    assert "**Not final.** 5 of 6 planned runs are in" in text
+
+
 def test_the_report_names_a_job_that_was_given_up(scene: Scene) -> None:
-    scene.leaves = {name(1, 1, n): recorded("no-room") for n in range(1, 11)}
-    assert scene.run() == "finished"
+    ours = recorded("fix", void_reason="proxy_not_stopped: it did not answer")
+    scene.leaves = {name(1, 1, n): ours for n in range(1, 11)}
+    assert [scene.run(resume=True) for _ in range(4)] == ["stopped"] * 3 + ["finished"]
     data, _ = report()
     row = data["groups"]["pooled"]["hosted"]
     assert (row["planned_runs"], row["runs"], row["dropped_runs"]) == (6, 5, 1)
     [job] = data["excluded"]["jobs"]
-    assert "took no more requests" in job["reason"]
+    assert "10 runs" in job["reason"] and "did not answer" in job["reason"]

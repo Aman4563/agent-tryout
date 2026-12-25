@@ -278,7 +278,11 @@ def test_killed_while_a_job_is_given_up_it_is_written_down_once(small: World) ->
     limits.write_text(before.replace("max_runs: 10", "max_runs: 1"))
     assert limits.read_text() != before
     commit_all(small.path / "root", "one run for each job")
-    assert small.start(leaves(first="no-room"), dies("after", db, "_record_drop")) is None
+
+    def a_fault_of_ours(scene: Scene) -> None:
+        scene.leaves[FIRST] = recorded("fix", void_reason="proxy_not_stopped: it did not answer")
+
+    assert small.start(a_fault_of_ours, dies("after", db, "_record_drop")) is None
     told = small.start()
     assert told is not None and told["end"] == "finished"
     drops = small.path / "root" / "campaigns" / world.CAMPAIGN / "drops.jsonl"
@@ -383,6 +387,60 @@ def test_killed_after_a_sleep_the_run_is_still_blamed_on_nobody(small: World, na
     small.check(FIRST, AGAIN, SECOND, not_graded=(FIRST,))
 
 
+# --- A job whose runs cost it nothing ---
+
+
+def nth(number: int) -> str:
+    return FIRST.replace(".a1", f".a{number}")
+
+
+def for_nothing(runs: int) -> Prepare:
+    """The service gives no answer to the first runs of the first job."""
+
+    def prepare(scene: Scene) -> None:
+        scene.leaves |= {nth(n): relay_says(NO_CONNECTION) for n in range(1, runs + 1)}
+
+    return prepare
+
+
+def test_killed_in_the_run_after_an_outage_the_job_is_not_given_up(small: World) -> None:
+    """That run is the tenth, and the only one of them that is one of the ten that it can have."""
+
+    def tenth(scene: Scene) -> None:
+        scene.leaves[nth(10)] = lambda *_: die()
+
+    assert small.start(for_nothing(9), tenth) is None
+    small.at = START + timedelta(days=3)
+    told = small.start()
+    assert told is not None and told["end"] == "finished"
+    # It has had ten, so the other job comes first by now.
+    assert small.agents()[8:] == [nth(9), nth(10), SECOND, nth(11)]
+    lost = tuple(nth(n) for n in range(1, 10))
+    small.check(*lost, SECOND, nth(11), not_graded=lost)
+
+
+@pytest.mark.parametrize(
+    ("crash", "second"),
+    [
+        (dies("after", loop, "make", nth=10), SECOND),
+        (dies("after", db, "pause_lane", nth=10), SECOND),
+        (dies("after", db, "finish", nth=10), SECOND),
+        (dies("after", db, "claim_next", nth=11), SECOND.replace(".a1", ".a2")),
+    ],
+    ids=["kept", "paused", "closed", "the next one is claimed"],
+)
+def test_killed_after_its_tenth_run_a_job_waits_behind_the_others_all_the_same(
+    small: World, crash: Prepare, second: str
+) -> None:
+    assert small.start(for_nothing(11), crash) is None
+    small.at = START + timedelta(days=3)
+    told = small.start(for_nothing(11))
+    assert told is not None and told["end"] == "finished"
+    assert told["made"] == [second, nth(11), nth(12)]
+    lost = tuple(nth(n) for n in range(1, 12))
+    small.check(*lost, second, nth(12), not_graded=lost)
+
+
 # --- A campaign ---
 
 
@@ -483,6 +541,19 @@ def test_killed_while_it_stands_still_the_owner_hears_of_it_all_the_same(
     # The next runner missed it as well, so it was one and the same.
     assert "- 09:00 to 09:46: Docker does not answer." in page.read_text() or not told_before
     small.check(FIRST, SECOND)
+
+
+def test_killed_after_it_was_over_the_owner_hears_of_it_again_if_it_comes_back(
+    small: World,
+) -> None:
+    """Docker was started and the campaign went on, for a minute. So that is news, and not what the
+    owner has heard."""
+    assert small.start(without_docker, lambda scene: scene.time.later(die, minutes=32)) is None
+    small.at = START + timedelta(minutes=33)
+    told = small.start(without_docker)
+    assert told is not None and told["end"] == "finished"
+    assert sum("Docker does not answer" in text for text in told["notices"]) == 1
+    small.check(AGAIN, SECOND)
 
 
 def test_killed_while_nobody_was_told_the_next_runner_says_how_long_it_was(small: World) -> None:

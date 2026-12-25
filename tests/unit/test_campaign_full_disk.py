@@ -388,10 +388,11 @@ def test_a_run_that_a_full_disk_spoiled_is_made_again_at_once(scene: Scene, left
 
 
 @pytest.mark.parametrize("shown", [True, False], ids=["seen on the disk", "a quota"])
-def test_such_runs_stop_nothing_however_many_there_are_and_are_told_once(
+def test_such_runs_stop_nothing_however_many_there_are_and_each_row_is_told_once(
     scene: Scene, shown: bool
 ) -> None:
-    """Twelve of one job are more than it can have, and three of our own faults would stop it."""
+    """Twelve of one job are more than it can have, and three of our own faults would stop it. The
+    other jobs come after ten of them, so there are two rows: ten, and then two."""
     lost = [dip(scene, left) for left in LOST.values()]
     if not shown:
         lost = [recorded("fix", void_reason=UNSAVED, disk_full=True), quota]
@@ -399,8 +400,13 @@ def test_such_runs_stop_nothing_however_many_there_are_and_are_told_once(
     assert scene.run() == "finished"
     assert scene.jobs()[nth(13)] == "done" and record(nth(13)).exit == "ok"
     cost_no_job_a_try()
-    [told] = [at for at, text in zip(scene.heard, scene.notices, strict=True) if FULL in text]
-    assert record(nth(1)).ended_at + 10 * MINUTE < told <= record(nth(3)).ended_at
+    first, *more = [at for at, text in zip(scene.heard, scene.notices, strict=True) if FULL in text]
+    assert record(nth(1)).ended_at + 10 * MINUTE < first <= record(nth(3)).ended_at
+    # The second row comes after runs that had room, so it is news, if it lasts for more than ten
+    # minutes from its first lost run on. The one with a quota lasts for ten and no more.
+    second = [record(nth(12)).ended_at]
+    assert record(nth(12)).ended_at - record(nth(11)).ended_at == (14 if shown else 10) * MINUTE
+    assert more == (second if shown else [])
 
 
 def test_a_sleep_while_it_waits_for_room_is_none_of_the_run(scene: Scene, disk: FullDisk) -> None:
@@ -538,11 +544,14 @@ def test_a_disk_that_fills_slowly_is_told_as_what_it_is(scene: Scene) -> None:
         assert what in said and "until 20 GB are free" in said and f"Free now: {free} GB." in said
 
 
+@pytest.mark.parametrize("minutes", [3, 10])
 @pytest.mark.parametrize(("free", "what"), [(0.4, FULL), (19.5, LITTLE)])
 def test_room_that_comes_and_goes_with_every_run_is_told_twice_a_day_at_most(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free: float, what: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free: float, what: str, minutes: int
 ) -> None:
+    """However short the runs are, between which there is too little."""
     scene = a_scene(tmp_path, monkeypatch, samples=6)  # twelve jobs, and four have room in a day
+    scene.minutes = minutes
 
     def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
         used(250_000, 8_000)(plan, use, staging)
@@ -553,7 +562,8 @@ def test_room_that_comes_and_goes_with_every_run_is_told_twice_a_day_at_most(
     told = [at for at, text in zip(scene.heard, scene.notices, strict=True) if what in text]
     # Each day anew: nobody has to remember what was said the day before.
     assert Counter(at.day for at in told) == {24: 2, 25: 2, 26: 2}
-    assert page(25).count(what) == 4, "the page has all of them"
+    # The page has all of them. With so little between them, they are one.
+    assert page(25).count(what) == (4 if minutes == 10 else 1)
 
 
 def test_a_third_want_of_room_on_one_day_is_told_on_the_next(scene: Scene) -> None:

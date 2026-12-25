@@ -1,0 +1,233 @@
+"""A job that the model's service never lets end. Such a run costs its job nothing, so it could be
+made again without an end: the job waits behind the others, and the owner reads what ended its runs
+and how to finish without it."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.unit import campaign_world as world
+from tests.unit.campaign_world import (
+    ALL,
+    ANSWERED,
+    BROKEN,
+    ERROR,
+    NO_BUDGET,
+    NO_CONNECTION,
+    NO_ROOM,
+    Left,
+    Scene,
+    recorded,
+    relay_says,
+)
+from tests.unit.test_campaign_outage import nth, record, runs, scene_in
+from tryout import config, freeze
+from tryout.campaign import notes
+from tryout.campaign.status import status
+from tryout.sandbox import allowance
+from tryout.spike import Plan
+
+FIRST, SECOND = ALL[:2]
+CROWDED = relay_says(ANSWERED, NO_ROOM, exit=1)
+# What ends a run after the model had begun to answer.
+NEVER: dict[str, Left] = {
+    "no room": recorded("no-room"),
+    "an error": relay_says(ANSWERED, ERROR, exit=1),
+    "replies that break off": relay_says(ANSWERED, *[BROKEN] * 3, NO_BUDGET, exit=1),
+}
+TOO_LONG: dict[str, Any] = {**ERROR, "upstream_status": 503, "upstream_code": 3006}
+
+
+@pytest.fixture
+def scene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Scene:
+    return scene_in(tmp_path, monkeypatch)
+
+
+def page(day: int) -> str:
+    folder = config.REPO_ROOT / "campaigns" / world.CAMPAIGN / "days"
+    return (folder / f"2026-12-{day}.md").read_text()
+
+
+def pressed(*_: object) -> None:
+    raise KeyboardInterrupt
+
+
+def plays_for(scene: Scene, **time: float) -> None:
+    """The runner works for so long, and then somebody presses Ctrl-C."""
+    scene.time.later(pressed, **time)
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+
+
+# --- Which job comes next ---
+
+
+@pytest.mark.parametrize("left", NEVER.values(), ids=NEVER)
+def test_all_other_jobs_end_with_their_result_in_their_usual_order(
+    scene: Scene, left: Left
+) -> None:
+    """In front, it would keep all of them from their turn for as long as the campaign runs."""
+    scene.leaves = {nth(n): left for n in range(1, 14)}
+    assert scene.run() == "finished"
+    assert scene.names() == [
+        *(nth(n) for n in range(1, 11)),
+        *ALL[1:],
+        *(nth(n) for n in (11, 12, 13, 14)),
+    ]
+    # Each of its runs cost it nothing, so in the end it has a result like the others.
+    assert scene.graded == [*ALL[1:], nth(14)] and set(scene.jobs().values()) == {"done"}
+    assert not (config.REPO_ROOT / "campaigns" / world.CAMPAIGN / "drops.jsonl").exists()
+    [said] = [line for line in scene.said if "come first" in line]  # and not after every run
+    assert said.startswith("click-1, pass 1 (hosted), has had 10 runs and no result.")
+
+
+def test_two_such_jobs_take_turns(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The service may never have room for the first of them, and tomorrow for the second. How many
+    runs put a job behind the others is a setting."""
+    scene = scene_in(tmp_path, monkeypatch, limits={"max_runs": 3})
+    scene.leaves = {nth(n): CROWDED for n in range(1, 40)}
+    scene.leaves |= {nth(n, SECOND): CROWDED for n in range(1, 6)}
+    plays_for(scene, hours=12)
+    in_front = [nth(n, of) for of in (FIRST, SECOND) for n in (1, 2, 3)]
+    turns = [nth(n, of) for n in (4, 5, 6) for of in (FIRST, SECOND)]
+    assert scene.names()[:15] == [*in_front, *ALL[2:], *turns, nth(7)]
+    assert scene.graded == [*ALL[2:], nth(6, SECOND)]
+
+
+def test_so_it_is_if_the_queue_was_lost_and_is_made_again_from_the_folders(scene: Scene) -> None:
+    def cut_off(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        pressed()
+
+    scene.leaves = {nth(n): CROWDED for n in range(1, 12)} | {SECOND: cut_off}
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    assert scene.names()[9:] == [nth(10), SECOND]
+    (config.QUEUE_DIR / f"{world.CAMPAIGN}.sqlite").unlink()
+    assert scene.run() == "finished"
+    assert scene.names()[11:] == [nth(2, SECOND), *ALL[2:], nth(11), nth(12)]
+
+
+# --- What the owner reads of it ---
+
+
+def test_the_page_says_how_far_each_run_came_and_what_ended_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The agent may ask for something that the service cannot do. Nobody should have to guess that
+    from ten lines that all say that the service failed."""
+    scene = scene_in(tmp_path, monkeypatch, samples=3)
+    asks_too_much = relay_says(*[ANSWERED] * 14, TOO_LONG, exit=1)
+    scene.leaves = {nth(n): asks_too_much for n in range(1, 40)} | {
+        nth(2): relay_says(*[NO_CONNECTION] * 5, exit=1),
+        nth(4): relay_says(ANSWERED, *[ERROR] * 3, exit=143, timed_out=True),
+        nth(5): CROWDED,
+        nth(6): CROWDED,
+        nth(11): lambda *_: pressed(),
+    }
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    head = "click-1, pass 1 (hosted), has had {} runs and no result."
+    rows = [
+        "| 6 | 14 | the service answered with the error 503, code 3006 |",
+        "| 2 | 1 | the service had no room (429) |",
+        "| 1 | 0 | no connection to the service |",
+        "| 1 | 1 | the service answered with the error 500 |",
+    ]
+    assert head.format(10) in page(24)
+    assert [line for line in page(24).splitlines() if line.startswith("| ")][-4:] == rows
+    plays_for(scene, days=2)
+    # The eleventh was cut off and left nothing. It is one of them all the same.
+    assert [run.run_id for run in runs() if run.ended_at.day == 26] == [nth(12)]
+    assert head.format(12) in page(26)
+    assert "| 7 | 14 | the service answered with the error 503, code 3006 |" in page(26)
+    assert "| 1 | not known | cut off together with the runner |" in page(26)
+    assert "the agent may ask for something that the service cannot do" in page(26)
+    # The page of an earlier day is still one of that day, also if it is made anew.
+    notes.write(world.CAMPAIGN, date(2026, 12, 24))
+    assert head.format(10) in page(24)
+
+
+def test_other_jobs_have_no_such_part_on_the_page(scene: Scene) -> None:
+    """One with nine runs, one that has its result by now, and one that is given up."""
+    ours = recorded("fix", void_reason="proxy_not_stopped: it did not answer")
+    scene.leaves = {nth(n): CROWDED for n in range(1, 11)}
+    scene.leaves |= {nth(n, SECOND): CROWDED for n in range(1, 10)}
+    scene.leaves |= {nth(n, ALL[2]): ours for n in range(1, 11)}
+    assert [scene.run(resume=True) for _ in range(4)] == ["stopped"] * 3 + ["finished"]
+    assert scene.jobs()[nth(10, ALL[2])] == "dropped" and scene.jobs()[nth(11)] == "done"
+    assert "3 of 4 jobs have their result" in page(25)
+    assert "What came then" in page(24) and "What came then" not in page(25)
+
+
+def test_nor_has_one_that_had_nine_runs(scene: Scene) -> None:
+    scene.leaves = {nth(n): CROWDED for n in range(1, 10)} | {nth(10): lambda *_: pressed()}
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    assert "What came then" not in page(24)
+
+
+def test_nor_has_one_whose_task_was_dropped(scene: Scene) -> None:
+    """It is not made again."""
+    scene.leaves = {nth(n): CROWDED for n in range(1, 60)}
+    plays_for(scene, hours=9)
+    assert "What came then" in page(24)
+    freeze.drop_task("click-1", "a fault of ours")
+    assert scene.run() == "finished"
+    assert "What came then" not in page(24)
+
+
+def test_status_and_the_page_say_how_to_finish_if_nothing_else_is_left(scene: Scene) -> None:
+    """The campaign would go on without an end, and only a person can say that it is enough."""
+    seen: list[str] = []
+    for hours in (6.75, 12.25):  # after its tenth run, and after a few more
+        scene.time.later(lambda: seen.append(status(world.CAMPAIGN)), hours=hours)
+    scene.leaves = {nth(n): CROWDED for n in range(1, 60)}
+    plays_for(scene, hours=14.25)
+    build = f"build the report with `uv run tryout report --campaign {world.CAMPAIGN}`"
+    assert "Now: click-2, pass 1 of 2" in seen[0] and "Only" not in seen[0]
+    number = seen[1].partition("click-1, pass 1 (hosted), after ")[2].partition(" runs")[0]
+    assert int(number) > 10 and "Only 1 job is left" in seen[1]
+    assert f"To finish without it, stop the runner with Ctrl-C and {build}" in seen[1]
+    # What it waits for is still the last line.
+    assert "stood still since" in seen[1].splitlines()[-1]
+    # Now nobody is at work.
+    tried = len(scene.names()) - len(ALL[1:])
+    for said in (page(24), status(world.CAMPAIGN)):
+        assert "Only 1 job is left, and no run of it has given a result: click-1, pass 1 " in said
+        assert f"after {tried} runs" in said and f"To finish without it, {build}" in said
+    where = "The page of the day says why."
+    assert where in status(world.CAMPAIGN) and where not in page(24)
+
+
+def test_so_they_do_of_several(scene: Scene) -> None:
+    scene.leaves = {nth(n): CROWDED for n in range(1, 60)}
+    scene.leaves |= {nth(n, SECOND): CROWDED for n in range(1, 60)}
+    plays_for(scene, hours=30)
+    said = status(world.CAMPAIGN)
+    assert "Only 2 jobs are left, and no run of them has given a result: click-1, pass 1 " in said
+    assert "; click-2, pass 1 (hosted), after " in said and "finish without them" in said
+
+
+def test_a_run_that_is_going_on_is_not_counted_yet(scene: Scene) -> None:
+    """The tenth may be the one that ends well."""
+    seen: list[str] = []
+
+    def looks(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        seen.append(status(world.CAMPAIGN))
+        CROWDED(plan, use, staging)
+
+    scene.leaves = {nth(n, ALL[-1]): CROWDED for n in range(1, 10)}
+    scene.leaves |= {nth(10, ALL[-1]): looks, nth(11, ALL[-1]): looks}
+    assert scene.run() == "finished"
+    assert "Only" not in seen[0] and "after 10 runs" in seen[1]
+
+
+def test_it_waits_as_long_as_after_any_other_failure(scene: Scene) -> None:
+    scene.leaves = {nth(n): CROWDED for n in range(1, 13)}
+    assert scene.run() == "finished"
+    waited = [record(nth(n + 1)).started_at - record(nth(n)).ended_at for n in (1, 9, 11, 12)]
+    assert waited == [timedelta(minutes=30)] * 4

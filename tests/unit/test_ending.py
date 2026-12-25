@@ -17,8 +17,18 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tests.e2e.scenarios import FIXTURES, SCENARIOS
-from tests.unit.test_normalize import FAILED, INTERNAL, USED_UP, WRONG, copied, relayed
-from tryout import spike
+from tests.unit import factories
+from tests.unit.test_normalize import (
+    FAILED,
+    INTERNAL,
+    NO_CONNECTION,
+    STOPPED,
+    USED_UP,
+    WRONG,
+    copied,
+    relayed,
+)
+from tryout import spike, store
 from tryout.agents.fake import FakeAdapter
 from tryout.agents.opencode import LIMITS, MODEL, OpenCodeAdapter
 from tryout.campaign import ending
@@ -26,7 +36,7 @@ from tryout.campaign.ending import Ending
 from tryout.grade.failure import NOT_GRADED
 from tryout.sandbox import collect, egress
 from tryout.sandbox.relay import Outcome
-from tryout.schema import AgentConfig
+from tryout.schema import AgentConfig, RunRecord
 from tryout.secrets import redact
 
 ADAPTER = OpenCodeAdapter()
@@ -36,12 +46,8 @@ CFG = AgentConfig(
 )  # fmt: skip
 
 
-def read(
-    folder: Path, pin: str | None = MODEL, retried: bool = False, lost: str | None = None
-) -> Ending:
-    raw = ending.RawArtifacts.of(folder)
-    events = list(ADAPTER.normalize(raw)) if raw.native.is_file() else []
-    return ending.read(folder, ADAPTER, CFG, events, pin=pin, retried=retried, lost=lost)
+def read(folder: Path, pin: str | None = MODEL, lost: str | None = None) -> Ending:
+    return ending.read(folder, ADAPTER, CFG, pin=pin, lost=lost)
 
 
 def meta(folder: Path, **changes: Any) -> Path:
@@ -74,7 +80,7 @@ def test_how_a_recorded_run_ended(name: str) -> None:
     assert (found.reset_at is not None) == (ENDED.get(name) == "rate_limited")
 
 
-# --- A free retry, for the provider's faults alone ---
+# --- The provider's faults alone give a run back ---
 
 ANSWERED = {"outcome": "answered", "counts": "provider", "input_tokens": 10_000}
 BROKEN = {
@@ -88,20 +94,15 @@ def answered(times: int, output: int) -> list[dict[str, Any]]:
     return [{**ANSWERED, "output_tokens": output}] * times
 
 
-def budget(tmp_path: Path, *entries: dict[str, Any], retried: bool = False) -> bool:
+def budget(tmp_path: Path, *entries: dict[str, Any]) -> bool:
     relayed(tmp_path, *entries)
-    found = read(tmp_path / "fix", retried=retried)
+    found = read(tmp_path / "fix")
     assert (found.exit, found.fault) == ("out_of_budget", None)
     return found.given_back is not None
 
 
 def test_replies_that_broke_off_and_used_up_the_budget_give_the_run_back(tmp_path: Path) -> None:
     assert budget(tmp_path, *answered(5, 1_000), BROKEN, BROKEN, BROKEN, REFUSED)
-
-
-def test_a_second_time_the_run_is_graded_as_it_stands(tmp_path: Path) -> None:
-    entries = [*answered(5, 1_000), BROKEN, BROKEN, BROKEN, REFUSED]
-    assert not budget(tmp_path, *entries, retried=True)
 
 
 @pytest.mark.parametrize(
@@ -134,11 +135,9 @@ def test_a_reply_that_ends_where_the_budget_does_is_judged_the_same(
     assert budget(tmp_path, *answered(5, output), BROKEN, cut) is given
 
 
-def test_an_outage_gives_the_run_back_once(tmp_path: Path) -> None:
+def test_an_outage_gives_the_run_back(tmp_path: Path) -> None:
     relayed(tmp_path, ANSWERED, FAILED)
-    first, second = read(tmp_path / "fix"), read(tmp_path / "fix", retried=True)
-    assert first.exit == second.exit == "provider_failed"
-    assert first.given_back is not None and second == Ending("provider_failed")
+    assert read(tmp_path / "fix") == Ending("provider_failed", given_back=ending.OUTAGE)
 
 
 def test_an_outage_that_was_over_before_the_end_is_none(tmp_path: Path) -> None:
@@ -146,12 +145,12 @@ def test_an_outage_that_was_over_before_the_end_is_none(tmp_path: Path) -> None:
     assert read(tmp_path / "fix") == Ending("ok")
 
 
-def test_a_run_whose_log_is_not_complete_waits_for_a_person_and_not_for_a_retry(
-    tmp_path: Path,
-) -> None:
+def test_so_it_is_if_the_agents_own_log_has_gaps(tmp_path: Path) -> None:
+    """The relay's log says that the service failed, and that alone counts. The failure itself may
+    have cut the other log short."""
     relayed(tmp_path, ANSWERED, FAILED)
     (tmp_path / "fix" / "exports" / "0.out").unlink()
-    assert read(tmp_path / "fix") == Ending("provider_failed")
+    assert read(tmp_path / "fix") == Ending("provider_failed", given_back=ending.OUTAGE)
 
 
 def test_a_run_that_reached_its_own_limit_is_never_given_back(tmp_path: Path) -> None:
@@ -166,7 +165,92 @@ def test_an_outage_that_lasts_until_the_time_is_up_is_not_the_agents_limit(tmp_p
     relayed(tmp_path, ANSWERED, FAILED, FAILED)
     folder = meta(tmp_path / "fix", timed_out=True)
     assert read(folder) == Ending("provider_failed", given_back=ending.OUTAGE)
-    assert read(folder, retried=True) == Ending("provider_failed")
+
+
+def of_the_run(folder: Path, monkeypatch: pytest.MonkeyPatch, **changes: Any) -> RunRecord:
+    monkeypatch.setattr(store, "run_dir", lambda campaign, run_id: folder)
+    return factories.run_record().model_copy(update=changes)
+
+
+@pytest.mark.parametrize(
+    ("changes", "free"),
+    [
+        ({"exit": "rate_limited"}, True),
+        ({"exit": "provider_failed", "given_back": "x"}, True),
+        ({"exit": "out_of_budget", "given_back": "x"}, True),
+        ({"harness_reason": "asleep: x"}, True),
+        ({"harness_reason": "disk_full: x"}, True),
+        ({"harness_reason": "proxy_not_stopped: x"}, False),
+        ({"harness_reason": "secret_text: x"}, False),
+        ({"exit": "auth_failed"}, False),
+    ],
+)
+def test_only_a_run_that_we_broke_is_one_of_those_that_a_job_can_have(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes: dict[str, Any], free: bool
+) -> None:
+    """The model had begun to answer in all of these. The service, a sleep and a full disk are
+    nobody's fault, however often they end a run of the same job."""
+    relayed(tmp_path, ANSWERED, FAILED)
+    run = of_the_run(tmp_path / "fix", monkeypatch, **{"exit": "harness_error", **changes})
+    assert ending.is_free(run) is free
+
+
+GIVEN_BACK = {"exit": "provider_failed", "given_back": "x"}
+SILENCE = {"exit": "harness_error", "harness_reason": "no_answer: x"}
+
+
+@pytest.mark.parametrize(
+    ("entries", "changes", "answers", "what"),
+    [
+        ([ANSWERED, ANSWERED, FAILED], GIVEN_BACK, 2, "the service answered with the error 500"),
+        (
+            [ANSWERED, {**FAILED, "upstream_status": 503, "upstream_code": 3006}, STOPPED],
+            GIVEN_BACK, 1, "the service answered with the error 503, code 3006",
+        ),
+        ([ANSWERED, NO_CONNECTION], GIVEN_BACK, 1, "no connection to the service"),
+        ([ANSWERED, {**FAILED, "upstream_status": 200}], GIVEN_BACK, 1, "the reply broke off"),
+        (
+            [ANSWERED, {**FAILED, "upstream_status": 200, "reason": "too-long"}],
+            GIVEN_BACK, 1, "the reply ran on past its limit",
+        ),
+        (
+            [ANSWERED, {"outcome": "rate", "upstream_status": 429}],
+            {"exit": "rate_limited"}, 1, "the service had no room (429)",
+        ),
+        (
+            [ANSWERED, {"outcome": "allowance", "upstream_status": 429, "upstream_code": 3036}],
+            {"exit": "rate_limited"}, 1, "the day's free allowance was used up",
+        ),
+        ([STOPPED], SILENCE, 0, "no reply came in time"),
+        ([FAILED, NO_CONNECTION], SILENCE, 0, "no connection to the service"),
+        (
+            [ANSWERED, BROKEN, ANSWERED, REFUSED],
+            {"exit": "out_of_budget", "given_back": "x"}, 2,
+            "replies that broke off used up its tokens",
+        ),
+        (
+            [ANSWERED, FAILED],
+            {"exit": "harness_error", "harness_reason": "asleep: x"}, 1,
+            "the run was lost to a sleep of this computer",
+        ),
+    ],
+)  # fmt: skip
+def test_how_far_a_run_came_and_what_ended_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entries: list[dict[str, Any]],
+    changes: dict[str, Any], answers: int, what: str,
+) -> None:  # fmt: skip
+    relayed(tmp_path, *entries)
+    run = of_the_run(tmp_path / "fix", monkeypatch, **changes)
+    assert ending.came_to(run) == (answers, what)
+
+
+def test_without_the_whole_log_nobody_knows_how_far_it_came(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    relayed(tmp_path, ANSWERED, FAILED, end=False)
+    reason = "relay_failed: it did not stop cleanly"
+    run = of_the_run(tmp_path / "fix", monkeypatch, exit="harness_error", harness_reason=reason)
+    assert ending.came_to(run) == (None, "a fault of this tool or this computer ended the run")
 
 
 OUTCOMES = st.fixed_dictionaries(
@@ -447,15 +531,13 @@ def test_the_scripted_agent_ends_well_or_badly(tmp_path: Path) -> None:
     adapter = FakeAdapter()
     for code, exit in ((0, "ok"), (3, "error")):
         (folder / "meta.json").write_text(json.dumps({**kept, "exit": code, "relay": None}))
-        raw = ending.RawArtifacts.of(folder)
-        events = list(adapter.normalize(raw))
         cfg = CFG.model_copy(update={"agent": "fake", "limits": None})
-        found = ending.read(folder, adapter, cfg, events, pin="made-up", retried=False)
+        found = ending.read(folder, adapter, cfg, pin="made-up")
         assert found == Ending(exit)  # type: ignore[arg-type]
-        assert ending.read(folder, adapter, cfg, events, pin="x", retried=False).fault == (
+        assert ending.read(folder, adapter, cfg, pin="x").fault == (
             "model_mismatch: the run was to use x, and its log names made-up"
         )
-        usage = adapter.usage(raw)
+        usage = adapter.usage(ending.RawArtifacts.of(folder))
         assert (usage.input_tokens, usage.output_tokens, usage.cost_source) == (100, 20, "free")
         assert usage.duration_ms == round(kept["wall_s"] * 1000)
 
