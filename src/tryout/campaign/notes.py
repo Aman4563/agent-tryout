@@ -72,10 +72,32 @@ def _page(campaign: str, day: date, lanes: list[LaneStatus], open_: list[Job]) -
     if day == stills.day_of(clock.now()):  # an older page is one of its day, also if made anew
         lines += _now(lanes, {still.reason for still in stood if still.ended is None})
         if only_left(open_):
-            lines += ["", words.only_left(open_, campaign, kept.running, on_page=True)]
+            lines += ["", words.only_left(open_, campaign, kept.running)]
+    today = day == stills.day_of(clock.now())
+    out = freeze.dropped() & set(store.load_campaign(campaign).task_ids)
+    if out and (today or any(run.task_id in out for run in runs)):
+        lines += ["", words.left_out(sorted(out))]
     for tried in _behind(until_now):
         lines += ["", *_ends(tried)]
     return "\n".join(lines) + "\n"
+
+
+def told_in(campaign: str, jobs: list[Job]) -> str:
+    """Where the pages say what ended the runs of these jobs. Nothing, if none of them does: a job
+    has no table before as many of its runs are kept."""
+    pages: list[str] = []
+    for path in sorted((config.REPO_ROOT / "campaigns" / campaign / "days").glob("*.md")):
+        with contextlib.suppress(OSError):
+            pages.append(path.read_text(encoding="utf-8"))
+            if len(jobs) == 1 and f"\n{words.job(jobs[0])}, has had " in pages[-1]:
+                last = f"campaigns/{campaign}/days/{path.name}"
+    found = sum(any(f"\n{words.job(job)}, has had " in page for page in pages) for job in jobs)
+    if not found:
+        return ""
+    if len(jobs) == 1:
+        return f"{last} says what ended its runs."
+    whose = "their runs" if found == len(jobs) else f"the runs of {found} of them"
+    return f"The pages in campaigns/{campaign}/days/ say what ended {whose}."
 
 
 def only_left(open_: list[Job]) -> bool:
@@ -122,7 +144,9 @@ def _ends(tried: list[RunRecord]) -> list[str]:
         lines.append(f"| {rest} | | each something else |")
     # Only an error of the service after some answers can be of the agent's making.
     after_answers = sum(run.given_back is not None for run in tried)
-    return [*lines, "", words.THE_SAME if 2 * after_answers > number else words.NOT_ITS_DOING]
+    full = sum(map(ending.found_no_room, tried))
+    other = words.LOST_TO_THE_DISK if 2 * full > number else words.NOT_ITS_DOING
+    return [*lines, "", words.THE_SAME if 2 * after_answers > number else other]
 
 
 def _line(still: Still, day: date) -> str:

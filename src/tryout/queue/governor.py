@@ -24,6 +24,8 @@ REFUSED = "service_refused"  # nor anything else, and its service called the req
 ASLEEP = "asleep"  # the computer slept for too long
 DISK_FULL = "disk_full"  # the computer's disk had no room, which no run gets through
 SECRET_TEXT = "secret_text"  # noqa: S105 (a code: the change has something like a secret in it)
+# The task of the run was dropped before it had a grade, so it never gets one.
+TASK_DROPPED = "task_dropped"
 
 
 class Limits(Strict):
@@ -133,7 +135,7 @@ class Governor:
         # Not one of the faults in a row, and not the end of them either.
         if code == NO_ANSWER:
             return [PauseLane(self._after_silence(run, unanswered)), Retry(count_attempt=False)]
-        if code in (ASLEEP, DISK_FULL, SECRET_TEXT):
+        if code in (ASLEEP, DISK_FULL, SECRET_TEXT, TASK_DROPPED):
             return [Retry(count_attempt=False)]
         errors = self._errors.pop(lane, set())
         # Time does not cure a request that is wrong.

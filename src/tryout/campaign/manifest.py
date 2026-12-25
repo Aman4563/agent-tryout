@@ -7,7 +7,8 @@ import hashlib
 from datetime import date
 from pathlib import Path
 
-from tryout import config, store
+from tryout import config, freeze, store
+from tryout.campaign import words
 from tryout.campaign.setup import Refused, Setup
 from tryout.env.validate import image_for
 from tryout.sandbox import docker
@@ -41,17 +42,20 @@ def engine() -> dict[str, int]:
 
 
 def images(setup: Setup) -> dict[str, str]:
-    """The digest of each task's image, which has to be the one that the task was checked in."""
-    found = {}
+    """The digest of each task's image, which has to be the one that the task was checked in. A
+    task that was dropped is not run, so nothing is built for it: it keeps the digest of its
+    check."""
+    found, other, left_out = {}, [], freeze.dropped()
     for task_id, task in setup.tasks.items():
+        if task_id in left_out:
+            found[task_id] = task.validation.image_digest
+            continue
         found[task_id] = image_for(task.recipe, task.spec.base_sha)
         if found[task_id] != task.validation.image_digest:
-            raise Refused(
-                f"The image of {task_id} is not the one that the task was checked in, so its tests "
-                "could end in another way. Bring the old one back. If it is gone, the task has to "
-                f"be checked again with `uv run tryout validate --repo {task.recipe.slug} --task "
-                f"{task_id}`, and frozen again for a new campaign."
-            )
+            other.append(task_id)
+    if other:
+        others, began = len(set(setup.tasks) - left_out) - len(other), setup.campaign.id
+        raise Refused(words.other_images(other, others, began, bool(store.list_runs(began))))
     return found
 
 

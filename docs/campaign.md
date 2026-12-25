@@ -45,7 +45,7 @@ service can come and go all day, so there are at most two notices a day for each
 - **Docker or the network is gone:** the runner waits, however long it takes, and goes on by itself.
 - **Less than 20 GB of the disk are free:** no run begins. The runner waits in the same way until you
   have made room. `status` says how much is free.
-- **The disk is full** (less than 1 GB is free): the same, until 20 GB are free. Make room before you
+- **The disk is full** (less than 5 GB are free): the same, until 20 GB are free. Make room before you
   stop the runner or restart the computer: a run that has just ended may be in its memory alone, and
   would be made again. So is one whose agent was at work while the disk was full.
 - **Docker's own disk is full, though the Mac has room:** the campaign stops after three failed runs in
@@ -65,7 +65,8 @@ service can come and go all day, so there are at most two notices a day for each
   runner with Ctrl-C and build the report. It says that it is not final, and how many runs are
   missing.
 - **A fault of this tool spoils a task:** `uv run tryout freeze --drop TASK --harness-fault "why"`. It is
-  run no more and the report names it; the frozen list itself never changes. Commit `tasks/drops.jsonl`.
+  run and graded no more, a run of it that has no grade is kept and counts against no agent, and the report
+  names it; the frozen list itself never changes. Commit `tasks/drops.jsonl`.
 
 ## What to leave alone until the end
 

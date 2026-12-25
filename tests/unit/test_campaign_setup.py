@@ -96,8 +96,9 @@ def test_a_task_that_is_not_there_or_not_valid_is_refused(root: Path) -> None:
     path = root / "tasks/click/click-1/validation.json"
     valid = json.loads(path.read_text())
     path.write_text(json.dumps({**valid, "status": "dropped", "drop_reason": "flaky_f2p"}))
-    with pytest.raises(Refused, match="click-1 is not a valid task"):
+    with pytest.raises(Refused, match="click-1 is not a valid task") as refused:
         load(world.CAMPAIGN)
+    assert "validate it again" not in str(refused.value), "a frozen task is not checked again"
 
 
 def test_campaign_rejects_wrong_frozen_hash(root: Path) -> None:

@@ -171,7 +171,8 @@ def _task(task_id: str) -> Task:
     if validation.status != "valid" or not validation.tests:
         raise Refused(
             f"{task_id} is not a valid task: {validation.drop_reason or 'it names no test files'}. "
-            "Take it out of the campaign, or validate it again."
+            "Bring its files in tasks/ back as they were. Before a campaign has begun, the task "
+            "can also be taken out of the campaign's file."
         )
     return Task(spec, validation, recipe)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -10,9 +11,12 @@ import pytest
 from tests.unit import campaign_world as world
 from tests.unit.campaign_world import ALL, Scene, recorded
 from tests.unit.test_campaign_loop import used
+from tryout import config
 from tryout.campaign.lock import alone
+from tryout.campaign.setup import Refused
 from tryout.campaign.status import status
-from tryout.sandbox import docker
+from tryout.sandbox import allowance, docker
+from tryout.spike import Plan
 
 
 @pytest.fixture
@@ -87,10 +91,40 @@ def test_a_campaign_at_work_and_one_that_was_cut_off(
         assert f"Now: click-1, pass 1 of 2, as {ALL[0]}." in said
         assert rows()[1][1] == "at work"
     with alone("another"):
-        assert "No runner is at work" in status(world.CAMPAIGN)
+        said = status(world.CAMPAIGN)
+        assert "No runner is at work" in said
+        # A second runner is refused, so nothing says to start one now.
+        assert "uv run tryout run small" not in said and "Campaign another is," in said
 
 
 def test_a_finished_campaign(scene: Scene) -> None:
     scene.run()
     assert rows()[1] == ["opencode", "finished", "4/4", "0", "0", "nothing"]
     assert "No runner" not in status(world.CAMPAIGN)
+
+
+def test_no_run_is_named_while_finished_runs_are_missing(scene: Scene) -> None:
+    scene.run(until=datetime(2026, 12, 24, 10, 0, tzinfo=UTC))
+    shutil.rmtree(config.REPO_ROOT / "runs")
+    said = status(world.CAMPAIGN)
+    assert "missing" in said and "uv run tryout run" not in said
+    with pytest.raises(Refused):
+        scene.run()
+
+
+def test_after_a_refusal_it_says_to_put_that_right_first(scene: Scene) -> None:
+    """The command alone would be refused again."""
+
+    def left(plan: Plan, use: allowance.Use, staging: Path) -> None:
+        recorded("fix")(plan, use, staging)
+        scene.memory = 8_000_000_000
+
+    scene.leaves = {ALL[0]: left}
+    with pytest.raises(Refused):
+        scene.run()
+    first = "Put that right first"
+    assert f"{first}, then go on with `uv run tryout run small`" in status(world.CAMPAIGN)
+    assert first in scene.notices[-1] and first in scene.said[-1] + scene.notices[-1]
+    # And it is refused.
+    with pytest.raises(Refused):
+        scene.run()

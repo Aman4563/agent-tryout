@@ -14,7 +14,14 @@ from datetime import datetime, timedelta
 from tryout import config
 from tryout.grade.gates import shown
 from tryout.queue.db import Job
-from tryout.queue.governor import ASLEEP, DISK_FULL, NO_ANSWER, REFUSED, SECRET_TEXT
+from tryout.queue.governor import (
+    ASLEEP,
+    DISK_FULL,
+    NO_ANSWER,
+    REFUSED,
+    SECRET_TEXT,
+    TASK_DROPPED,
+)
 from tryout.schema import FailureMode, RunExit, RunRecord
 
 ENDED: dict[RunExit, str] = {
@@ -34,6 +41,7 @@ ENDED: dict[RunExit, str] = {
 # What ended a run whose reason begins with one of these: no fault of this tool.
 _NO_FAULT = {
     NO_ANSWER: "the model's service gave no answer",
+    TASK_DROPPED: "its task was dropped",
     REFUSED: "the model's service refused the first request",
     ASLEEP: "the run was lost to a sleep of this computer",
     DISK_FULL: "the run was lost to a full disk",
@@ -195,7 +203,17 @@ def waits_behind(of: RunRecord | Job, runs: int) -> str:
     )
 
 
+def many_wait(jobs: int, runs: int) -> str:
+    return (
+        f"{jobs} jobs have had {runs} runs or more and no result. None of those runs says anything "
+        "about the agent, so they are made again, after all jobs that have had fewer."
+    )
+
+
 # Below what ended the runs of such a job.
+LOST_TO_THE_DISK = (
+    "Most of them were lost to a full disk. Another program fills it, or this agent does so itself."
+)
 THE_SAME = (
     "Most of them ended with an error of the service, after some answers. If other jobs got "
     "through in the same days, the agent may ask for something that the service cannot do, and "
@@ -207,12 +225,12 @@ NOT_ITS_DOING = (
 )
 
 
-def only_left(jobs: list[Job], campaign: str, at_work: bool, *, on_page: bool = False) -> str:
+def only_left(jobs: list[Job], campaign: str, at_work: bool, *, told: str = "") -> str:
     """All other jobs are closed, and these may never be. It has no end then, unless a person makes
-    one. ``on_page``: for the page of the day, which says what ended their runs."""
+    one. ``told``: where it says what ended their runs, if that is not below."""
     one = len(jobs) == 1
     tried = "; ".join(f"{job(each)}, after {count(each.ended(), 'run')}" for each in jobs)
-    why = "" if on_page else " The page of the day says why."
+    why = f" {told}" if told else ""
     stop = "stop the runner with Ctrl-C and " if at_work else ""
     return (
         f"Only {count(len(jobs), 'job is', 'jobs are')} left, and no run of {_it(one)} has given a "
@@ -236,6 +254,49 @@ def missing(runs: list[str], campaign: str) -> str:
         "another folder? Start it there. Was something moved? Bring it back. Is it gone for good? "
         f"Move {queue} away: the next start takes over what is there, and makes only the rest "
         "again."
+    )
+
+
+def other_images(tasks: list[str], others: int, campaign: str, ran: bool) -> str:
+    """Images that are not those of the check. ``others``: the tasks that could still run.
+    ``ran``: there are runs of this campaign."""
+    one = len(tasks) == 1
+    found = (
+        f"The image of {tasks[0]} is not the one that the task was checked in, so its tests"
+        if one
+        else f"The images of {', '.join(tasks)} are not those that these tasks were checked in, "
+        "so their tests"
+    )
+    said = (
+        f"{found} could end in another way. A new build does not give an old image back, and a "
+        "frozen task is not checked again."
+    )
+    if not others:
+        then = (
+            f"`uv run tryout report --campaign {campaign}` reports what has run."
+            if ran
+            else "Nothing has run yet: a campaign needs tasks that are checked with the images "
+            "that are here, and these are not."
+        )
+        return f"{said} That leaves no task to run. {then}"
+    more = "" if one else " Do the same for each of the others."
+    return (
+        f"{said} To go on without {_it(one)}, run `uv run tryout freeze --drop {tasks[0]} "
+        f'--harness-fault "its image is gone"`.{more} Then start again, and commit '
+        "tasks/drops.jsonl with the results. The report names what was left out, and why."
+    )
+
+
+# Before the command to go on, after a refusal: alone, it would be refused again.
+PUT_RIGHT = "Put that right first"
+
+
+def left_out(tasks: list[str]) -> str:
+    one = len(tasks) == 1
+    return (
+        f"{', '.join(tasks)} {'was' if one else 'were'} dropped for a fault of this tool: "
+        f"{'it is' if one else 'they are'} run and graded no more, and nothing that was left to "
+        "grade counts against the agent."
     )
 
 

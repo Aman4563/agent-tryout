@@ -4,6 +4,7 @@ none shows the key."""
 
 from __future__ import annotations
 
+import math
 import secrets
 import sys
 from collections.abc import Callable
@@ -12,7 +13,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Literal
 
-from tryout import config
+from tryout import config, freeze
 from tryout.agents import opencode
 from tryout.campaign import clock, machine, manifest, words
 from tryout.campaign.lock import holder
@@ -20,6 +21,7 @@ from tryout.campaign.loop import MARGIN, check_results
 from tryout.campaign.setup import Setup, check_scanner, keys, load
 from tryout.queue import db
 from tryout.queue.db import LaneStatus
+from tryout.queue.governor import load_limits
 from tryout.sandbox import allowance, docker, leftovers
 from tryout.sandbox.container import RELAY_URL, AgentSandbox, RelaySetup
 from tryout.sandbox.relay import HOST
@@ -74,7 +76,11 @@ def doctor(campaign_id: str) -> list[Check]:
     docker_there = look("Docker", _docker)
     if docker_there and setup is not None and look("task images", partial(_images, setup)):
         look("as it began", partial(_as_it_began, setup))
-        look("sandbox", partial(_sandbox, next(iter(manifest.images(setup).values()))))
+        left = [
+            image for task, image in manifest.images(setup).items() if task not in freeze.dropped()
+        ]
+        if left:  # with no task left, no agent gets a container
+            look("sandbox", partial(_sandbox, left[0]))
     look("power", _power)
     look("notices", _notices)
     return found
@@ -141,9 +147,14 @@ def _gitleaks() -> str:
 
 def _disk() -> str:
     free = machine.disk_free_gb()
+    said = (
+        f"{math.floor(free * 10) / 10:g} GB are free. It takes {DISK_GB} GB to start, so that a "
+        f"run has room above the {machine.FULL_GB:g} GB at which it is ended. The runner begins "
+        f"no run with less than {load_limits().disk_floor_gb:g} GB free."
+    )
     if free < DISK_GB:
-        raise RuntimeError(f"{free:.0f} GB are free. Make room until there are {DISK_GB}.")
-    return f"{free:.0f} GB are free."
+        raise RuntimeError(f"{said} Make room.")
+    return said
 
 
 def _others() -> str:
@@ -207,7 +218,7 @@ def _docker() -> str:
 
 
 def _images(setup: Setup) -> str:
-    images = words.count(len(manifest.images(setup)), "image")
+    images = words.count(len(set(manifest.images(setup)) - freeze.dropped()), "image")
     return f"{images}, the same that the tasks were checked in."
 
 

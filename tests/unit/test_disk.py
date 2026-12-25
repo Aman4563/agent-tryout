@@ -207,7 +207,7 @@ def test_it_says_whether_there_was_no_room_for_it(stage: Stage, code: int, full:
 
 
 @pytest.mark.parametrize(
-    ("free", "full"), [(0, True), (999_999_999, True), (1_000_000_000, False), (None, False)]
+    ("free", "full"), [(0, True), (4_999_999_999, True), (5_000_000_000, False), (None, False)]
 )
 def test_it_says_whether_the_disk_was_full_while_the_agent_worked(
     stage: Stage, monkeypatch: pytest.MonkeyPatch, free: int | None, full: bool
@@ -265,3 +265,19 @@ def test_ctrl_c_ends_the_container_that_looks_too(
     with pytest.raises(KeyboardInterrupt):
         stage.play(SLEEPS, "echo 5 5 5 5")
     assert stage.lines("started")[-1] == "ended"
+
+
+def test_a_slow_docker_does_not_make_the_full_disk_wait(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The thread that looks at the workspace waits for its answer, for as long as half a minute."""
+    began, real = time.monotonic(), shutil.disk_usage(stage.folder)
+
+    def usage(path: object) -> Any:
+        return real._replace(free=4 * GIB if time.monotonic() - began > 1 else 100 * GIB)
+
+    monkeypatch.setattr(disk.shutil, "disk_usage", usage)
+    monkeypatch.setattr(disk, "_END_S", 0.5)
+    result = stage.play(SLEEPS, "sleep 30")
+    assert result.disk_full and result.exit_code == 137
+    assert result.wall_s < 5

@@ -421,7 +421,7 @@ class AgentSandbox:
                     # A full disk ends it too: a deleted file that is still open is in no count
                     # of the workspace, and could go on to take all that is left.
                     stop = over_cap.is_set() or unwritten.is_set()
-                    if stop or watch.over.is_set() or watch.full.is_set():
+                    if stop or watch.over.is_set() or watch.no_room():
                         # Killing the docker client would leave the agent running in the container.
                         self._signal_all("KILL")
                         self._reap(proc, _KILL_WAIT_S)
