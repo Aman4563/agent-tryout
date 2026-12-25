@@ -36,20 +36,67 @@ app = typer.Typer(
 _PASSTHROUGH = {"allow_extra_args": True, "ignore_unknown_options": True}
 
 
-def _not_implemented(name: str) -> None:
-    typer.echo(f"tryout {name}: not implemented yet", err=True)
-    raise typer.Exit(2)
+@app.command("freeze")
+def freeze_command(
+    repo: Annotated[str | None, typer.Option("--repo", help="Recipe name, e.g. click.")] = None,
+    quota: Annotated[int | None, typer.Option("--quota", min=1, help="Tasks wanted.")] = None,
+    drop: Annotated[str | None, typer.Option("--drop", help="A frozen task to leave out.")] = None,
+    harness_fault: Annotated[
+        str | None,
+        typer.Option("--harness-fault", help="With --drop: the fault of this tool."),
+    ] = None,
+) -> None:
+    """Fix a repo's list of tasks, with their hashes, before the first run."""
+    from tryout import freeze
+
+    try:
+        if drop is not None and repo is None and quota is None:
+            _drop(drop, harness_fault)
+        elif drop is None and harness_fault is None and repo is not None and quota is not None:
+            _freeze(repo, quota)
+        else:
+            raise freeze.FreezeError(
+                'Give --repo and --quota, or --drop and --harness-fault "why". Nothing was written.'
+            )
+    except freeze.FreezeError as error:
+        typer.echo(f"tryout freeze: {error}", err=True)
+        raise typer.Exit(2) from None
+    except (OSError, ValueError) as error:
+        typer.echo(f"tryout freeze: {error}", err=True)
+        raise typer.Exit(1) from None
 
 
-def _stub(name: str, summary: str) -> None:
-    def command(ctx: typer.Context) -> None:
-        _not_implemented(name)
+def _freeze(slug: str, quota: int) -> None:
+    from tryout import freeze
 
-    command.__doc__ = summary
-    app.command(name, context_settings=_PASSTHROUGH)(command)
+    frozen = freeze.freeze(slug, quota)
+    count = len(frozen.task_ids)
+    tasks, are = ("task", "is") if count == 1 else ("tasks", "are")
+    typer.echo(f"{count} {tasks} of {slug} {are} frozen: {', '.join(frozen.task_ids)}.")
+    if frozen.shortfall:
+        checked, why = freeze.left_out(slug)
+        are = "is" if frozen.shortfall == 1 else "are"
+        typer.echo(
+            f"{frozen.shortfall} {are} missing to the quota of {quota}. Of {checked} checked, "
+            f"{', '.join(why)}. None is taken from anywhere else."
+        )
+    typer.echo(f"sha256 {freeze.frozen_hash()}")
+    typer.echo("Commit tasks/frozen.json before the first run.")
 
 
-_stub("freeze", "Freeze a repo's validated tasks and record their hashes.")
+def _drop(task_id: str, fault: str | None) -> None:
+    from tryout import freeze
+
+    if fault is None:
+        raise freeze.FreezeError(
+            "A frozen task is left out only for a fault of this tool, never for how an agent did "
+            'on it. Say what the fault is with --harness-fault "why". Nothing was written.'
+        )
+    freeze.drop_task(task_id, fault)
+    typer.echo(
+        f"{task_id} is dropped: no campaign runs it any more, and the report names it. Commit "
+        "tasks/drops.jsonl; tasks/frozen.json stays as it is."
+    )
 
 
 @app.command("mine")

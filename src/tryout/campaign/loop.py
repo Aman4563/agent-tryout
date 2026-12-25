@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from tryout import config, store
+from tryout import config, freeze, store
 from tryout.agents.base import ExitClass, RawArtifacts
 from tryout.campaign import clock, ending, machine, manifest, notes, words
 from tryout.campaign.grading import Trouble, grade_kept
@@ -232,6 +232,7 @@ class Runner:
 
     def work(self) -> End:
         while True:
+            self._leave_out_dropped()
             unfinished = [s for s in db.lane_status(self.conn) if s.done + s.dropped < s.total]
             lanes = [lane for lane in unfinished if lane.state != "halted"]
             if not lanes:
@@ -249,6 +250,12 @@ class Runner:
                 self._halt_all(words.DISK)
             else:
                 self._next(lane)
+
+    def _leave_out_dropped(self) -> None:
+        """A task that was dropped since the campaign began is not run any more."""
+        if count := db.leave_out(self.conn, freeze.dropped() & set(self.setup.campaign.task_ids)):
+            jobs = words.count(count, "job")
+            self.say(f"{jobs} of dropped tasks are not run: tasks/drops.jsonl says why.")
 
     def _next(self, lane: LaneStatus) -> None:
         """Take the lane's next job, if there is room for it in the day."""

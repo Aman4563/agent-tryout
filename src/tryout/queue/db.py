@@ -129,6 +129,17 @@ def enqueue(conn: sqlite3.Connection, campaign: Campaign, lanes: dict[str, str])
     return added
 
 
+def leave_out(conn: sqlite3.Connection, task_ids: set[str]) -> int:
+    """Take the jobs of these tasks that have not run out of the queue, and say how many."""
+    with _writing(conn):
+        return sum(
+            conn.execute(
+                "DELETE FROM jobs WHERE task_id = ? AND state IN ('queued', 'retry')", (task_id,)
+            ).rowcount
+            for task_id in task_ids
+        )
+
+
 def claim_next(conn: sqlite3.Connection, lane: str, now: datetime) -> Job | None:
     """Take the lane's next job, every first sample before any second one. None if there is
     none, or the lane is halted or still paused."""
