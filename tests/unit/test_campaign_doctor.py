@@ -13,12 +13,12 @@ from typing import Any
 import pytest
 
 from tests.unit import campaign_world as world
-from tests.unit.campaign_world import Scene
+from tests.unit.campaign_world import ALL, Scene, recorded
 from tryout import config, store
 from tryout.agents import pins
 from tryout.campaign import doctor as module
 from tryout.campaign import machine, manifest
-from tryout.campaign.doctor import Check, doctor
+from tryout.campaign.doctor import Check, doctor, next_step
 from tryout.campaign.lock import alone
 from tryout.sandbox import allowance, docker
 from tryout.secrets import cloudflare
@@ -29,11 +29,14 @@ NAMES = [
 ]  # fmt: skip
 OK = (404, 0, 0, 0)  # what a container with a relay gets to see: the relay, and nothing else
 NOTHING = (0, 0, 0, 0)
+FIRST = ALL[0]
 
 
 @pytest.fixture
 def scene(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Scene:
     found = Scene(tmp_path / "root", tmp_path / "cache", monkeypatch.setattr)
+    monkeypatch.setattr(docker, "by_label", lambda run_id: [])
+    monkeypatch.setattr(docker, "rm_by_label", lambda run_id: [])
     monkeypatch.setattr(pins, "fetch", lambda name: Path(__file__))
     monkeypatch.setattr(machine, "on_battery", lambda: False)
     monkeypatch.setattr(module, "_asked", lambda image, *, relay: OK if relay else NOTHING)
@@ -100,8 +103,6 @@ def no_gitleaks(scene: Scene, patch: pytest.MonkeyPatch) -> None:
 
 
 def lost_runs(scene: Scene, patch: pytest.MonkeyPatch) -> None:
-    patch.setattr(docker, "by_label", lambda run_id: [])
-    patch.setattr(docker, "rm_by_label", lambda run_id: [])
     scene.run()
     shutil.rmtree(config.REPO_ROOT / "runs")
 
@@ -207,3 +208,38 @@ def test_the_time_it_goes_on_is_the_one_that_the_runner_keeps(scene: Scene) -> N
     at = words.when(allowance.next_reset(scene.time.now()) + MARGIN)
     assert at in looked()["allowance"].said
     assert timedelta(minutes=10) > MARGIN and store.list_runs(world.CAMPAIGN) == []
+
+
+# --- What there is to do now ---
+
+
+def test_before_the_first_run_and_after_a_stop_it_is_ready(scene: Scene) -> None:
+    assert next_step(world.CAMPAIGN) == "Ready. Start it with `uv run tryout run small`."
+    assert scene.run(until=scene.time.now() + timedelta(minutes=55)) == "time"
+    assert next_step(world.CAMPAIGN) == "Ready. Go on with `uv run tryout run small`."
+
+
+def test_a_campaign_at_work_is_not_to_be_started(scene: Scene) -> None:
+    with alone(world.CAMPAIGN):
+        said = next_step(world.CAMPAIGN)
+    assert "Ready" not in said and "nothing to do" in said and "tryout status small" in said
+
+
+def test_beside_another_campaign_this_one_has_to_wait(scene: Scene) -> None:
+    with alone("another"):
+        said = next_step(world.CAMPAIGN)
+    assert "Campaign another is at work" in said and "when it has ended" in said
+
+
+def test_a_campaign_that_waits_for_a_person_says_what_for(scene: Scene) -> None:
+    scene.leaves = {FIRST: recorded("refused-key")}
+    assert scene.run() == "stopped"
+    said = next_step(world.CAMPAIGN)
+    assert "Ready" not in said and "waits for you" in said
+    assert "uv run tryout secrets cloudflare" in said and "run small --resume`" in said
+
+
+def test_a_finished_campaign_has_only_its_report_left(scene: Scene) -> None:
+    assert scene.run() == "finished"
+    said = next_step(world.CAMPAIGN)
+    assert "finished" in said and "uv run tryout report --campaign small" in said

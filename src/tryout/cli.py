@@ -586,7 +586,7 @@ def status_command(campaign: CampaignName) -> None:
 @app.command("doctor")
 def doctor_command(campaign: CampaignName) -> None:
     """Check that everything a campaign needs is there, before it is started for days."""
-    from tryout.campaign.doctor import doctor
+    from tryout.campaign.doctor import doctor, next_step
 
     with _in_plain_words("doctor", campaign):
         found = doctor(campaign)
@@ -596,7 +596,7 @@ def doctor_command(campaign: CampaignName) -> None:
         if any(check.mark == "wrong" for check in found):
             typer.echo('\nNot ready. Put right what is marked "wrong", then look again.')
             raise typer.Exit(1)
-        typer.echo(f"\nReady. Start it with `uv run tryout run {campaign}`.")
+        typer.echo(f"\n{next_step(campaign)}")
 
 
 class SpikePrompt(StrEnum):

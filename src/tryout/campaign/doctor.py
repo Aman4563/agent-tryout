@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Callable
+from contextlib import closing
 from dataclasses import dataclass
 from functools import partial
 from typing import Literal
@@ -16,6 +17,9 @@ from tryout.campaign import clock, machine, manifest, words
 from tryout.campaign.lock import holder
 from tryout.campaign.loop import MARGIN, check_results
 from tryout.campaign.setup import Setup, check_scanner, keys, load
+from tryout.queue import db
+from tryout.queue.db import LaneStatus
+from tryout.queue.governor import load_limits
 from tryout.sandbox import allowance, docker, leftovers
 from tryout.sandbox.container import RELAY_URL, AgentSandbox, RelaySetup
 from tryout.sandbox.relay import HOST
@@ -73,6 +77,40 @@ def doctor(campaign_id: str) -> list[Check]:
         look("sandbox", partial(_sandbox, next(iter(manifest.images(setup).values()))))
     look("power", _power)
     return found
+
+
+def next_step(campaign_id: str) -> str:
+    """What there is to do now that nothing is wrong."""
+    who, lanes = holder(), _lanes(campaign_id)
+    run = f"uv run tryout run {campaign_id}"
+    if who is not None and who.campaign == campaign_id:
+        return (
+            "The campaign is at work, and there is nothing to do. "
+            f"`uv run tryout status {campaign_id}` says how far it is."
+        )
+    if who is not None:
+        return (
+            f"Campaign {who.campaign} is at work, and there can be only one at a time. Start this "
+            f"one when it has ended, with `{run}`."
+        )
+    open_ = [lane for lane in lanes if lane.done + lane.dropped < lane.total]
+    if lanes and not open_:
+        return (
+            "The campaign is finished. Build its report with `uv run tryout report --campaign "
+            f"{campaign_id}`."
+        )
+    floor = load_limits().disk_floor_gb
+    if stops := [lane.reason or "" for lane in open_ if lane.state == "halted"]:
+        return f"The campaign waits for you. {words.stopped(stops[0], campaign_id, floor)}"
+    return f"Ready. {'Go on' if lanes else 'Start it'} with `{run}`."
+
+
+def _lanes(campaign_id: str) -> list[LaneStatus]:
+    path = config.QUEUE_DIR / f"{campaign_id}.sqlite"
+    if not path.is_file():
+        return []
+    with closing(db.init_db(path)) as conn:
+        return db.lane_status(conn)
 
 
 def _hosted(setup: Setup) -> bool:
