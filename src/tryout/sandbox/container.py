@@ -409,35 +409,33 @@ class AgentSandbox:
         deadline = started + timeout_s
         watch.start()
         try:
-            while proc.poll() is None:
-                if over_cap.is_set() or unwritten.is_set() or watch.over.is_set():
-                    # Killing the docker client would leave the agent running in the container.
-                    self._signal_all("KILL")
-                    self._reap(proc, _KILL_WAIT_S)
-                    break
-                if time.monotonic() >= deadline:
-                    timed_out = True
-                    self._signal_all("TERM")
-                    if not self._reap(proc, grace_s):
+            try:
+                while proc.poll() is None:
+                    if over_cap.is_set() or unwritten.is_set() or watch.over.is_set():
+                        # Killing the docker client would leave the agent running in the container.
                         self._signal_all("KILL")
                         self._reap(proc, _KILL_WAIT_S)
-                    break
-                time.sleep(_POLL_S)
-        except BaseException:  # the run is stopped: the docker client goes with it
-            proc.kill()
-            proc.wait()
-            watch.stop()
-            raise
-        if proc.poll() is None:
-            proc.kill()
-            proc.wait()
-        wall_s = time.monotonic() - started
-        self.kill_leftovers()
-        for thread in pumps:
-            thread.join(timeout=10)
-        if feeder is not None:
-            feeder.join(timeout=5)
-        watch.stop(count=unwritten.is_set())
+                        break
+                    if time.monotonic() >= deadline:
+                        timed_out = True
+                        self._signal_all("TERM")
+                        if not self._reap(proc, grace_s):
+                            self._signal_all("KILL")
+                            self._reap(proc, _KILL_WAIT_S)
+                        break
+                    time.sleep(_POLL_S)
+            finally:  # the docker client ends here, also if the run is stopped
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait()
+            wall_s = time.monotonic() - started
+            self.kill_leftovers()
+            for thread in pumps:
+                thread.join(timeout=10)
+            if feeder is not None:
+                feeder.join(timeout=5)
+        finally:  # or it would look on for as long as this program runs
+            watch.stop(count=unwritten.is_set())
         code = proc.returncode
         cap = "workspace" if watch.over.is_set() else capped[0] if capped else None
         lost = unwritten.is_set() and cap is None

@@ -61,7 +61,7 @@ class Watch:
         self._may = (0, 0)  # what the disk can hold before the files have to be counted
         self._ending = threading.Event()
         self._count_at_the_end = False
-        self._thread = threading.Thread(target=self._work, daemon=True)
+        self._thread = threading.Thread(target=self._work, name="disk watch", daemon=True)
 
     def start(self) -> None:
         self._thread.start()

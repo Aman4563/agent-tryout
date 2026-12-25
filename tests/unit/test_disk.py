@@ -135,6 +135,23 @@ def test_a_disk_that_fills_quickly_is_looked_at_at_once(
     assert len(stage.lines("asked")) == 2
 
 
+@pytest.mark.parametrize("error", [KeyboardInterrupt, OSError])
+def test_the_watch_ends_however_its_run_does(
+    stage: Stage, monkeypatch: pytest.MonkeyPatch, error: type[BaseException]
+) -> None:
+    """Left alone it would start a container every half minute for as long as this program runs,
+    which can be days, and bring back the workspace of a run that is long gone."""
+
+    def cleanup(box: AgentSandbox) -> bool:
+        raise error("made up")
+
+    monkeypatch.setattr(AgentSandbox, "kill_leftovers", cleanup)
+    with pytest.raises(error):
+        stage.play("sleep 0.5", "echo 5 5 5 5")
+    assert "disk watch" not in {thread.name for thread in threading.enumerate()}
+    assert stage.lines("started")[-1] == "ended"
+
+
 class Full(io.RawIOBase):
     """A file on a disk that is full after a megabyte."""
 
