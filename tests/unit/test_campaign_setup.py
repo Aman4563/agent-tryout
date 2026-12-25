@@ -14,6 +14,7 @@ from tryout import config
 from tryout.campaign import setup
 from tryout.campaign.setup import Refused, load
 from tryout.secrets import cloudflare
+from tryout.secrets.keychain import KeychainError
 
 
 @pytest.fixture
@@ -177,6 +178,18 @@ def test_the_key_is_read_only_for_the_agent_that_needs_it(
     assert found.hosted == made_up and found.scripted == {}
     assert made_up.api_token.encode() in found.known()
     assert made_up.api_token not in repr(found) and made_up.account_id not in repr(found)
+
+
+def test_a_stored_key_that_cannot_be_read_is_told_as_well(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken() -> cloudflare.Credential:
+        raise KeychainError("cloudflare-workers-ai does not hold both values")
+
+    monkeypatch.setattr(cloudflare, "load", broken)
+    world.build(root, world.HOSTED_CONFIG)
+    with pytest.raises(Refused, match=r"both values.*uv run tryout secrets cloudflare"):
+        setup.keys(load(world.CAMPAIGN))
 
 
 def test_the_scripted_agent_gets_a_made_up_token(

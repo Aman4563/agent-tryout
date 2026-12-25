@@ -22,6 +22,7 @@ from tryout.env.recipe import Recipe, load_recipe
 from tryout.sandbox import allowance
 from tryout.schema import AgentConfig, Campaign, TaskSpec, Validation
 from tryout.secrets import cloudflare
+from tryout.secrets.keychain import KeychainError
 from tryout.secrets.redact import secret_values
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]*")  # so that a run's name has one dot between its parts
@@ -240,6 +241,11 @@ def keys(setup: Setup, scripted: dict[str, str] | None = None) -> Keys:
             raise Refused(
                 f"No key for {opencode.ENDPOINT} is stored on this computer yet. Store it with "
                 "`uv run tryout secrets cloudflare`."
+            ) from None
+        except KeychainError as error:  # its text never has a value in it
+            raise Refused(
+                f"The stored key for {opencode.ENDPOINT} cannot be read: {error}. Unlock the "
+                "Keychain, or store the key again with `uv run tryout secrets cloudflare`."
             ) from None
     made_up: dict[str, str] = {}
     if any(agent.adapter.synthetic for agent in setup.agents.values()):
