@@ -184,6 +184,23 @@ def test_an_agent_cannot_have_its_run_made_again(toy: Callable[..., Toy]) -> Non
     assert campaign.left() == []
 
 
+def test_an_agent_that_fills_the_disk_is_stopped_and_its_run_counts(
+    toy: Callable[..., Toy], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(config, "MAX_WORKSPACE_BYTES", 64 << 20)
+    monkeypatch.setattr(config, "DISK_LOOK_S", 1.0)
+    campaign = toy(agent("gold-full-disk"))
+    assert campaign.run() == "finished", campaign.said
+    name = "toy-1.fake-gold-full-disk.s1.a1"
+    assert campaign.runs() == [name]
+    record, folder = campaign.record(name), campaign.folder(name)
+    assert record.exit == "over_limit"
+    assert (record.harness_reason or "").startswith("workspace_over_cap: ")
+    assert campaign.grading(name).verdict == "not_solved"
+    assert (folder / "native.ndjson").stat().st_size and not (folder / "agent.diff").exists()
+    assert campaign.left() == []
+
+
 def test_model_mismatch_voids_run(toy: Callable[..., Toy]) -> None:
     """The agent's log names another model than the campaign is about."""
     other = {**agent("noop"), "id": "fake-model", "model": "report-model:x-2"}

@@ -59,6 +59,7 @@ WHAT: dict[str, What] = {
     "agent stderr went over its cap": "limit",
     "proxy log went over its cap": "limit",
     "proxy stderr went over its cap": "limit",
+    "workspace_over_cap": "limit",  # while the agent worked
     "workspace_too_large": "limit",
     "tree_refused": "limit",  # but see ``_NOT_READ``
     "session_tree_refused": "limit",  # the same
@@ -77,6 +78,7 @@ WHAT: dict[str, What] = {
     "account_id_rejected": "nothing",
     "readback_secret_rejected": "nothing",
     # Our side failed.
+    "output_not_saved": "ours",
     "agent_cleanup_failed": "ours",
     "sandbox_not_removed": "ours",
     "proxy_not_stopped": "ours",
@@ -141,6 +143,11 @@ def is_secret_text(fault: str | None) -> bool:
     """Whether a run is void for something that looks like a secret."""
     known = _known(fault or "")
     return known is not None and WHAT[known] == "secret text"
+
+
+def filled_the_disk(void_reason: str | None) -> bool:
+    """Whether the agent was stopped as its workspace took too much of the disk."""
+    return any(_known(reason) == "workspace_over_cap" for reason in void_reasons(void_reason))
 
 
 def limit_reason(void_reason: str | None) -> str | None:

@@ -347,3 +347,22 @@ def test_a_run_lasts_as_long_as_its_folder_says(
     leaves(left)
     _, record = made(setup, job())
     assert record.started_at == start and record.ended_at - start == timedelta(minutes=12)
+
+
+def test_an_agent_that_filled_the_disk_gets_no_free_run_for_what_broke_then(
+    setup: Setup, leaves: Callable[[Left], list[Plan]]
+) -> None:
+    over = "workspace_over_cap: the workspace held more than 2 GiB"
+    broke = "proxy_not_stopped: x; redaction_failed: y; secret_in_diff: z"
+    leaves(recorded("fix", void_reason=f"{over}; {broke}"))
+    _, record = made(setup, job())
+    assert (record.exit, record.harness_reason) == ("over_limit", over)
+
+
+def test_a_full_disk_that_the_agent_did_not_fill_is_no_result(
+    setup: Setup, leaves: Callable[[Left], list[Plan]]
+) -> None:
+    lost = "output_not_saved: the agent's output could not be written to this computer's disk"
+    leaves(recorded("fix", void_reason=lost))
+    _, record = made(setup, job())
+    assert (record.exit, record.harness_reason) == ("harness_error", lost)

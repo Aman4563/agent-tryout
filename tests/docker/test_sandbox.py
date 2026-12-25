@@ -12,7 +12,8 @@ import pytest
 from tests.docker.conftest import SandboxFactory
 from tests.unit.gitutil import diff_trees
 from tests.unit.tokens import FAKE_OAUTH
-from tryout.sandbox import docker, toy
+from tryout import config
+from tryout.sandbox import collect, disk, docker, toy
 from tryout.sandbox.collect import UnsafeTreeError, home_tar, tar_workspace
 from tryout.sandbox.egress import read_proxy_log
 
@@ -145,11 +146,6 @@ REFUSED = {
     "a folder that is not UTF-8": (r"""mkdir "$(printf 'd\377')" """, {"name_not_utf8"}),
     "a link named .gitmodules": ("ln -s toy .gitmodules", {"refused_by_git"}),
     "a name like that of git's folder": ("touch .git:x", {"refused_by_git"}),
-    # Here tar may give up first.
-    "folders in folders": (
-        'python3 -c \'import os\nfor _ in range(20000): os.mkdir("d"); os.chdir("d")\'',
-        {"path_too_long", "not_packed"},
-    ),
 }
 
 
@@ -168,6 +164,29 @@ def test_what_cannot_be_taken_is_a_refused_tree_and_no_fault_of_ours(
     # It can be removed too: what stays in Docker would stop everything that comes after.
     box.stop()
     assert docker.rm_by_label(box.run_id) == []
+
+
+def test_folders_in_folders_by_the_thousand_are_a_refused_tree(
+    make_sandbox: SandboxFactory, toy_image: str, tmp_path: Path
+) -> None:
+    """The Linux of these tests has AppArmor, which lets nobody make such a path. Docker on a Mac
+    has none, so here a container without it makes them, and packs them as it would be there."""
+    box = make_sandbox()
+    free = ["run", "--rm", "--security-opt", "apparmor=unconfined"]
+    volume = ["-v", f"{box.volume}:/workspace", "-w", "/workspace", toy_image]
+    dig = "import os\nfor _ in range(20000): os.mkdir('d'); os.chdir('d')"
+    docker.run([*free, "--user", "1000:1000", *volume, "python3", "-c", dig])
+    with pytest.raises(UnsafeTreeError) as told:
+        final = tar_workspace(box.volume, toy_image, [], tmp_path / "final.tar")
+        diff_trees(final, final, secrets=[], ids=[])
+    pack = "{ tar -cf - .; echo $? >&2; } | cat >/dev/null"
+    said = docker.run([*free, *docker.READS_ALL, *volume, "sh", "-c", pack]).stderr
+    code = int(said.split()[-1])
+    print(f"\nfolders in folders: {told.value.code}; tar without AppArmor ends with {code}")
+    assert told.value.code in {"path_too_long", "not_packed"}
+    assert code in (0, *collect._TAR_GAVE_UP)
+    box.stop()
+    assert docker.rm_by_label(box.run_id) == [], "and it can be removed"
 
 
 def test_timeout_sends_term_then_kill(make_sandbox: SandboxFactory, tmp_path: Path) -> None:
@@ -224,8 +243,6 @@ def test_stop_removes_containers_and_network_keeps_volume(make_sandbox: SandboxF
 def test_agent_stdout_over_cap_kills_agent(
     make_sandbox: SandboxFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tryout import config
-
     monkeypatch.setattr(config, "MAX_AGENT_STDOUT_BYTES", 1 << 20)
     box = make_sandbox()
     with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
@@ -241,14 +258,67 @@ def test_agent_stdout_over_cap_kills_agent(
 def test_agent_stderr_over_cap_kills_agent(
     make_sandbox: SandboxFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tryout import config
-
     monkeypatch.setattr(config, "MAX_AGENT_STDERR_BYTES", 1 << 20)
     box = make_sandbox()
     with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
         result = box.exec_agent(["sh", "-c", "yes noise >&2"], out, err, None, timeout_s=120)
     assert result.capped == "stderr"
     assert (tmp_path / "err").stat().st_size == 1 << 20
+
+
+# Each would end by itself after 3 GB or 200,000 files, should nobody stop it.
+_WRITES = "for i in $(seq 400); do head -c 8M /dev/zero >> {}; sleep 0.05; done"
+FILLS = {
+    "bytes": _WRITES.format("big"),
+    "files": "i=0; while [ $i -lt 200000 ]; do : > f$i; i=$((i + 1)); done",
+    "what is not packed": _WRITES.format(".git/big"),
+}
+
+
+@pytest.mark.parametrize("what", FILLS)
+def test_an_agent_that_fills_the_disk_is_stopped(
+    make_sandbox: SandboxFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str
+) -> None:
+    monkeypatch.setattr(config, "MAX_WORKSPACE_BYTES", 64 << 20)
+    monkeypatch.setattr(config, "MAX_WORKSPACE_ENTRIES", 2000)
+    monkeypatch.setattr(config, "DISK_LOOK_S", 1.0)
+    box = make_sandbox()
+    with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
+        result = box.exec_agent(["sh", "-c", FILLS[what]], out, err, None, timeout_s=120)
+    print(f"\nstopped for {what} after {result.wall_s:.1f} s:",
+          sh(box, "du -sh . | cut -f1").stdout.decode().strip())  # fmt: skip
+    assert result.capped == "workspace" and result.exit_code == 137
+    assert not (result.timed_out or result.oom or result.unwritten or box.leftovers)
+    assert sh(box, "echo alive").stdout.strip() == b"alive", "PID 1 must survive"
+
+
+def test_a_workspace_is_counted_as_the_disk_has_it(
+    make_sandbox: SandboxFactory, toy_image: str
+) -> None:
+    box = make_sandbox()
+    sh(box, "truncate -s 900G hole; head -c 5M /dev/zero > five; ln five again; ln -s / out",
+       check=True)  # fmt: skip
+    sh(box, "mkdir shut; head -c 1M /dev/zero > shut/in; chmod 000 shut", check=True)
+    sh(box, r"""touch "$(printf 'a\nb')" "$(printf '\377')" """, check=True)
+    watch = disk.Watch(box.volume, toy_image, box._label)
+    try:
+        watch._look()
+        by_du = "du -sx -B1 . | cut -f1; du -sx --inodes . | cut -f1"
+        there = ["-v", f"{box.volume}:/workspace:ro", "-w", "/workspace", toy_image]
+        told = docker.run(["run", "--rm", *docker.READS_ALL, *there, "sh", "-c", by_du]).stdout
+        assert watch.held == tuple(int(number) for number in told.split())
+        assert watch.held is not None and 6 << 20 < watch.held[0] < 8 << 20
+        assert not watch.over.is_set()
+        # Now only the file system is asked, until it holds two gigabytes more.
+        began = time.monotonic()
+        said = [watch._ask() for _ in range(50)]
+        took = (time.monotonic() - began) / len(said)
+        print(f"\none look at the disk takes {took * 1000:.1f} ms")
+        assert {len(numbers or []) for numbers in said} == {2} and took < 1
+    finally:
+        watch._close()
+    # It ends with its stdin, and nothing stays.
+    assert [name for name in docker.by_label(box.run_id) if box.run_id not in name] == []
 
 
 def test_leftover_processes_killed_after_normal_exit(
@@ -362,8 +432,6 @@ def test_a_credential_file_is_absent_only_if_the_container_can_tell(
 def test_proxy_log_is_streamed_with_a_cap(
     make_sandbox: SandboxFactory, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tryout import config
-
     box = make_sandbox()
     for _ in range(3):
         sh(box, "curl -sS --max-time 5 https://github.com")

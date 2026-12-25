@@ -10,6 +10,7 @@ import subprocess
 import tarfile
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ import pytest
 from tests.unit.tokens import FAKE_CF_ACCOUNT, FAKE_OAUTH, fake_account_blob, fake_cf_token
 from tryout import config, spike
 from tryout.agents import fake, pins
+from tryout.agents.base import RawArtifacts
 from tryout.sandbox import allowance, collect, container, docker, toy
 from tryout.sandbox.relay import RelayEntry
 from tryout.secrets import cloudflare
@@ -842,3 +844,84 @@ def test_a_run_outside_the_main_thread_still_cleans_up(engine: FakeDocker) -> No
         meta = pool.submit(_run).result()[1]
     assert meta["void_reason"] is None
     assert ["rm", "-f"] in [args[:2] for args in engine.calls]
+
+
+# --- An agent that was stopped for the disk ---
+
+
+def _stopped(monkeypatch: pytest.MonkeyPatch, **changes: Any) -> None:
+    real = container.AgentSandbox.exec_agent
+
+    def exec_agent(self: container.AgentSandbox, *args: Any, **kwargs: Any) -> Any:
+        return replace(real(self, *args, **kwargs), **changes)
+
+    monkeypatch.setattr(container.AgentSandbox, "exec_agent", exec_agent)
+
+
+def test_a_workspace_over_its_cap_is_not_kept_and_goes_before_anything_is_written(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped(monkeypatch, capped="workspace")
+    before: list[list[str]] = []
+    real = spike._conclude
+
+    def conclude(*args: Any, **kwargs: Any) -> None:
+        before.extend(engine.calls)
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(spike, "_conclude", conclude)
+    folder, meta = _run()
+    assert meta["capped"] == "workspace"
+    assert meta["void_reason"] == (
+        "workspace_over_cap: the workspace held more than 2 GiB or 200,000 files while the agent "
+        "worked, so the agent was stopped, and its change is not kept"
+    )
+    assert (folder / "native.ndjson").is_file() and not (folder / "agent.diff").exists()
+    name = folder.name
+    agent, volume = (
+        before.index(["rm", "-f", f"agent-{name}"]),
+        before.index(["volume", "rm", "-f", f"tryout-ws-{name}"]),
+    )
+    assert agent < volume, "a volume in use cannot be removed"
+    assert sum(map(_is_final_tar, engine.calls)) == 1, "only the one from before the agent"
+
+
+def test_a_volume_that_cannot_be_removed_yet_changes_nothing(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped(monkeypatch, capped="workspace")
+    engine.stalls = lambda args: args[:2] == ["volume", "rm"]
+    folder, meta = _run()
+    assert meta["void_reason"].startswith("workspace_over_cap: ")
+    assert "; " not in meta["void_reason"] and (folder / "native.ndjson").is_file()
+
+
+def test_an_output_that_could_not_be_saved_is_told(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stopped(monkeypatch, unwritten=True)
+    folder, meta = _run()
+    assert meta["void_reason"] == (
+        "output_not_saved: the agent's output could not be written to this computer's disk, so "
+        "the agent was stopped"
+    )
+    assert meta["unwritten"] is True and meta["capped"] is None
+    assert RawArtifacts.of(folder).stopped, "its log may end in the middle of a line"
+
+
+def test_the_disk_takes_the_agents_output_without_a_buffer(
+    engine: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What a buffer still holds fails to be written only when the file is closed, which was an
+    error in the middle of the run instead of a run with its reason."""
+    given: list[Any] = []
+    real = container.AgentSandbox.exec_agent
+
+    def exec_agent(self: container.AgentSandbox, *args: Any, **kwargs: Any) -> Any:
+        given.extend(args[1:3])
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(container.AgentSandbox, "exec_agent", exec_agent)
+    folder, _ = _run()
+    assert len(given) == 2 and all(isinstance(sink, io.RawIOBase) for sink in given)
+    assert (folder / "native.ndjson").stat().st_size > 0

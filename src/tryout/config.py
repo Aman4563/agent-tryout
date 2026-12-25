@@ -70,6 +70,13 @@ MAX_PROXY_LOG_BYTES = 64 * 1024 * 1024
 MAX_EXPORT_BYTES = 256 * 1024 * 1024  # each post-run export command's stdout
 # A test run's JUnit file: 4 MB when 1,300 tests of click fail; at the cap, parsing takes 380 MB.
 MAX_JUNIT_BYTES = 16 * 1024 * 1024
+# The workspace while the agent works, with its .git and its caches: over a cap, the agent is
+# stopped and the workspace is not kept. The largest of the seven tasks begins with 1.8 MB in 166
+# files, so both caps are over a thousand times that, and neither is below what is taken of a
+# workspace after the run (above).
+MAX_WORKSPACE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_WORKSPACE_ENTRIES = 200_000
+DISK_LOOK_S = 30.0  # between two looks at it
 MAX_CREDENTIAL_BYTES = 1024 * 1024  # a credential file read back after the run
 # agent.diff: over it, the run is void and keeps no diff (an honest 127 MiB diff took 143 s of
 # the 300 s budget to make, redact and scan, with git at 372 MiB, under its 512 MiB cap).

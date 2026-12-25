@@ -205,7 +205,10 @@ def _read(staging: Path, new: Path, job: Job, agent: Agent, setup: Setup) -> dic
         staging, agent.adapter, agent.cfg, events,
         pin=setup.campaign.model_pins.get(job.config_id), retried=_given_back(job),
     )  # fmt: skip
-    if ended.fault is not None and ending.is_secret_text(ended.fault):
+    if ending.filled_the_disk(meta["void_reason"]):
+        # That is its own doing, whatever else went wrong: a full disk breaks everything.
+        ended = ending.Ending("over_limit")
+    elif ended.fault is not None and ending.is_secret_text(ended.fault):
         ended = _with_secret_text(job, staging, ended.fault)
     reason = ended.fault
     if ended.exit == "over_limit" and reason is None:

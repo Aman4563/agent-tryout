@@ -123,18 +123,26 @@ class AccountIdInTreeError(UnsafeTreeError):
 ACCOUNT_ID_IN_DIFF = "account_id_in_diff"
 
 
+def write_all(sink: BinaryIO, data: bytes) -> None:
+    """Without a buffer, a write on a disk that is almost full takes only a part."""
+    rest = memoryview(data)
+    while rest:
+        rest = rest[sink.write(rest) :]
+
+
 def stream_to_file(
     argv: list[str], dest: Path, *, max_bytes: int, timeout_s: float, keep_partial: bool = False
 ) -> Path:
     """Run ``argv`` and stream its stdout into ``dest``, at most ``max_bytes``, within
-    ``timeout_s``. A child whose stderr passes ``_MAX_ERR_BYTES`` is stopped too. On any failure
-    the partial file is removed and CollectError raised, OutputCapped if it was too much stdout.
-    But with ``keep_partial`` a stream over either cap keeps what it wrote (at most ``max_bytes``)
-    and raises OutputCapped, and a command that cannot start raises Popen's OSError or
-    ValueError."""
+    ``timeout_s``. A child whose stderr passes ``_MAX_ERR_BYTES`` is stopped too, and so is one
+    whose output cannot be written, as on a full disk. On any failure the partial file is removed
+    and CollectError raised, OutputCapped if it was too much stdout. But with ``keep_partial`` a
+    stream over either cap keeps what it wrote (at most ``max_bytes``) and raises OutputCapped, and
+    a command that cannot start raises Popen's OSError or ValueError."""
     dest.parent.mkdir(parents=True, exist_ok=True)
     over_cap = threading.Event()
-    with open(dest, "wb") as out, tempfile.TemporaryFile() as err:
+    unwritten: list[OSError] = []
+    with open(dest, "wb", buffering=0) as out, tempfile.TemporaryFile() as err:
         try:
             proc = subprocess.Popen(
                 argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err
@@ -148,16 +156,20 @@ def stream_to_file(
 
         def pump() -> None:
             written = 0
-            while chunk := source.read(_CHUNK):
-                room = max_bytes - written
-                written += len(chunk)
-                if written > max_bytes:
-                    if keep_partial:
-                        out.write(chunk[:room])
-                    over_cap.set()
-                    proc.kill()
-                    return
-                out.write(chunk)
+            try:
+                while chunk := source.read(_CHUNK):
+                    room = max_bytes - written
+                    written += len(chunk)
+                    if written > max_bytes:
+                        if keep_partial:
+                            write_all(out, chunk[:room])
+                        over_cap.set()
+                        proc.kill()
+                        return
+                    write_all(out, chunk)
+            except OSError as error:
+                unwritten.append(error)
+                proc.kill()  # nobody would read on, and it would hang until its time is up
 
         reader = threading.Thread(target=pump, daemon=True)
         reader.start()
@@ -182,13 +194,15 @@ def stream_to_file(
     reason = None
     if timed_out:
         reason = f"timed out after {timeout_s:g} s"
+    elif unwritten:
+        reason = f"could not be written: {unwritten[0].strerror}"
     elif over_cap.is_set():
         reason = f"exceeded {max_bytes} bytes"
     elif err_over_cap:
         reason = f"stopped: stderr exceeded {_MAX_ERR_BYTES} bytes"
     elif proc.returncode != 0:
         reason = f"exit {proc.returncode}: {detail.decode('utf-8', 'replace').strip()}"
-    if keep_partial and not timed_out and (over_cap.is_set() or err_over_cap):
+    if keep_partial and not (timed_out or unwritten) and (over_cap.is_set() or err_over_cap):
         message = f"collecting {argv[0]} output {reason}; kept the first part"
         if over_cap.is_set():
             raise OutputCapped(message, "stdout", max_bytes)
@@ -198,7 +212,8 @@ def stream_to_file(
         message = f"collecting {argv[0]} output {reason}"
         if over_cap.is_set() and not timed_out:
             raise OutputCapped(message, "stdout", max_bytes)
-        raise CollectError(message, None if timed_out or err_over_cap else proc.returncode)
+        by_itself = not (timed_out or err_over_cap or unwritten)
+        raise CollectError(message, proc.returncode if by_itself else None)
     return dest
 
 
@@ -224,17 +239,9 @@ def tar_workspace(volume: str, image: str, ignore_globs: list[str], dest: Path) 
         name,
         "--label",
         "tryout.collect=1",
-        "--network",
+        "--log-driver",  # or Docker keeps a copy of all that it packs, on its own disk
         "none",
-        "--read-only",
-        "--cap-drop",
-        "ALL",
-        "--cap-add",
-        "DAC_READ_SEARCH",
-        "--security-opt",
-        "no-new-privileges",
-        "--user",
-        "0:0",
+        *docker.READS_ALL,
         "-v",
         f"{volume}:/workspace:ro",
         "-w",

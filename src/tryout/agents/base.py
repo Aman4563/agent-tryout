@@ -110,7 +110,7 @@ class RawArtifacts:
     exports: dict[str, Path]
     relay: Path | None = None  # the log of the run's relay, which the agent cannot write to
     wall_s: float | None = None  # how long the run took, by the harness's own clock
-    stopped: bool = False  # by the harness, at a limit: the agent's last line may be cut off
+    stopped: bool = False  # by the harness: the agent's last line may be cut off
 
     @classmethod
     def of(cls, run: Path) -> RawArtifacts:
@@ -119,7 +119,8 @@ class RawArtifacts:
         relay = run / "relay.jsonl"
         kept = relay if relay.is_file() else None
         meta = _meta(run / "meta.json")
-        stopped = meta.get("timed_out") is True or meta.get("capped") is not None
+        stopped = meta.get("timed_out") is True or meta.get("unwritten") is True
+        stopped = stopped or meta.get("capped") is not None
         return cls(
             run / "native.ndjson", run / "stderr.log", None, exports, kept, _wall_s(meta), stopped
         )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import subprocess
 from pathlib import Path
 from typing import NamedTuple
@@ -24,10 +25,11 @@ from tryout.grade.apply import HarnessVoid, Trees, filter_diff
 from tryout.grade.gates import check_egress, gate_hits
 from tryout.grade.grader import Outcome, grade_outcome
 from tryout.mine.split import parse_diff_files
-from tryout.sandbox import docker, toy
+from tryout.sandbox import disk, docker, toy
 from tryout.sandbox.collect import tar_workspace
+from tryout.sandbox.container import AgentSandbox
 from tryout.sandbox.egress import ProxyEntry, read_proxy_log
-from tryout.sandbox.workspace import mirror
+from tryout.sandbox.workspace import mirror, populate
 from tryout.schema import Event, TaskSpec, Validation
 
 # As in click's recipe: what Python and pytest leave behind when an agent runs the tests.
@@ -236,6 +238,62 @@ def test_odd_changes_apply_in_the_container(
     found = grade_outcome(task, validation, RECIPE, toy_image, tmp_path)
     assert found.verdict != "not_solved" and found.gates == [], found
     assert set(found.discarded_test_edits) == {"tests", "tests/test_calc.py"}
+
+
+# What a thorough agent may leave: the fix and its tests in a commit, two runs of the whole suite
+# with every cache, the code a second time, and a virtual environment.
+THOROUGH = """
+set -e
+git apply ~/change.patch
+git add -A
+git -c user.name=a -c user.email=a@example.test commit -qm fix
+unset PYTHONDONTWRITEBYTECODE
+pytest -q
+pytest -q
+python -m compileall -q src tests
+git clone -q . copy
+/usr/local/bin/python -m venv .venv
+"""
+
+
+@pytest.mark.docker
+@pytest.mark.network
+@pytest.mark.parametrize("task_id", CLICK)
+def test_an_honest_run_stays_far_below_the_caps_of_a_workspace(
+    task_id: str, tmp_path: Path
+) -> None:
+    task, code, test = store.read_task(task_id)
+    recipe, run_id = load_recipe(task.slug), "test-" + secrets.token_hex(4)
+    mirror(task.repo)
+    image, volume = build.build_deps(recipe, task.base_sha), f"tryout-ws-{run_id}"
+    docker.volume_create(volume, labels={"tryout.run": run_id})
+    box = AgentSandbox(
+        run_id=run_id, image=image, cli_path=None, cli_mount="", volume=volume, allow=frozenset(),
+        egress_mode="enforce", egress="connect", env=recipe.env, secret_env={},
+    )  # fmt: skip
+    held = []
+    try:
+        populate(volume, task.repo, task.base_sha, recipe.prepare, image, recipe.env)
+        box.start()
+        box.write_home_file("change.patch", (code + test).encode())
+        for script in ("true", THOROUGH):
+            with open(tmp_path / "out", "wb") as out, open(tmp_path / "err", "wb") as err:
+                done = box.exec_agent(["sh", "-c", script], out, err, None, timeout_s=300)
+            assert done.exit_code == 0, (tmp_path / "out").read_text()[-2000:]
+            watch = disk.Watch(volume, image, box._label)
+            watch._look()
+            watch._close()
+            assert watch.held is not None
+            held.append(watch.held)
+    finally:
+        box.stop()
+        docker.rm_by_label(run_id)
+    assert (tmp_path / "out").read_text().count(" passed") == 2
+    (bytes_before, files_before), (bytes_after, files_after) = held
+    print(f"\nworkspace of {task_id}: {bytes_before / 1e6:.1f} MB in {files_before} files before"
+          f" the run, {bytes_after / 1e6:.1f} MB in {files_after} after it")  # fmt: skip
+    assert bytes_after * 20 < config.MAX_WORKSPACE_BYTES
+    assert files_after * 20 < config.MAX_WORKSPACE_ENTRIES
 
 
 def click_grade(task_id: str, diff: str, folder: Path) -> tuple[Outcome, Validation]:

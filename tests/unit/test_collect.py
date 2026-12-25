@@ -6,6 +6,7 @@ import os
 import secrets as pysecrets
 import subprocess
 import tarfile
+import time
 from pathlib import Path
 from typing import Any
 
@@ -435,6 +436,27 @@ def test_a_docker_that_fails_while_it_packs_is_no_fault_of_the_workspace(
     docker_that_ends(tmp_path, monkeypatch, how)
     with pytest.raises(CollectError):
         collect.tar_workspace("vol", "image", [], tmp_path / "x.tar")
+
+
+@pytest.mark.parametrize("keep_partial", [False, True])
+def test_a_file_that_cannot_be_written_ends_the_command_at_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, keep_partial: bool
+) -> None:
+    """Its reader had ended, and the command hung until its time was up."""
+
+    def full(sink: object, data: bytes) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(collect, "write_all", full)
+    began = time.monotonic()
+    with pytest.raises(CollectError, match="could not be written: No space left") as told:
+        collect.stream_to_file(
+            ["cat", "/dev/zero"], tmp_path / "x", max_bytes=1 << 30, timeout_s=30,
+            keep_partial=keep_partial,
+        )  # fmt: skip
+    assert time.monotonic() - began < 10
+    assert type(told.value) is CollectError and told.value.exit_code is None
+    assert not (tmp_path / "x").exists()
 
 
 def test_stream_to_file_caps_bytes(tmp_path: Path) -> None:
