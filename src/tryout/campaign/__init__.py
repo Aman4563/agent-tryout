@@ -8,8 +8,8 @@ the runner in each of the states below and starts it again.
 **A job** is one task, one agent and one pass. It may take several runs, each with its own name.
 
 1. Waiting: ``queued``, or ``retry`` after a run that did not count. Nothing else of it exists. The
-   jobs are made one whole pass after the other. Only one that has had ten runs (``max_runs``) waits
-   behind all that have had fewer.
+   jobs are made one whole pass after the other. Only one that has had three runs
+   (``behind_after``) waits behind all that have had fewer.
 2. At work: ``running`` in the queue, under the name of its run. There are containers, a volume and
    output that may hold secrets, all under that name, and a lock on it that dies with the runner.
    *After a crash* the next start removes all of it and says so, and the job waits again. That is no
@@ -57,9 +57,10 @@ itself, and only a person can tell. If nothing else is left, that person says wh
 
 **A standstill** of more than ten minutes, whatever the reason, is told on the screen, in
 ``status`` and on the page of the day. ``stills.py`` keeps it in a file beside the queue: why, since
-when, until when, whether the owner has heard of it, and when it was over: if it comes back, it is
-told again. *After a crash* the next runner goes on with it if the reason is still there. It is told
-first and written down as told then, so a crash in between tells it twice, and never not at all. A
-runner that ends leaves its reason in the same file. One that is cut off cannot, so the next one
-writes down how long nobody was at work, by the last sign of life.
+when, until when, whether the owner has heard of it, and when it was over: if it comes back, or a
+new runner stands still for it, it is told again. *After a crash* the next runner goes on with it if
+the reason is still there. It is told first and written down as told then, so a crash in between
+tells it twice, and never not at all. A runner that ends leaves its reason in the same file. One
+that is cut off cannot, so the next one writes down how long nobody was at work, by the last sign of
+life.
 """

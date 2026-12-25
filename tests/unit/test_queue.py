@@ -266,7 +266,7 @@ def test_a_job_that_never_counts_is_dropped_after_ten_runs_and_the_rest_go_on(
             finish(conn, job, "retry", "harness_error", count_attempt=False, now=T)
         else:
             finish(conn, job, "done", None, now=T)
-    assert taken == ["click-3000"] * 10 + ["click-3001", "click-3002"]
+    assert taken == ["click-3000"] * 3 + ["click-3001", "click-3002"] + ["click-3000"] * 7
     [drop] = drops(tmp_path)
     assert drop["reason"] == "not finished after 10 runs, the last: harness_error"
     assert drop["attempts"] == 0
@@ -274,7 +274,7 @@ def test_a_job_that_never_counts_is_dropped_after_ten_runs_and_the_rest_go_on(
     assert (status.done, status.dropped, status.running) == (2, 1, 0)
 
 
-def test_a_job_that_had_ten_runs_for_nothing_waits_behind_the_others(
+def test_a_job_that_had_three_runs_for_nothing_waits_behind_the_others(
     conn: sqlite3.Connection, tmp_path: Path
 ) -> None:
     """None of its runs counts, so it is not given up. In front it would keep all others from their
@@ -282,17 +282,17 @@ def test_a_job_that_had_ten_runs_for_nothing_waits_behind_the_others(
     enqueue(conn, campaign(tasks=3, samples=2), LANES)
     never = {("click-3000", 1), ("click-3001", 1)}
     taken = []
-    while len(taken) < 30:
+    while len(taken) < 16:
         job = claim(conn)
         taken.append(str(job.run_id).replace("click-", "").replace(".one", ""))
         if (job.task_id, job.sample) in never:
             finish(conn, job, "retry", "x", count_attempt=False, now=T, free=job.runs)
         else:
             finish(conn, job, "done", None, now=T)
-    assert taken[:20] == [f"{task}.s1.a{n}" for task in (3000, 3001) for n in range(1, 11)]
+    assert taken[:6] == [f"{task}.s1.a{n}" for task in (3000, 3001) for n in range(1, 4)]
     # The others come in their usual order.
-    assert taken[20:24] == ["3002.s1.a1", "3000.s2.a1", "3001.s2.a1", "3002.s2.a1"]
-    assert taken[24:] == [f"{task}.s1.a{n}" for n in (11, 12, 13) for task in (3000, 3001)]
+    assert taken[6:10] == ["3002.s1.a1", "3000.s2.a1", "3001.s2.a1", "3002.s2.a1"]
+    assert taken[10:] == [f"{task}.s1.a{n}" for n in (4, 5, 6) for task in (3000, 3001)]
     assert drops(tmp_path) == []
 
 
@@ -300,7 +300,7 @@ def test_how_many_runs_put_a_job_behind_the_others_is_configuration(
     conn: sqlite3.Connection,
 ) -> None:
     enqueue(conn, campaign(tasks=2), LANES)
-    limits, taken = Limits(max_runs=2), []
+    limits, taken = Limits(behind_after=2), []
     for _ in range(3):
         job = claim_next(conn, "a", T, limits)
         assert job is not None

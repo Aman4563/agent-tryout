@@ -38,9 +38,10 @@ class Limits(Strict):
     max_harness_errors: int = Field(default=3, ge=1)
     max_relay_faults: int = Field(default=2, ge=0)  # of one job; at one more the lane halts
     max_attempts: int = Field(default=3, ge=1)
-    # Of one job, those that end by a fault of ours. The others cost it nothing, but after as many
-    # of any kind it waits behind the other jobs.
+    # Of one job, those that end by a fault of ours. The others cost it nothing.
     max_runs: int = Field(default=10, ge=1)
+    # Of one job, runs of any kind without a result, after which it waits behind the other jobs.
+    behind_after: int = Field(default=3, ge=1)
 
 
 def load_limits() -> Limits:

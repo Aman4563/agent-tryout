@@ -69,6 +69,10 @@ def status(campaign_id: str) -> str:
         lines += ["", *_table(setup, lanes, mine, waits), ""]
     if notes.only_left(unfinished):
         lines += [words.only_left(unfinished, campaign_id, mine), ""]
+    else:
+        behind = load_limits().behind_after
+        for job in (job for job in unfinished if job.ended() >= behind):
+            lines += [f"{words.waits_behind(job, job.ended())} The page of the day says why.", ""]
     floor = load_limits().disk_floor_gb
     if waits and still is not None:
         lines.append(words.stands_still(still.reason, still.todo, still.since))

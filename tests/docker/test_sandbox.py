@@ -1,9 +1,11 @@
 import io
 import json
 import secrets
+import shutil
 import subprocess
 import tarfile
 import time
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -687,3 +689,27 @@ def test_host_services_unreachable_from_agent(make_sandbox: SandboxFactory, toy_
             assert _curl_code(box, f"http://{host}:{port}/") in NO_ROUTE, host
     finally:
         server.shutdown()
+
+
+def test_a_deleted_file_that_is_still_open_cannot_fill_the_disk(
+    make_sandbox: SandboxFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No count of the workspace finds it. The disk counts as full here once this much of it is
+    taken, far from its real end."""
+    margin, chunk, chunks = 400 << 20, 20 << 20, 100  # 2 GB, should nobody stop it
+    box = make_sandbox()
+    free = shutil.disk_usage(config.CACHE).free
+    assert free > 2 * chunk * chunks, "this test would fill the disk itself"
+    monkeypatch.setattr(config, "FULL_DISK_BYTES", free - margin)
+    script = (
+        f"exec 3>big; rm big; i=0; while [ $i -lt {chunks} ]; do "
+        f"head -c {chunk} /dev/zero >&3 || exit 1; i=$((i+1)); echo $i; sleep 0.25; done"
+    )
+    out = io.BytesIO()
+    result = box.exec_agent(["sh", "-c", script], out, io.BytesIO(), None, timeout_s=300, grace_s=1)
+    written = int(out.getvalue().split()[-1]) * chunk
+    more = (written - margin) >> 20
+    warnings.warn(f"{more} MiB more were written after the disk counted as full", stacklevel=1)
+    assert written - margin < 600 << 20
+    assert result.disk_full and result.exit_code == 137
+    assert not (result.oom or result.timed_out or result.capped or result.unwritten)

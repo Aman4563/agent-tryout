@@ -318,7 +318,8 @@ def test_what_is_told_no_more_on_a_day_is_not_mixed_up_with_what_comes_after_it(
         fails_late(plan, use, staging)
         use.tokens = (250_000, 8_000)  # four of them, and the day is used up
 
-    scene.leaves = {FIRST.replace(".a1", f".a{n}"): left for n in (1, 2, 3, 4)}
+    # The first job's fourth run would come after the other jobs, so the fourth is another's.
+    scene.leaves = {FIRST.replace(".a1", f".a{n}"): left for n in (1, 2, 3)} | {ALL[1]: left}
     assert scene.run() == "finished"
     failed, used_up = "the model's service failed, and some time may help", "allowance is used up"
     assert [failed in text for text in scene.notices] == [True, True, False, False]
@@ -361,7 +362,7 @@ def test_an_outage_is_in_the_status_and_on_the_page_from_the_first_pause_on(scen
         assert "gives no answer" in said and here(began) in said
     # One line for all its pauses: from the first run without an answer to the first with one.
     lines = [line for line in page(24).splitlines() if "gives no answer" in line]
-    answered = record(FIRST.replace(".a1", ".a4")).started_at
+    answered = record(ALL[1]).started_at  # the first job has had three runs by then
     assert lines == [f"- 09:00 to {answered:%H:%M}: the model's service gives no answer."]
 
 
@@ -382,7 +383,7 @@ def test_status_tells_an_outage_also_while_it_tries_again(scene: Scene) -> None:
 
 
 @pytest.mark.parametrize("stop", [KeyboardInterrupt(), KeyboardInterrupt(signal.SIGHUP)])
-def test_a_restart_keeps_since_when_and_tells_nothing_twice(
+def test_a_restart_keeps_since_when_and_tells_it_once_more(
     scene: Scene, stop: KeyboardInterrupt
 ) -> None:
     def ends() -> None:
@@ -397,7 +398,8 @@ def test_a_restart_keeps_since_when_and_tells_nothing_twice(
     looks(scene, seen, minutes=20)
     scene.time.later(lambda: setattr(scene, "docker", True), minutes=60)
     assert scene.run() == "finished"
-    assert sum("Docker does not answer" in text for text in scene.notices) == 1
+    # The second runner stood still for it for more than ten minutes, so it said so as well.
+    assert sum("Docker does not answer" in text for text in scene.notices) == 2
     assert here(datetime(2026, 12, 24, 9, 0, tzinfo=UTC)) in seen[0]
     assert "- 09:00 to 10:40: Docker does not answer." in page(24)
 
@@ -739,3 +741,55 @@ def test_with_room_on_the_disk_an_error_of_the_queue_is_told_as_it_is(
     with pytest.raises(GaveUp, match="disk I/O error"):
         scene.run()
     assert "the disk is full" not in scene.notices[0]
+
+
+@pytest.mark.parametrize("kept", [True, False], ids=["kept", "cut off"])
+def test_ctrl_c_says_of_a_run_only_what_will_happen_to_it(scene: Scene, kept: bool) -> None:
+    """One that is in its folder is graded at the next start, and not made again."""
+
+    def pressed(*_: object) -> None:
+        raise KeyboardInterrupt
+
+    if kept:
+        scene.grades = {FIRST: pressed}
+    else:
+        scene.leaves = {FIRST: pressed}
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    assert "Stopped. Go on with" in scene.said[-1]
+    assert ("made again" in scene.said[-1]) is not kept
+    assert ("whole budget" in scene.said[-1]) is not kept
+
+
+def test_a_restart_into_the_same_standstill_is_told_again(scene: Scene) -> None:
+    """Whoever starts the runner again has not seen whether it gets on."""
+
+    def pressed() -> None:
+        raise KeyboardInterrupt
+
+    scene.docker = False
+    scene.time.later(pressed, minutes=40)
+    with pytest.raises(KeyboardInterrupt):
+        scene.run()
+    scene.time.pass_(minutes=5)
+    scene.time.later(lambda: setattr(scene, "docker", True), hours=30)
+    assert scene.run() == "finished"
+    told = [at for at, text in zip(scene.heard, scene.notices, strict=True) if DOCKER in text]
+    # Once by each runner, after ten minutes, and not again for as long as it lasts.
+    assert [f"{at:%H:%M}" for at in told] == ["09:10", "09:55"]
+
+
+def test_restarts_bring_no_more_than_two_notices_a_day_of_a_crowded_service(scene: Scene) -> None:
+    def pressed() -> None:
+        raise KeyboardInterrupt
+
+    scene.service = lambda: recorded("no-room")
+    for _ in range(36):  # three days with a restart every two hours
+        scene.time.later(pressed, hours=2)
+        with pytest.raises(KeyboardInterrupt):
+            scene.run()
+        scene.time.pass_(minutes=1)
+    reason = "took no more requests"
+    told = [at for at, text in zip(scene.heard, scene.notices, strict=True) if reason in text]
+    assert told and max(Counter(at.day for at in told).values()) <= 2
+    assert len(scene.notices) <= 25

@@ -7,6 +7,7 @@ import os
 import sys
 import time
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,7 @@ from tests.unit.campaign_world import (
     relay_says,
 )
 from tests.unit.test_campaign_loop import used
+from tests.unit.test_campaign_outage import runs
 from tryout import config, store
 from tryout.campaign import clock, machine
 from tryout.campaign.status import status
@@ -121,15 +123,17 @@ def test_sleeps_before_the_agent_starts_or_while_its_run_is_read_stop_nothing_ei
 def test_a_sleep_ends_no_row_of_faults_and_is_none_of_them(scene: Scene) -> None:
     ours = recorded("fix", void_reason="proxy_not_stopped: x")
     slept = asleep(scene, LOST["it never had one"], hours=3)
-    scene.leaves = {nth(1): ours, nth(2): slept, nth(3): ours, nth(4): slept, nth(5): ours}
-    assert scene.run() == "stopped" and scene.names()[-1] == nth(5)
+    # The first job's fourth run would come after the other jobs, so the row goes on with those.
+    scene.leaves = {nth(1): ours, nth(2): slept, nth(3): ours, ALL[1]: slept, nth(2, ALL[1]): ours}
+    assert scene.run() == "stopped" and scene.names()[-1] == nth(2, ALL[1])
 
 
 def test_a_sleep_in_an_outage_neither_lengthens_nor_ends_it(scene: Scene) -> None:
     down = LOST["it never had one"]
     scene.leaves = {nth(1): down, nth(2): asleep(scene, down, hours=3), nth(3): down}
     assert scene.run() == "finished"
-    pauses = [record(nth(n + 1)).started_at - record(nth(n)).ended_at for n in (1, 2, 3)]
+    # The run after its third is another job's.
+    pauses = [later.started_at - run.ended_at for run, later in pairwise(runs()[:4])]
     assert pauses == [timedelta(minutes=30), timedelta(), timedelta(hours=1)]
 
 

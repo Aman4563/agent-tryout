@@ -225,7 +225,14 @@ def test_it_says_whether_the_disk_was_full_while_the_agent_worked(
     monkeypatch.setattr(disk.shutil, "disk_usage", usage)
     result = stage.play("sleep 1", "echo 5 5 5 5")
     assert next(looks) > 5
-    assert (result.exit_code, result.unwritten, result.disk_full) == (0, False, full)
+    # An agent that is at work then is ended, so 137 and not 0: it may hold a deleted file open,
+    # which no count of the workspace finds, and go on to fill the computer's disk.
+    assert (result.exit_code, result.unwritten, result.disk_full) == (
+        137 if full else 0,
+        False,
+        full,
+    )
+    assert not (result.oom or result.timed_out or result.capped), "and nothing else is told"
 
 
 def test_the_last_output_of_an_agent_counts_too(stage: Stage) -> None:

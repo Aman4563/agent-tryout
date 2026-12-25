@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -14,6 +15,7 @@ import pytest
 
 from tests.unit import campaign_world as world
 from tests.unit.campaign_world import ALL, Scene, recorded
+from tests.unit.gitutil import commit_all
 from tryout import config, store
 from tryout.agents import pins
 from tryout.campaign import doctor as module
@@ -26,6 +28,7 @@ from tryout.secrets import cloudflare
 NAMES = [
     "campaign", "this tool", "secret scanner", "disk", "other runners", "results", "key",
     "network", "allowance", "agent", "Docker", "task images", "as it began", "sandbox", "power",
+    "notices",
 ]  # fmt: skip
 OK = (404, 0, 0, 0)  # what a container with a relay gets to see: the relay, and nothing else
 NOTHING = (0, 0, 0, 0)
@@ -170,7 +173,7 @@ def test_a_campaign_that_cannot_be_run_is_the_first_thing_said(scene: Scene) -> 
     assert "frozen task changed: click-1" in first.said
     assert {check.name: check.mark for check in others} == {
         "this tool": "ok", "secret scanner": "ok", "disk": "ok", "other runners": "ok",
-        "results": "ok", "Docker": "wrong", "power": "ok",
+        "results": "ok", "Docker": "wrong", "power": "ok", "notices": "ok",
     }  # fmt: skip
 
 
@@ -243,3 +246,29 @@ def test_a_finished_campaign_has_only_its_report_left(scene: Scene) -> None:
     assert scene.run() == "finished"
     said = next_step(world.CAMPAIGN)
     assert "finished" in said and "uv run tryout report --campaign small" in said
+
+
+def test_the_finders_files_are_no_change(scene: Scene, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It leaves one in every folder that somebody opens."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)  # which may leave them out by itself
+    shutil.copy(world.REPO / ".gitignore", config.REPO_ROOT / ".gitignore")
+    commit_all(config.REPO_ROOT, "the real list of what git leaves out")
+    for folder in ("src", "docker", "recipes"):
+        world.put(config.REPO_ROOT, f"{folder}/.DS_Store", "made up")
+    assert config.tool_inputs_clean()
+    assert looked()["this tool"].mark == "ok"
+    assert scene.run() == "finished"
+
+
+@pytest.mark.parametrize(
+    ("platform", "said"),
+    [("darwin", "System Settings > Notifications"), ("linux", "on a Mac alone")],
+)
+def test_one_test_notice_is_sent(
+    scene: Scene, monkeypatch: pytest.MonkeyPatch, platform: str, said: str
+) -> None:
+    """Nobody may ever have seen one here. It is no failed check if nobody answers."""
+    monkeypatch.setattr(module.sys, "platform", platform)
+    found = looked()["notices"]
+    assert len(scene.notices) == 1 and "test" in scene.notices[0]
+    assert found.mark == "ok" and said in found.said

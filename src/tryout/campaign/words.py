@@ -197,8 +197,13 @@ def waits_behind(of: RunRecord | Job, runs: int) -> str:
 
 # Below what ended the runs of such a job.
 THE_SAME = (
-    "Did most of them end in the same way, after as many answers? Then the agent may ask for "
-    "something that the service cannot do, and more runs will not help."
+    "Most of them ended with an error of the service, after some answers. If other jobs got "
+    "through in the same days, the agent may ask for something that the service cannot do, and "
+    "more runs will not help."
+)
+NOT_ITS_DOING = (
+    "Most of that has nothing to do with what the agent asks for, so the next run may well give a "
+    "result."
 )
 
 

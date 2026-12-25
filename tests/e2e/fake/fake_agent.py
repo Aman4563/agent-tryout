@@ -9,6 +9,7 @@ print-token leak-text leak-binary leak-then-spam flood-proxy flood-apikey leak-a
 flood-account-ids plant-proxy-host rotate-cred commit-and-delete-git
 plant-readback huge-readback collide-session p12-session exfil-token-host freeze-helpers
 delete-cred gold-closed gold-odd-name gold-link-gitmodules gold-full-disk
+gold-link-out gold-venv:<folder>
 report-model:<id>
 
 It writes NDJSON events to stdout, in a shape close to the real CLIs' streams, and a
@@ -401,6 +402,12 @@ def run(mode: str, agent: Agent) -> None:
     elif mode == "gold-link-gitmodules":
         agent.shell(f"git apply {GOLD}")
         agent.shell("ln -s toy .gitmodules")
+    elif mode.startswith("gold-venv:"):
+        agent.shell(f"git apply {GOLD}")
+        agent.shell(f"python3 -m venv {mode.split(':', 1)[1]}")
+    elif mode == "gold-link-out":
+        agent.shell(f"git apply {GOLD}")
+        agent.shell("ln -s /usr/local/bin/python3 python")
     elif mode == "gold-full-disk":
         agent.shell(f"git apply {GOLD}")
         with open("big.bin", "wb") as big:

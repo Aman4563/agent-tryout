@@ -413,8 +413,9 @@ def test_killed_in_the_run_after_an_outage_the_job_is_not_given_up(small: World)
     small.at = START + timedelta(days=3)
     told = small.start()
     assert told is not None and told["end"] == "finished"
-    # It has had ten, so the other job comes first by now.
-    assert small.agents()[8:] == [nth(9), nth(10), SECOND, nth(11)]
+    # It has had three, so the other job came before its fourth.
+    assert small.agents()[:5] == [nth(1), nth(2), nth(3), SECOND, nth(4)]
+    assert small.agents()[-3:] == [nth(9), nth(10), nth(11)]
     lost = tuple(nth(n) for n in range(1, 10))
     small.check(*lost, SECOND, nth(11), not_graded=lost)
 
@@ -422,23 +423,23 @@ def test_killed_in_the_run_after_an_outage_the_job_is_not_given_up(small: World)
 @pytest.mark.parametrize(
     ("crash", "second"),
     [
-        (dies("after", loop, "make", nth=10), SECOND),
-        (dies("after", db, "pause_lane", nth=10), SECOND),
-        (dies("after", db, "finish", nth=10), SECOND),
-        (dies("after", db, "claim_next", nth=11), SECOND.replace(".a1", ".a2")),
+        (dies("after", loop, "make", nth=3), SECOND),
+        (dies("after", db, "pause_lane", nth=3), SECOND),
+        (dies("after", db, "finish", nth=3), SECOND),
+        (dies("after", db, "claim_next", nth=4), SECOND.replace(".a1", ".a2")),
     ],
     ids=["kept", "paused", "closed", "the next one is claimed"],
 )
-def test_killed_after_its_tenth_run_a_job_waits_behind_the_others_all_the_same(
+def test_killed_after_its_third_run_a_job_waits_behind_the_others_all_the_same(
     small: World, crash: Prepare, second: str
 ) -> None:
-    assert small.start(for_nothing(11), crash) is None
+    assert small.start(for_nothing(4), crash) is None
     small.at = START + timedelta(days=3)
-    told = small.start(for_nothing(11))
+    told = small.start(for_nothing(4))
     assert told is not None and told["end"] == "finished"
-    assert told["made"] == [second, nth(11), nth(12)]
-    lost = tuple(nth(n) for n in range(1, 12))
-    small.check(*lost, second, nth(12), not_graded=lost)
+    assert told["made"] == [second, nth(4), nth(5)]
+    lost = tuple(nth(n) for n in range(1, 5))
+    small.check(*lost, second, nth(5), not_graded=lost)
 
 
 # --- A campaign ---
@@ -536,7 +537,8 @@ def test_killed_while_it_stands_still_the_owner_hears_of_it_all_the_same(
     told = small.start(without_docker)
     assert told is not None and told["end"] == "finished"
     heard = [text for text in told["notices"] if "Docker does not answer" in text]
-    assert len(heard) == (0 if told_before else 1)
+    # The new runner tells it after ten minutes of its own, also if the old one had told it.
+    assert len(heard) == 1
     page = small.path / "root" / "campaigns" / world.CAMPAIGN / "days" / "2026-12-24.md"
     # The next runner missed it as well, so it was one and the same.
     assert "- 09:00 to 09:46: Docker does not answer." in page.read_text() or not told_before

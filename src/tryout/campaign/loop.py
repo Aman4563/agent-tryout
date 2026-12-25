@@ -568,7 +568,7 @@ class Runner:
                 f"{job.task_id}, pass {job.sample}, is given up after {settled.runs} runs without "
                 f"a result. The last one: {words.plain(why or '')}. The report names it."
             )
-        elif settled.state == "retry" and settled.runs == self.limits.max_runs:
+        elif settled.state == "retry" and settled.runs == self.limits.behind_after:
             self.say(
                 f"{words.waits_behind(settled, settled.runs)} The page of the day says what ended "
                 "its runs."
@@ -612,7 +612,11 @@ class Runner:
         """Ctrl-C, or the terminal was closed."""
         self.journal.step("interrupted")
         text = f"Stopped. Go on with `uv run tryout run {self.id}`: every finished run is kept."
-        if db.running(self.conn):
+        # One whose run is kept is graded at the next start, and not made again.
+        if any(
+            not (store.run_dir(self.id, str(job.run_id)) / "run.json").is_file()
+            for job in db.running(self.conn)
+        ):
             text += (
                 " The one that was cut off is made again. How much of the allowance it used is not "
                 "known, so its whole budget counts for today and tomorrow."

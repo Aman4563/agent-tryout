@@ -179,7 +179,8 @@ def test_a_relay_that_fails_again_and_again_in_one_job_waits_for_a_person(scene:
     # It stays so, also after a restart, until the owner says so.
     assert scene.run() == "stopped" and len(scene.names()) == 3
     assert scene.run(resume=True) == "finished"
-    assert scene.names()[3] == FIRST.replace(".a1", ".a4")
+    # It has had three runs, so its fourth comes after the other jobs.
+    assert scene.names()[3:] == [*ALL[1:], FIRST.replace(".a1", ".a4")]
 
 
 def test_three_faults_in_a_row_wait_for_a_person(scene: Scene) -> None:

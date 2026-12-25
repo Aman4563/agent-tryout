@@ -49,8 +49,8 @@ def images(setup: Setup) -> dict[str, str]:
             raise Refused(
                 f"The image of {task_id} is not the one that the task was checked in, so its tests "
                 "could end in another way. Bring the old one back. If it is gone, the task has to "
-                f"be checked again with `uv run tryout validate {task_id}`, and frozen again for a "
-                "new campaign."
+                f"be checked again with `uv run tryout validate --repo {task.recipe.slug} --task "
+                f"{task_id}`, and frozen again for a new campaign."
             )
     return found
 
