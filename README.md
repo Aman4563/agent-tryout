@@ -8,6 +8,14 @@ the agent gets the issue and the code from before the fix, and the pull request'
 never sees, judge its patch. It shows how an agent does on your code instead of on a public
 benchmark.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/tasks-dark.svg">
+  <img src="docs/images/tasks-light.svg" width="640" alt="Of 191 pull requests merged into click in 2026, 168 were left out, 16 became tasks but were dropped after a closer check, and 7 were kept, 3 of them with weak tests.">
+</picture>
+
+*Every pull request that [click](https://github.com/pallets/click) merged from 1 January to 21 December 2026. Most
+don't make a fair test, and each one left out has its reason on record.*
+
 ## How it works
 
 ```mermaid
