@@ -711,7 +711,8 @@ def test_extraction_refuses_python_before_3_12_11(
 
 
 def _akia() -> str:
-    return "AKIA" + "".join(pysecrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") for _ in range(16))
+    # No character twice: gitleaks skips a key with many repeats, about 1 random key in 5,000.
+    return "AKIA" + "".join(pysecrets.SystemRandom().sample("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16))
 
 
 def test_existing_pattern_fixture_plus_unrelated_edit_does_not_void() -> None:
