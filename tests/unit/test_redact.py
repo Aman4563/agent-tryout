@@ -327,7 +327,8 @@ def test_email_address_key_is_redacted() -> None:
 
 
 def _akia() -> str:
-    return "AKIA" + "".join(pysecrets.choice("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") for _ in range(16))
+    # No character twice: gitleaks skips a key with many repeats, about 1 random key in 5,000.
+    return "AKIA" + "".join(pysecrets.SystemRandom().sample("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16))
 
 
 def test_scan_ignores_gitleaksignore_files_and_allow_comments(
